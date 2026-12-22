@@ -1,0 +1,400 @@
+#include "world_map.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace inotia3::native {
+
+bool WorldMap::loadMap(const std::string& resDir, int mapId, const GameDatabase& db, IAudioSink* audio) {
+    std::vector<uint8_t> raw;
+    std::string path = resDir + "/m" + std::to_string(mapId) + ".dat.jpg";
+    if (!loadAssetFile(path, raw) || !map_.parse(raw)) {
+        return false;
+    }
+    mapId_ = mapId;
+    collision_.bindMap(&map_);
+    const MapInfo& info = db.mapInfo(static_cast<uint16_t>(mapId));
+    mapName_ = info.name.empty() ? ("Map " + std::to_string(mapId)) : info.name;
+    colorSetId_ = info.colorSetId;
+    colorSet_ = db.mapColorSet(colorSetId_);
+    pendingClear_ = true;
+
+    if (audio && info.bgmId != 255) {
+        std::string bgm = db.bgmFilename(info.bgmId);
+        if (!bgm.empty()) audio->playBgm(bgm, true);
+    }
+    return true;
+}
+
+WorldView WorldMap::computeWorldView(const ViewportConfig& vp) const {
+    const float mapW = static_cast<float>(map_.width * CollisionGrid::kTilePx);
+    const float mapH = static_cast<float>(map_.height * CollisionGrid::kTilePx);
+    const float vpW = static_cast<float>(std::max(1, vp.logicalW));
+    const float vpH = static_cast<float>(std::max(1, vp.logicalH));
+    const float aspect = vpW / vpH;
+    // Match original Inotia 3 logical height (240px world view); uniformly zoom in if a map is narrower/shorter
+    // so there are zero black bars on RG DS Plus (4:3) and Android (16:9 / 20:9) with square pixels preserved.
+    float viewH = 240.0f;
+    float viewW = viewH * aspect;
+    if (mapW > 0.0f && viewW > mapW) {
+        const float f = mapW / viewW;
+        viewW *= f;
+        viewH *= f;
+    }
+    if (mapH > 0.0f && viewH > mapH) {
+        const float f = mapH / viewH;
+        viewW *= f;
+        viewH *= f;
+    }
+    const float scale = vpW / std::max(1.0f, viewW);
+    return {renderCamera_.x, renderCamera_.y, viewW, viewH, scale};
+}
+
+void WorldMap::snapCamera(Vec2 target, const ViewportConfig& vp) {
+    const float mapW = static_cast<float>(map_.width * CollisionGrid::kTilePx);
+    const float mapH = static_cast<float>(map_.height * CollisionGrid::kTilePx);
+    const WorldView wv = computeWorldView(vp);
+    const float maxCamX = std::max(0.0f, mapW - wv.viewW);
+    const float maxCamY = std::max(0.0f, mapH - wv.viewH);
+
+    camera_.x = std::clamp(target.x - wv.viewW * 0.5f, 0.0f, maxCamX);
+    camera_.y = std::clamp(target.y - wv.viewH * 0.5f, 0.0f, maxCamY);
+    shakeOffset_ = {0.0f, 0.0f};
+    renderCamera_ = camera_;
+}
+
+void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
+    const float mapW = static_cast<float>(map_.width * CollisionGrid::kTilePx);
+    const float mapH = static_cast<float>(map_.height * CollisionGrid::kTilePx);
+    const WorldView wv = computeWorldView(vp);
+    const float maxCamX = std::max(0.0f, mapW - wv.viewW);
+    const float maxCamY = std::max(0.0f, mapH - wv.viewH);
+
+    // 1:1 with MAP_GetValidFocusX/Y @0x91fb8/@0x91fe0: direct focus snap, no lerp drift exposing edges.
+    camera_.x = std::clamp(target.x - wv.viewW * 0.5f, 0.0f, maxCamX);
+    camera_.y = std::clamp(target.y - wv.viewH * 0.5f, 0.0f, maxCamY);
+
+    if (shakeTimer_ > 0.0f) {
+        shakeTimer_ = std::max(0.0f, shakeTimer_ - dt);
+        if (shakeTimer_ <= 0.0f) {
+            shakeOffset_ = {0.0f, 0.0f};
+        } else {
+            const float progress = shakeTimer_ / std::max(0.001f, shakeDuration_);
+            const float phase = shakeTimer_ * 60.0f;
+            shakeOffset_.x = std::sin(phase * 1.9f) * shakeIntensity_ * progress;
+            shakeOffset_.y = std::cos(phase * 2.3f) * shakeIntensity_ * progress;
+        }
+    } else {
+        shakeOffset_ = {0.0f, 0.0f};
+    }
+
+    renderCamera_.x = std::clamp(camera_.x + shakeOffset_.x, 0.0f, maxCamX);
+    renderCamera_.y = std::clamp(camera_.y + shakeOffset_.y, 0.0f, maxCamY);
+}
+
+void WorldMap::triggerShake(float durationSec, float intensityPx) {
+    if (durationSec <= 0.0f || intensityPx <= 0.0f) return;
+    shakeDuration_ = durationSec;
+    shakeTimer_ = durationSec;
+    shakeIntensity_ = intensityPx;
+}
+
+bool WorldMap::checkPortal(Vec2 pos, MapPortal& out) const {
+    int tx = static_cast<int>(std::floor(pos.x / CollisionGrid::kTilePx));
+    int ty = static_cast<int>(std::floor(pos.y / CollisionGrid::kTilePx));
+    for (const auto& p : map_.portals) {
+        if (std::abs(tx - static_cast<int>(p.x)) <= 1 && std::abs(ty - static_cast<int>(p.y)) <= 1) {
+            out = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+void WorldMap::clearGpuCache(IRender2D* r) const {
+    if (r) {
+        if (staticGroundTex_) {
+            r->destroyTexture(staticGroundTex_);
+        }
+        for (const auto& kv : tileTexCache_) {
+            if (kv.second) r->destroyTexture(kv.second);
+        }
+        for (const auto& kv : featTexCache_) {
+            if (kv.second) r->destroyTexture(kv.second);
+        }
+    }
+    staticGroundTex_ = 0;
+    staticGroundW_ = 0;
+    staticGroundH_ = 0;
+    tileTexCache_.clear();
+    tileMeta_.clear();
+    featTexCache_.clear();
+    featMeta_.clear();
+    debugDecodedTiles_ = 0;
+    debugDecodedFeatures_ = 0;
+    debugInvalidFeatures_ = 0;
+    pendingClear_ = false;
+}
+
+namespace {
+
+void blitRgbaToCanvas(std::vector<uint8_t>& canvas, int cw, int ch,
+                      const RgbaImage& src, int dstX, int dstY,
+                      bool flipH, bool shadowFilter) {
+    if (!src.valid()) return;
+    for (int py = 0; py < src.height; ++py) {
+        const int dy = dstY + py;
+        if (dy < 0 || dy >= ch) continue;
+        for (int px = 0; px < src.width; ++px) {
+            const int dx = dstX + px;
+            if (dx < 0 || dx >= cw) continue;
+            const int sx = flipH ? (src.width - 1 - px) : px;
+            const size_t soff = (static_cast<size_t>(py) * src.width + sx) * 4u;
+            const uint8_t sa = src.rgba[soff + 3u];
+            if (sa == 0) continue;
+            const size_t doff = (static_cast<size_t>(dy) * cw + dx) * 4u;
+            if (shadowFilter) {
+                // Approximate GRP_AddFilter(1) shadow pass as translucent dark silhouette
+                const uint32_t a = 112u;
+                const uint32_t inv = 255u - a;
+                canvas[doff]     = static_cast<uint8_t>((canvas[doff] * inv) / 255u);
+                canvas[doff + 1] = static_cast<uint8_t>((canvas[doff + 1] * inv) / 255u);
+                canvas[doff + 2] = static_cast<uint8_t>((canvas[doff + 2] * inv) / 255u);
+                canvas[doff + 3] = 255u;
+            } else if (sa == 255u) {
+                canvas[doff]     = src.rgba[soff];
+                canvas[doff + 1] = src.rgba[soff + 1];
+                canvas[doff + 2] = src.rgba[soff + 2];
+                canvas[doff + 3] = 255u;
+            } else {
+                const uint32_t inv = 255u - sa;
+                canvas[doff]     = static_cast<uint8_t>((src.rgba[soff] * sa + canvas[doff] * inv) / 255u);
+                canvas[doff + 1] = static_cast<uint8_t>((src.rgba[soff + 1] * sa + canvas[doff + 1] * inv) / 255u);
+                canvas[doff + 2] = static_cast<uint8_t>((src.rgba[soff + 2] * sa + canvas[doff + 2] * inv) / 255u);
+                canvas[doff + 3] = 255u;
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites) const {
+    if (map_.width == 0 || map_.height == 0 || map_.baseLayer.empty()) return false;
+    const int cw = static_cast<int>(map_.width) * CollisionGrid::kTilePx;
+    const int ch = static_cast<int>(map_.height) * CollisionGrid::kTilePx;
+    std::vector<uint8_t> canvas(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u, 0);
+    for (size_t i = 0; i < canvas.size(); i += 4u) {
+        canvas[i] = 20; canvas[i + 1] = 17; canvas[i + 2] = 15; canvas[i + 3] = 255;
+    }
+
+    std::unordered_map<uint32_t, RgbaImage> localTiles;
+    std::unordered_map<uint32_t, RgbaImage> localFeats;
+
+    auto getLocalTile = [&](uint16_t tid) -> const RgbaImage* {
+        if (tid > 0x05B2u) return nullptr;
+        if (sprites.tiles().counts[0] > 0 && tid >= sprites.tiles().counts[0]) return nullptr;
+        uint32_t palIdx = colorSet_.tilePalettes[sprites.tileGroup(tid)];
+        if (palIdx == 0) palIdx = colorSet_.tilePalettes[0];
+        uint32_t key = (palIdx << 16) | tid;
+        auto it = localTiles.find(key);
+        if (it != localTiles.end()) return it->second.valid() ? &it->second : nullptr;
+        RgbaImage img;
+        if (sprites.decodeTile(tid, palIdx, img) && img.valid()) {
+            ++debugDecodedTiles_;
+            auto ins = localTiles.emplace(key, std::move(img));
+            return &ins.first->second;
+        }
+        localTiles.emplace(key, RgbaImage{});
+        return nullptr;
+    };
+
+    auto getLocalFeat = [&](uint16_t fid) -> const RgbaImage* {
+        if (fid >= sprites.features().counts[0]) {
+            ++debugInvalidFeatures_;
+            return nullptr;
+        }
+        uint32_t palIdx = colorSet_.featurePalettes[sprites.featureGroup(fid)];
+        if (palIdx == 0) palIdx = colorSet_.featurePalettes[0];
+        uint32_t key = (palIdx << 16) | fid;
+        auto it = localFeats.find(key);
+        if (it != localFeats.end()) return it->second.valid() ? &it->second : nullptr;
+        RgbaImage img;
+        if (sprites.decodeFeature(fid, palIdx, img) && img.valid()) {
+            ++debugDecodedFeatures_;
+            auto ins = localFeats.emplace(key, std::move(img));
+            return &ins.first->second;
+        }
+        localFeats.emplace(key, RgbaImage{});
+        return nullptr;
+    };
+
+    // Pass 1: MAP_DrawPartial base ground tiles (1:1 SPR_Draw anchor subtraction)
+    for (int ty = 0; ty < map_.height; ++ty) {
+        for (int tx = 0; tx < map_.width; ++tx) {
+            const uint16_t tid = map_.baseTileId(tx, ty);
+            if (const RgbaImage* img = getLocalTile(tid)) {
+                blitRgbaToCanvas(canvas, cw, ch, *img, tx * 16 - img->anchorX, ty * 16 - img->anchorY, false, false);
+            }
+        }
+    }
+
+    // Pass 2: ShadowTile1 + MapFeature layer 1 (shadow filter)
+    for (const auto& t : map_.shadowTiles1) {
+        if (const RgbaImage* img = getLocalTile(t.tileId)) {
+            blitRgbaToCanvas(canvas, cw, ch, *img, t.x * 16 - img->anchorX, t.y * 16 - img->anchorY, false, true);
+        }
+    }
+    for (const auto& f : map_.mapFeatures[1]) {
+        if (const RgbaImage* img = getLocalFeat(f.featureId)) {
+            const int ax = f.flipH ? (img->width - 1 - img->anchorX) : img->anchorX;
+            blitRgbaToCanvas(canvas, cw, ch, *img, f.x * 16 + 8 - ax, f.y * 16 + 8 - img->anchorY, f.flipH, true);
+        }
+    }
+
+    // Pass 3: LayerTile decoration overlays
+    for (const auto& t : map_.layerTiles) {
+        if (const RgbaImage* img = getLocalTile(t.tileId)) {
+            blitRgbaToCanvas(canvas, cw, ch, *img, t.x * 16 - img->anchorX, t.y * 16 - img->anchorY, false, false);
+        }
+    }
+
+    // Pass 4: ShadowTile2 + MapFeature layer 2 (shadow filter)
+    for (const auto& t : map_.shadowTiles2) {
+        if (const RgbaImage* img = getLocalTile(t.tileId)) {
+            blitRgbaToCanvas(canvas, cw, ch, *img, t.x * 16 - img->anchorX, t.y * 16 - img->anchorY, false, true);
+        }
+    }
+    for (const auto& f : map_.mapFeatures[2]) {
+        if (const RgbaImage* img = getLocalFeat(f.featureId)) {
+            const int ax = f.flipH ? (img->width - 1 - img->anchorX) : img->anchorX;
+            blitRgbaToCanvas(canvas, cw, ch, *img, f.x * 16 + 8 - ax, f.y * 16 + 8 - img->anchorY, f.flipH, true);
+        }
+    }
+
+    staticGroundTex_ = r.createTexture(cw, ch, canvas.data(), false);
+    staticGroundW_ = cw;
+    staticGroundH_ = ch;
+    return staticGroundTex_ != 0;
+}
+
+TextureHandle WorldMap::getTileTex(IRender2D& r, const SpritePack& sprites, uint32_t tileIdx, uint32_t palIdx, TileMeta& outMeta) const {
+    outMeta = {};
+    if (palIdx == 0) palIdx = colorSet_.tilePalettes[0];
+    if (sprites.tiles().counts[0] > 0 && tileIdx >= sprites.tiles().counts[0]) {
+        return 0;
+    }
+    uint32_t key = (palIdx << 16) | (tileIdx & 0xffffu);
+    auto it = tileTexCache_.find(key);
+    if (it != tileTexCache_.end()) {
+        auto mit = tileMeta_.find(key);
+        if (mit != tileMeta_.end()) outMeta = mit->second;
+        return it->second;
+    }
+    RgbaImage img;
+    TextureHandle h = 0;
+    if (sprites.decodeTile(tileIdx, palIdx, img) && img.valid()) {
+        h = r.createTexture(img.width, img.height, img.rgba.data(), false);
+        outMeta = {img.width, img.height, img.anchorX, img.anchorY};
+        tileMeta_[key] = outMeta;
+        ++debugDecodedTiles_;
+    }
+    tileTexCache_[key] = h;
+    return h;
+}
+
+TextureHandle WorldMap::getFeatureTex(IRender2D& r, const SpritePack& sprites, uint32_t featId, FeatMeta& outMeta) const {
+    outMeta = {};
+    if (featId >= sprites.features().counts[0]) {
+        ++debugInvalidFeatures_;
+        return 0;
+    }
+    uint32_t featPal = colorSet_.featurePalettes[sprites.featureGroup(static_cast<uint16_t>(featId))];
+    if (featPal == 0) featPal = colorSet_.featurePalettes[0];
+    uint32_t key = (featPal << 16) | (featId & 0xffffu);
+    auto it = featTexCache_.find(key);
+    if (it != featTexCache_.end()) {
+        auto mit = featMeta_.find(key);
+        if (mit != featMeta_.end()) outMeta = mit->second;
+        return it->second;
+    }
+    RgbaImage img;
+    TextureHandle tex = 0;
+    if (sprites.decodeFeature(featId, featPal, img) && img.valid()) {
+        tex = r.createTexture(img.width, img.height, img.rgba.data(), false);
+        outMeta = {img.width, img.height, img.anchorX, img.anchorY};
+        featMeta_[key] = outMeta;
+        ++debugDecodedFeatures_;
+    }
+    featTexCache_[key] = tex;
+    return tex;
+}
+
+void WorldMap::renderGroundLayers(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const {
+    if (pendingClear_) {
+        clearGpuCache(&r);
+    }
+    if (map_.width == 0 || map_.height == 0 || map_.baseLayer.empty()) return;
+    if (!staticGroundTex_) {
+        bakeStaticGround(r, sprites);
+    }
+    if (staticGroundTex_) {
+        const WorldView wv = computeWorldView(vp);
+        const float srcW = std::min(wv.viewW, static_cast<float>(staticGroundW_));
+        const float srcH = std::min(wv.viewH, static_cast<float>(staticGroundH_));
+        const float srcX = std::clamp(wv.camX, 0.0f, std::max(0.0f, static_cast<float>(staticGroundW_) - srcW));
+        const float srcY = std::clamp(wv.camY, 0.0f, std::max(0.0f, static_cast<float>(staticGroundH_) - srcH));
+        r.drawTexture(staticGroundTex_, {srcX, srcY, srcW, srcH},
+                      {0.0f, 0.0f, static_cast<float>(vp.logicalW), static_cast<float>(vp.logicalH)},
+                      false, {255, 255, 255, 255});
+    }
+}
+
+void WorldMap::collectYProps(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp,
+                             std::vector<DrawableProp>& outProps) const {
+    const WorldView wv = computeWorldView(vp);
+    const float margin = 128.0f * wv.scale;
+    for (const auto& f : map_.mapFeatures[0]) {
+        if (f.featureId >= sprites.features().counts[0]) continue;
+        float px = (static_cast<float>(f.x * CollisionGrid::kTilePx + 8) - wv.camX) * wv.scale;
+        float py = (static_cast<float>(f.y * CollisionGrid::kTilePx + 8) - wv.camY) * wv.scale;
+        if (px < -margin || py < -margin || px > vp.logicalW + margin || py > vp.logicalH + margin) continue;
+        FeatMeta meta{};
+        TextureHandle tex = getFeatureTex(r, sprites, f.featureId, meta);
+        if (tex && meta.w > 0 && meta.h > 0) {
+            const int ax = f.flipH ? (meta.w - 1 - meta.ax) : meta.ax;
+            const int footY = f.y * CollisionGrid::kTilePx + 8;
+            outProps.push_back({static_cast<float>(footY),
+                                (footY << 8) | 1,
+                                px - static_cast<float>(ax) * wv.scale,
+                                py - static_cast<float>(meta.ay) * wv.scale,
+                                static_cast<float>(meta.w) * wv.scale,
+                                static_cast<float>(meta.h) * wv.scale,
+                                tex, f.flipH});
+        }
+    }
+}
+
+void WorldMap::renderOverlayLayers(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const {
+    const WorldView wv = computeWorldView(vp);
+    const float margin = 24.0f * wv.scale;
+    for (const auto& t : map_.topTiles) {
+        float sx = (static_cast<float>(t.x * CollisionGrid::kTilePx) - wv.camX) * wv.scale;
+        float sy = (static_cast<float>(t.y * CollisionGrid::kTilePx) - wv.camY) * wv.scale;
+        if (sx < -margin || sy < -margin || sx > vp.logicalW + margin || sy > vp.logicalH + margin) continue;
+        uint32_t palIdx = colorSet_.tilePalettes[sprites.tileGroup(t.tileId)];
+        TileMeta tmeta{};
+        TextureHandle tex = getTileTex(r, sprites, t.tileId, palIdx, tmeta);
+        if (tex && tmeta.w > 0 && tmeta.h > 0) {
+            r.drawTexture(tex,
+                          {0.0f, 0.0f, static_cast<float>(tmeta.w), static_cast<float>(tmeta.h)},
+                          {sx - static_cast<float>(tmeta.ax) * wv.scale,
+                           sy - static_cast<float>(tmeta.ay) * wv.scale,
+                           static_cast<float>(tmeta.w) * wv.scale,
+                           static_cast<float>(tmeta.h) * wv.scale},
+                          false, {255, 255, 255, 255});
+        }
+    }
+}
+
+} // namespace inotia3::native

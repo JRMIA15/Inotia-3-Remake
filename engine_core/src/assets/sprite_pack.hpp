@@ -1,0 +1,154 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace inotia3::native {
+
+struct PngiRecord {
+    uint16_t x = 0;
+    uint16_t y = 0;
+    uint16_t w = 0;
+    uint16_t h = 0;
+    int16_t anchorX = 0;
+    int16_t anchorY = 0;
+};
+
+struct RgbaImage {
+    int width = 0;
+    int height = 0;
+    int16_t anchorX = 0;
+    int16_t anchorY = 0;
+    std::vector<uint8_t> rgba;
+
+    bool valid() const { return width > 0 && height > 0 && !rgba.empty(); }
+};
+
+struct PortraitAtlas {
+    RgbaImage img;
+    std::vector<PngiRecord> rects;
+};
+
+struct CostumeSelection {
+    std::array<int16_t, 20> slotVariant;
+    std::array<int16_t, 20> slotPalette;
+    CostumeSelection() {
+        slotVariant.fill(-1);
+        slotPalette.fill(-1);
+    }
+};
+
+struct CostumeGroup {
+    std::vector<std::vector<uint16_t>> variants;
+};
+
+struct RawSpritePack {
+    uint32_t totalCount = 0;
+    uint16_t counts[6]{};
+    std::vector<uint32_t> offsets;
+    std::vector<bool> isLzma;
+    std::vector<uint8_t> raw;
+    std::vector<CostumeGroup> sec1Groups;
+
+    bool load(const std::string& path);
+    bool extractChunk(uint32_t index, std::vector<uint8_t>& out) const;
+    bool decodePaletteRgb565(uint32_t chunkIdx, std::vector<uint16_t>& outPal) const;
+    bool decodePackPalette(uint32_t palOffset, std::vector<uint16_t>& outPal) const;
+    bool decodePaletteById(int16_t palId, std::vector<uint16_t>& outPal) const;
+    bool decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16_t>* externalPal, RgbaImage& out) const;
+    bool decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out,
+                              int canvasW = 48, int canvasH = 56,
+                              int footX = 24, int footY = 48,
+                              const std::vector<uint16_t>* externalPal = nullptr,
+                              const CostumeSelection* costume = nullptr,
+                              bool entityFlipH = false,
+                              int frameDx = 0,
+                              int frameDy = 0) const;
+    bool decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepIdx, RgbaImage& out,
+                              const std::vector<uint16_t>* externalPal = nullptr,
+                              int canvasW = 56, int canvasH = 64,
+                              int footX = 28, int footY = 54,
+                              const CostumeSelection* costume = nullptr,
+                              bool entityFlipH = false,
+                              bool isGlobalChunkIdx = false) const;
+    uint32_t animationFrameCount(uint32_t animIdxOffset, bool isGlobalChunkIdx = false) const;
+    bool decodeFirstValidBitmap(RgbaImage& out, uint32_t startIdx = 0) const;
+};
+
+/// Cleanroom loader for original Inotia 3 sprite/tile packs and UI PNG sheets.
+class SpritePack {
+public:
+    bool loadAll(const std::string& resDir);
+
+    bool isLoaded() const { return loaded_; }
+    const RawSpritePack& tiles() const { return tilePack_; }
+    const RawSpritePack& features() const { return featurePack_; }
+    const RawSpritePack& characters() const { return charPack_; }
+    const RawSpritePack& npcs() const { return npcPack_; }
+    const RawSpritePack& effects() const { return effectPack_; }
+    const RawSpritePack& imgFont() const { return imgFontPack_; }
+    const RawSpritePack& uiPack() const { return uiPack_; }
+    const RawSpritePack& monsterPack(int idx) const {
+        return monsterPacks_[(idx >= 0 && idx < 5) ? idx : 0];
+    }
+    const RawSpritePack* packByName(const std::string& name) const;
+
+    const RgbaImage& titleBg() const { return titleBg_; }
+    const RgbaImage& shadowSprite() const { return shadowSprite_; }
+    const RgbaImage& ui0Sheet() const { return ui0_; }
+    const RgbaImage& ui1Sheet() const { return ui1_; }
+    const RgbaImage& ui2Sheet() const { return ui2_; }
+    const RgbaImage& ui3Sheet() const { return ui3_; }
+    const RgbaImage& questSheet() const { return questSheet_; }
+    const std::vector<PngiRecord>& ui3Rects() const { return ui3Rects_; }
+    const RgbaImage& skillIcons() const { return skillIcons_; }
+    const RgbaImage& itemIcons1() const { return itemIcons1_; }
+    const RgbaImage& itemIcons2() const { return itemIcons2_; }
+    const RgbaImage& worldMap() const { return worldMap_; }
+    const std::vector<PngiRecord>& worldMapFocusRects() const { return worldMapFocus_; }
+
+    /// Decodes a 16x16 tile RGBA using a palette chunk index from MAPCOLORBASE.
+    bool decodeTile(uint32_t tileChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
+    bool decodeFeature(uint32_t featureChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
+    bool decodeEffectFrame(uint32_t effectAnimIdx, uint32_t stepIdx, RgbaImage& out) const;
+    bool decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const;
+    bool getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
+    bool getPortraitPiece(int sheetIdx, int pieceIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
+    bool getMiniPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
+    uint8_t tileGroup(uint16_t tileId) const;
+    uint8_t featureGroup(uint16_t featId) const;
+    static bool parsePngi(const std::vector<uint8_t>& data, std::vector<PngiRecord>& out);
+
+private:
+    bool loaded_ = false;
+    RawSpritePack tilePack_;
+    RawSpritePack featurePack_;
+    RawSpritePack charPack_;
+    RawSpritePack npcPack_;
+    RawSpritePack effectPack_;
+    RawSpritePack imgFontPack_;
+    RawSpritePack uiPack_;
+    RawSpritePack monsterPacks_[5];
+
+    RgbaImage titleBg_;
+    RgbaImage shadowSprite_;
+    RgbaImage ui0_;
+    RgbaImage ui1_;
+    RgbaImage ui2_;
+    RgbaImage ui3_;
+    RgbaImage questSheet_;
+    std::vector<PngiRecord> ui3Rects_;
+    RgbaImage skillIcons_;
+    RgbaImage itemIcons1_;
+    RgbaImage itemIcons2_;
+    RgbaImage worldMap_;
+    std::array<PortraitAtlas, 9> portraits_{};
+    std::vector<PngiRecord> worldMapFocus_;
+    std::unordered_map<uint16_t, uint8_t> tileGroupOf_;
+    std::unordered_map<uint16_t, uint8_t> featGroupOf_;
+};
+
+} // namespace inotia3::native

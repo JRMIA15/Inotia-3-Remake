@@ -1,0 +1,1225 @@
+#include "game_database.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+namespace inotia3 {
+
+uint16_t GameDatabase::readU16LE(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+int16_t GameDatabase::readI16LE(const uint8_t* p) {
+    return static_cast<int16_t>(readU16LE(p));
+}
+
+bool GameDatabase::load(const std::string& resDir) {
+    std::vector<uint8_t> buf;
+    if (!loadAssetFile(resDir + "/game.dat.jpg", buf) || !gameDat_.parse(buf)) {
+        return false;
+    }
+    if (loadAssetFile(resDir + "/memorytext_en.dat.jpg", buf)) {
+        textEn_.parse(buf);
+    }
+    if (loadAssetFile(resDir + "/memorytext_e.dat.jpg", buf)) {
+        textEng_.parse(buf);
+    }
+
+    rebuildTextCaches();
+
+    // Table 5: PORTRAITBASE (53 x 11 B: +0 u8 ctype, +1 u16 charId, +3 i8 iconIdx)
+    portraitIconByKey_.clear();
+    if (const GameTable* tPort = table(TableId::PORTRAITBASE); tPort && tPort->rowSize >= 4) {
+        for (uint32_t r = 0; r < tPort->rowCount; ++r) {
+            const uint8_t* row = &tPort->data[static_cast<size_t>(r) * tPort->rowSize];
+            uint32_t key = (static_cast<uint32_t>(row[0]) << 16) | readU16LE(row + 1);
+            portraitIconByKey_[key] = static_cast<int8_t>(row[3]);
+        }
+    }
+
+    // Table 6: CHARACTERSTATEBASE (5 B: +3 flags bit1=debuff, +4 iconIdx)
+    stateMeta_.clear();
+    if (const GameTable* tSt = table(TableId::CHARACTERSTATEBASE); tSt && tSt->rowSize >= 5) {
+        stateMeta_.resize(tSt->rowCount);
+        for (uint32_t s = 0; s < tSt->rowCount; ++s) {
+            const uint8_t* sr = &tSt->data[static_cast<size_t>(s) * tSt->rowSize];
+            BuffMetaInfo sm;
+            sm.isDebuff = (sr[3] & 0x02u) != 0u;
+            sm.iconIdx = static_cast<int8_t>(sr[4]);
+            sm.name = sm.isDebuff ? "Status" : "Aura";
+            stateMeta_[s] = std::move(sm);
+        }
+    }
+
+    // Table 52: MAPCOLORBASE (8 x 16B)
+    colorSets_.clear();
+    if (const GameTable* t = table(TableId::MAPCOLORBASE); t && t->rowSize >= 16) {
+        for (uint32_t r = 0; r < t->rowCount; ++r) {
+            const uint8_t* row = &t->data[static_cast<size_t>(r) * t->rowSize];
+            MapColorSet cs;
+            for (int k = 0; k < 6; ++k) cs.tilePalettes[k] = readU16LE(row + k * 2);
+            for (int k = 0; k < 2; ++k) cs.featurePalettes[k] = readU16LE(row + (6 + k) * 2);
+            colorSets_.push_back(cs);
+        }
+    }
+
+    // Table 76 & 77: SOUNDEFFECTBASE & SOUNDBGMBASE
+    sfxNames_.clear();
+    if (const GameTable* t = table(TableId::SOUNDEFFECTBASE); t && t->rowSize >= 2) {
+        for (uint32_t r = 0; r < t->rowCount; ++r) {
+            uint16_t strId = readU16LE(&t->data[static_cast<size_t>(r) * t->rowSize]);
+            sfxNames_.push_back(textEng_.get(strId));
+        }
+    }
+    bgmNames_.clear();
+    if (const GameTable* t = table(TableId::SOUNDBGMBASE); t && t->rowSize >= 2) {
+        for (uint32_t r = 0; r < t->rowCount; ++r) {
+            uint16_t strId = readU16LE(&t->data[static_cast<size_t>(r) * t->rowSize]);
+            bgmNames_.push_back(textEng_.get(strId));
+        }
+    }
+
+    // Table 53: MAPINFOBASE (221 x 10B)
+    mapInfos_.clear();
+    if (const GameTable* t = table(TableId::MAPINFOBASE); t && t->rowSize >= 10) {
+        for (uint32_t r = 0; r < t->rowCount; ++r) {
+            const uint8_t* row = &t->data[static_cast<size_t>(r) * t->rowSize];
+            MapInfo mi;
+            mi.mapId = static_cast<uint16_t>(r);
+            mi.name = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(row)));
+            mi.flags = row[2];
+            mi.colorSetId = row[3];
+            mi.worldNodeId = row[4];
+            mi.field5 = row[5];
+            mi.ambientSfxId = readI16LE(row + 6);
+            mi.bgmId = row[8];
+            mi.regionOrArea = row[9];
+            mapInfos_.push_back(std::move(mi));
+        }
+    }
+
+    // Table 45: QUESTDROPBASE (5 B: +0 u16 monsterId, +2 u16 itemId, +4 u8 dropRate)
+    questDropMonstersByItem_.clear();
+    if (const GameTable* tDrop = table(TableId::QUESTDROPBASE); tDrop && tDrop->rowSize >= 5) {
+        for (uint32_t r = 0; r < tDrop->rowCount; ++r) {
+            const uint8_t* row = &tDrop->data[static_cast<size_t>(r) * tDrop->rowSize];
+            uint16_t monId = readU16LE(row + 0);
+            uint16_t itemId = readU16LE(row + 2);
+            auto& vec = questDropMonstersByItem_[itemId];
+            if (std::find(vec.begin(), vec.end(), monId) == vec.end()) {
+                vec.push_back(monId);
+            }
+        }
+    }
+
+    return true;
+}
+
+bool GameDatabase::reloadMemoryText(const uint8_t* rawData, size_t len) {
+    std::vector<uint8_t> dec;
+    if (!decodeAssetBuffer(rawData, len, dec)) return false;
+    if (!textEn_.parse(dec)) return false;
+    rebuildTextCaches();
+    return true;
+}
+
+void GameDatabase::rebuildTextCaches() {
+    // Table 0: CHARCLASSBASE (6 x 17B)
+    classes_.clear();
+    if (const GameTable* t = table(TableId::CHARCLASSBASE); t && t->rowSize >= 4) {
+        for (uint32_t r = 0; r < t->rowCount; ++r) {
+            const uint8_t* row = &t->data[static_cast<size_t>(r) * t->rowSize];
+            CharClassInfo c;
+            c.id = static_cast<uint16_t>(r);
+            c.name = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(row)));
+            c.desc = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(row + 2)));
+            size_t copyLen = std::min<size_t>(13, t->rowSize - 4);
+            if (copyLen > 0) std::memcpy(c.rawStats.data(), row + 4, copyLen);
+            classes_.push_back(std::move(c));
+        }
+    }
+
+    // Tables 32 (SKILLTRAINBASE) + 25 (ACTDATABASE) -> active skills per class (0..5)
+    for (auto& vec : classSkills_) vec.clear();
+    skillAtlasByActId_.clear();
+    const GameTable* tTrain = table(TableId::SKILLTRAINBASE);
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    if (tTrain && tAct && tTrain->rowSize >= 9 && tAct->rowSize >= 14) {
+        for (uint32_t r = 0; r < tTrain->rowCount; ++r) {
+            const uint8_t* tr = &tTrain->data[static_cast<size_t>(r) * tTrain->rowSize];
+            uint8_t cls = tr[0];
+            uint8_t actId = tr[1];
+            uint8_t unlockLvl = tr[4];
+            uint8_t slotInClass = tr[8];
+            if (cls < 6 && slotInClass < 16) {
+                skillAtlasByActId_[actId] = static_cast<uint16_t>((cls << 4) | (slotInClass & 0x0Fu));
+            }
+            if (cls >= 6 || actId >= tAct->rowCount) continue;
+            const uint8_t* ar = &tAct->data[static_cast<size_t>(actId) * tAct->rowSize];
+            uint8_t actType = ar[2];
+            SkillInfo sk;
+            sk.classId = cls;
+            sk.actId = actId;
+            sk.unlockLevel = unlockLvl;
+            sk.maxLevel = tr[5] > 0 ? tr[5] : 15;
+            sk.stepLevel = tr[7] > 0 ? tr[7] : 3;
+            sk.trainId = static_cast<int8_t>(r);
+            sk.isPassive = (actType == 0);
+            sk.iconId = readU16LE(ar + 12);
+            sk.name = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(ar)));
+            uint16_t rawCd = (tAct->rowSize >= 16) ? readU16LE(ar + 14) : 0;
+            sk.cooldownSec = rawCd > 0 ? std::max(0.5f, static_cast<float>(rawCd)) : 3.0f;
+            if (actType != 0) {
+                sk.mpCost = evalActManaCost(actId, 1);
+                if (!sk.name.empty()) {
+                    classSkills_[cls].push_back(std::move(sk));
+                }
+            }
+        }
+    }
+
+    // Table 28: BUFFDATABASE (9 B) mapped via ACTDATABASE -> ACTUNITBASE and BUFFUNITBASE fallback
+    buffMeta_.clear();
+    if (const GameTable* tBuff = table(TableId::BUFFDATABASE); tBuff && tBuff->rowSize >= 9) {
+        buffMeta_.resize(tBuff->rowCount);
+        std::vector<std::string> skillNameForBuff(tBuff->rowCount);
+        if (tAct && tAct->rowSize >= 19) {
+            if (const GameTable* tActUnit = table(TableId::ACTUNITBASE); tActUnit && tActUnit->rowSize >= 4) {
+                for (uint32_t a = 0; a < tAct->rowCount; ++a) {
+                    const uint8_t* ar = &tAct->data[static_cast<size_t>(a) * tAct->rowSize];
+                    uint16_t uStart = readU16LE(ar + 16);
+                    uint8_t uCnt = ar[18];
+                    std::string anm = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(ar)));
+                    if (anm.empty()) continue;
+                    for (uint8_t j = 0; j < uCnt; ++j) {
+                        uint32_t uidx = static_cast<uint32_t>(uStart) + j;
+                        if (uidx >= tActUnit->rowCount) break;
+                        const uint8_t* ur = &tActUnit->data[static_cast<size_t>(uidx) * tActUnit->rowSize];
+                        if (ur[0] == 2u || ur[0] == 10u || ur[0] == 11u) {
+                            uint8_t bid = ur[3];
+                            if (bid < skillNameForBuff.size() && skillNameForBuff[bid].empty()) {
+                                skillNameForBuff[bid] = anm;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        const GameTable* tBuffUnit = table(TableId::BUFFUNITBASE);
+        for (uint32_t b = 0; b < tBuff->rowCount; ++b) {
+            const uint8_t* br = &tBuff->data[static_cast<size_t>(b) * tBuff->rowSize];
+            BuffMetaInfo bm;
+            bm.isDebuff = (br[0] & 0x01u) != 0u;
+            bm.iconIdx = static_cast<int8_t>(br[8]);
+            if (!skillNameForBuff[b].empty()) {
+                bm.name = skillNameForBuff[b];
+            } else if (tBuffUnit && tBuffUnit->rowSize >= 2 && br[5] > 0u && br[4] < tBuffUnit->rowCount) {
+                uint8_t attrId = tBuffUnit->data[static_cast<size_t>(br[4]) * tBuffUnit->rowSize + 1];
+                switch (attrId) {
+                    case 6:  bm.name = bm.isDebuff ? "EVD Down" : "EVD Up"; break;
+                    case 8:  bm.name = bm.isDebuff ? "DEF Down" : "DEF Up"; break;
+                    case 11: case 17: bm.name = bm.isDebuff ? "CRIT Down" : "CRIT Up"; break;
+                    case 12: bm.name = bm.isDebuff ? "ATK Down" : "ATK Up"; break;
+                    case 15: bm.name = bm.isDebuff ? "MDEF Down" : "MDEF Up"; break;
+                    case 21: bm.name = bm.isDebuff ? "HP Down" : "HP Up"; break;
+                    case 22: bm.name = bm.isDebuff ? "MP Down" : "MP Up"; break;
+                    case 23: bm.name = "HP Regen"; break;
+                    case 24: bm.name = "MP Regen"; break;
+                    default: bm.name = bm.isDebuff ? "Debuff" : "Buff"; break;
+                }
+            } else {
+                bm.name = bm.isDebuff ? "Debuff" : "Buff";
+            }
+            if (bm.name.size() > 14) bm.name = bm.name.substr(0, 14);
+            buffMeta_[b] = std::move(bm);
+        }
+    }
+
+    // Refresh map names from updated text table
+    if (const GameTable* t = table(TableId::MAPINFOBASE); t && t->rowSize >= 10 && mapInfos_.size() == t->rowCount) {
+        for (uint32_t r = 0; r < t->rowCount; ++r) {
+            const uint8_t* row = &t->data[static_cast<size_t>(r) * t->rowSize];
+            mapInfos_[r].name = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(row)));
+        }
+    }
+}
+
+const GameTable* GameDatabase::table(TableId id) const {
+    uint32_t idx = static_cast<uint32_t>(id);
+    return idx < gameDat_.tables.size() ? &gameDat_.tables[idx] : nullptr;
+}
+
+const std::vector<SkillInfo>& GameDatabase::activeSkillsForClass(uint8_t classId) const {
+    static const std::vector<SkillInfo> kEmpty;
+    return classId < classSkills_.size() ? classSkills_[classId] : kEmpty;
+}
+
+std::string GameDatabase::className(int classId) const {
+    if (classId >= 0 && static_cast<size_t>(classId) < classes_.size()) {
+        return classes_[static_cast<size_t>(classId)].name;
+    }
+    return {};
+}
+
+const MapColorSet& GameDatabase::mapColorSet(uint8_t colorSetId) const {
+    static const MapColorSet kEmpty{};
+    if (colorSets_.empty()) return kEmpty;
+    return colorSets_[colorSetId < colorSets_.size() ? colorSetId : 0];
+}
+
+const MapInfo& GameDatabase::mapInfo(uint16_t mapId) const {
+    static const MapInfo kEmpty{};
+    return mapId < mapInfos_.size() ? mapInfos_[mapId] : kEmpty;
+}
+
+const std::string& GameDatabase::mapName(uint16_t mapId) const {
+    return mapInfo(mapId).name;
+}
+
+std::string GameDatabase::bgmFilename(uint8_t bgmId) const {
+    if (bgmId >= bgmNames_.size() || bgmNames_[bgmId].empty()) return {};
+    return bgmNames_[bgmId] + ".ogg.jpg";
+}
+
+std::string GameDatabase::sfxFilename(int16_t sfxId) const {
+    if (sfxId < 0 || static_cast<size_t>(sfxId) >= sfxNames_.size() || sfxNames_[sfxId].empty()) return {};
+    return sfxNames_[sfxId] + ".ogg.jpg";
+}
+
+const std::string& GameDatabase::itemName(uint16_t itemId) const {
+    static const std::string kEmpty;
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 2) return kEmpty;
+    return textEn_.get(readU16LE(&t->data[static_cast<size_t>(itemId) * t->rowSize]));
+}
+
+int GameDatabase::itemIconId(uint16_t itemId) const {
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 9) return -1;
+    return static_cast<int>(readU16LE(&t->data[static_cast<size_t>(itemId) * t->rowSize + 7]));
+}
+
+int GameDatabase::itemEquipSlot(uint16_t itemId) const {
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    const GameTable* tCls = table(TableId::ITEMCLASSBASE);
+    if (!tItem || !tCls || itemId >= tItem->rowCount || tItem->rowSize < 3 || tCls->rowSize < 5) return -1;
+    uint8_t clsId = tItem->data[static_cast<size_t>(itemId) * tItem->rowSize + 2];
+    if (clsId >= tCls->rowCount) return -1;
+    uint8_t slot = tCls->data[static_cast<size_t>(clsId) * tCls->rowSize + 4];
+    return (slot < 8u) ? static_cast<int>(slot) : -1;
+}
+
+int GameDatabase::itemReqLevel(uint16_t itemId) const {
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    if (!tItem || itemId >= tItem->rowCount || tItem->rowSize < 5) return 1;
+    return std::max<int>(1, tItem->data[static_cast<size_t>(itemId) * tItem->rowSize + 4]);
+}
+
+uint8_t GameDatabase::itemClassMask(uint16_t itemId) const {
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    const GameTable* tCls = table(TableId::ITEMCLASSBASE);
+    if (!tItem || !tCls || itemId >= tItem->rowCount || tItem->rowSize < 3 || tCls->rowSize < 6) return 0x3Fu;
+    uint8_t clsId = tItem->data[static_cast<size_t>(itemId) * tItem->rowSize + 2];
+    if (clsId >= tCls->rowCount) return 0x3Fu;
+    return tCls->data[static_cast<size_t>(clsId) * tCls->rowSize + 5];
+}
+
+bool GameDatabase::canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason) const {
+    // 1:1 with CHAR_CanEquipItem @0x07b684
+    int slot = itemEquipSlot(itemId);
+    if (slot < 0 || slot >= 8) {
+        if (outReason) *outReason = "Not equippable";
+        return false;
+    }
+    int reqLv = itemReqLevel(itemId);
+    if (charLevel < reqLv) {
+        if (outReason) *outReason = "Requires Lv." + std::to_string(reqLv);
+        return false;
+    }
+    uint8_t mask = itemClassMask(itemId);
+    if (classId >= 0 && classId < 6 && ((mask >> classId) & 1u) == 0u) {
+        if (outReason) *outReason = "Wrong class";
+        return false;
+    }
+    return true;
+}
+
+ItemRecoverInfo GameDatabase::itemRecoverInfo(uint16_t itemId) const {
+    ItemRecoverInfo info;
+    const GameTable* t = table(TableId::ITEMRECOVERBASE);
+    if (!t || t->rowSize < 7) return info;
+    for (uint32_t i = 0; i < t->rowCount; ++i) {
+        const uint8_t* r = &t->data[static_cast<size_t>(i) * t->rowSize];
+        if (readU16LE(r) == itemId) {
+            info.type = r[2];
+            info.minVal = readU16LE(r + 3);
+            info.maxVal = readU16LE(r + 5);
+            return info;
+        }
+    }
+    return info;
+}
+
+const std::string& GameDatabase::itemOptionName(uint8_t optId) const {
+    static const std::string kEmpty;
+    const GameTable* t = table(TableId::ITEMOPTINFOBASE);
+    if (!t || optId >= t->rowCount || t->rowSize < 2) return kEmpty;
+    return textEn_.get(readU16LE(&t->data[static_cast<size_t>(optId) * t->rowSize]));
+}
+
+const char* GameDatabase::equipSlotLabel(int slot0to7) {
+    static constexpr const char* kLabels[8] = {
+        "Head", "Gloves", "Neck", "Ring", "Body", "Boots", "Weapon", "Offhand"
+    };
+    return (slot0to7 >= 0 && slot0to7 < 8) ? kLabels[slot0to7] : "Item";
+}
+
+const std::string& GameDatabase::actName(uint16_t actId) const {
+    static const std::string kEmpty;
+    const GameTable* t = table(TableId::ACTDATABASE);
+    if (!t || actId >= t->rowCount || t->rowSize < 2) return kEmpty;
+    return textEn_.get(readU16LE(&t->data[static_cast<size_t>(actId) * t->rowSize]));
+}
+
+int GameDatabase::skillAtlasIndexForAct(uint16_t actId) const {
+    auto it = skillAtlasByActId_.find(actId);
+    if (it == skillAtlasByActId_.end()) return -1;
+    int cls = static_cast<int>((it->second >> 4) & 0x0Fu);
+    int slot = static_cast<int>(it->second & 0x0Fu);
+    return cls * 16 + slot;
+}
+
+const std::string& GameDatabase::monsterName(uint16_t monId) const {
+    static const std::string kEmpty;
+    const GameTable* t = table(TableId::MONDATABASE);
+    if (!t || monId >= t->rowCount || t->rowSize < 2) return kEmpty;
+    return textEn_.get(readU16LE(&t->data[static_cast<size_t>(monId) * t->rowSize]));
+}
+
+const std::string& GameDatabase::npcName(uint16_t npcId) const {
+    static const std::string kEmpty;
+    const GameTable* t = table(TableId::NPCINFOBASE);
+    if (!t || npcId >= t->rowCount || t->rowSize < 2) return kEmpty;
+    return textEn_.get(readU16LE(&t->data[static_cast<size_t>(npcId) * t->rowSize]));
+}
+
+const std::string& GameDatabase::questName(uint16_t questId) const {
+    static const std::string kEmpty;
+    const GameTable* t = table(TableId::QUESTINFOBASE);
+    if (!t || questId >= t->rowCount || t->rowSize < 4) return kEmpty;
+    return textEn_.get(readU16LE(&t->data[static_cast<size_t>(questId) * t->rowSize + 2]));
+}
+
+const std::vector<uint16_t>& GameDatabase::questDropMonstersForItem(uint16_t itemId) const {
+    static const std::vector<uint16_t> kEmpty;
+    auto it = questDropMonstersByItem_.find(itemId);
+    return (it != questDropMonstersByItem_.end()) ? it->second : kEmpty;
+}
+
+BuffMetaInfo GameDatabase::buffMeta(uint16_t buffId) const {
+    if (buffId < buffMeta_.size()) return buffMeta_[buffId];
+    return BuffMetaInfo{"Buff", false, -1};
+}
+
+BuffMetaInfo GameDatabase::charStateMeta(uint8_t stateId) const {
+    if (stateId < stateMeta_.size()) return stateMeta_[stateId];
+    return BuffMetaInfo{"Status", false, -1};
+}
+
+int GameDatabase::portraitIconForChar(uint8_t ctype, uint16_t charId, int fallbackClassId) const {
+    uint32_t key = (static_cast<uint32_t>(ctype) << 16) | charId;
+    if (auto it = portraitIconByKey_.find(key); it != portraitIconByKey_.end()) {
+        if (it->second >= 0 && it->second <= 19) return static_cast<int>(it->second);
+    }
+    if (ctype == 0u) return 0; // Hero (Lucio)
+    // Verified from CHARCLASSBASE order (0=Barbarian,1=Templar,2=Rogue,3=Shadow Hunter,4=Priest,5=Arch Mage)
+    // and PORTRAITBASE rows 35..40:
+    switch (fallbackClassId) {
+        case 0: return 14;
+        case 1: return 15;
+        case 2: return 17;
+        case 3: return 16;
+        case 4: return 18;
+        case 5: return 19;
+        default: return 0;
+    }
+}
+
+PortraitDrawSpec GameDatabase::portraitSpecForChar(uint8_t ctype, uint16_t charId, int emotion) const {
+    // 1:1 with CHARSYSTEM_FindPortrait @0x0844a4 and Portrait_Draw @0x0c6060
+    PortraitDrawSpec spec{};
+    const GameTable* tPort = table(TableId::PORTRAITBASE);
+    if (!tPort || tPort->rowSize < 11) return spec;
+    for (uint32_t r = 0; r < tPort->rowCount; ++r) {
+        const uint8_t* row = &tPort->data[static_cast<size_t>(r) * tPort->rowSize];
+        if (row[0] != ctype || readU16LE(row + 1) != charId) continue;
+        spec.rowIdx = static_cast<int>(r);
+        spec.miniIconIdx = static_cast<int8_t>(row[3]);
+        spec.sheetIdx = static_cast<int>(row[5]);
+        spec.basePieceIdx = static_cast<int8_t>(row[6]);
+        spec.exprPieceIdx = -1;
+        if (spec.rowIdx == 5 && emotion == 3) {
+            spec.sheetIdx = 7;
+            spec.basePieceIdx = 2;
+        } else if (emotion >= 1 && emotion <= 3) {
+            spec.exprPieceIdx = static_cast<int8_t>(row[7 + emotion]);
+        }
+        spec.valid = (spec.sheetIdx >= 0 && spec.sheetIdx < 9 && spec.basePieceIdx >= 0);
+        return spec;
+    }
+    return spec;
+}
+
+std::string GameDatabase::cleanGameText(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c == '&' && i + 1 < raw.size() && (raw[i + 1] == 'N' || raw[i + 1] == 'n')) {
+            out.push_back('\n');
+            ++i;
+            continue;
+        }
+        if (c == '$' && i + 1 < raw.size()) {
+            ++i;
+            continue;
+        }
+        if (c == '\r') continue;
+        if (c < 0x20u && c != '\n') {
+            out.push_back(' ');
+            continue;
+        }
+        out.push_back(static_cast<char>(c));
+    }
+    return foldLatin1Utf8ToAscii(out);
+}
+
+QuestMetaInfo GameDatabase::questMeta(uint16_t questId) const {
+    QuestMetaInfo meta;
+    meta.questId = questId;
+    const GameTable* tInfo = table(TableId::QUESTINFOBASE);
+    if (!tInfo || questId >= tInfo->rowCount || tInfo->rowSize < 26) return meta;
+    const uint8_t* row = &tInfo->data[static_cast<size_t>(questId) * tInfo->rowSize];
+    meta.groupId = readU16LE(row + 0);
+    meta.title = cleanGameText(textEn_.get(readU16LE(row + 2)));
+    meta.beginNpcId = readI16LE(row + 4);
+    meta.endNpcId = readI16LE(row + 6);
+    meta.targetMapId = readI16LE(row + 8);
+    meta.completeType = row[12];
+    meta.flags = row[13];
+    uint16_t summaryId = readU16LE(row + 14);
+    uint16_t altId = readU16LE(row + 16);
+    uint16_t compTextId = readU16LE(row + 18);
+    std::string rawSummary = textEn_.get(summaryId);
+    if (rawSummary.empty() && altId != 0u) rawSummary = textEn_.get(altId);
+    meta.summary = cleanGameText(rawSummary);
+    if (compTextId != 0u) meta.completeSummary = cleanGameText(textEn_.get(compTextId));
+
+    if (const GameTable* tGrp = table(TableId::QUESTGROUPBASE);
+        tGrp && meta.groupId < tGrp->rowCount && tGrp->rowSize >= 3) {
+        meta.isMainQuest = (tGrp->data[static_cast<size_t>(meta.groupId) * tGrp->rowSize + 2] != 0u);
+    }
+
+    uint16_t compStart = readU16LE(row + 23);
+    uint8_t compCount = std::min<uint8_t>(row[25], 4u);
+    if (compCount > 0u) {
+        if (const GameTable* tComp = table(TableId::QUESTCOMPLETEBASE); tComp && tComp->rowSize >= 4) {
+            for (uint8_t j = 0; j < compCount; ++j) {
+                uint32_t idx = static_cast<uint32_t>(compStart) + j;
+                if (idx >= tComp->rowCount) break;
+                const uint8_t* crow = &tComp->data[static_cast<size_t>(idx) * tComp->rowSize];
+                QuestObjectiveDef obj;
+                obj.targetId = readU16LE(crow + 0);
+                obj.requiredCount = readU16LE(crow + 2);
+                meta.objectives.push_back(obj);
+            }
+        }
+    }
+    return meta;
+}
+
+ClassStarterInfo GameDatabase::classStarterInfo(int classId) const {
+    classId = ((classId % 6) + 6) % 6;
+    ClassStarterInfo ci;
+    ci.name = className(classId);
+    ci.desc = (static_cast<size_t>(classId) < classes_.size()) ? classes_[classId].desc : "";
+    ci.portraitIdx = portraitIconForChar(0, 0, classId);
+
+    const GameTable* t0 = table(TableId::CHARCLASSBASE);
+    if (t0 && static_cast<uint32_t>(classId) < t0->rowCount && t0->rowSize >= 17) {
+        const uint8_t* r = t0->data.data() + static_cast<size_t>(classId) * t0->rowSize;
+        // 1:1 with SELECTCLASS_DrawStat @0xbc1c0: raw CHARCLASSBASE[4..8] values (no /2).
+        ci.str = static_cast<int>(r[4]);
+        ci.dex = static_cast<int>(r[5]);
+        ci.vit = static_cast<int>(r[6]);
+        ci.intel = static_cast<int>(r[7]);
+        ci.men = static_cast<int>(r[8]);
+        ci.starterWeaponId = readU16LE(r + 12);
+        ci.starterActId = r[14];
+    }
+
+    // 1:1 with CHAR_MakeDisplayInfo @0x07587c & NPCINFOBASE[390..395]: all 6 classes use displayInfo = 0
+    NpcAbilityData ab = npcAbilityData(static_cast<uint16_t>(390 + classId));
+    ci.showcaseHeadId = ab.headId;
+    ci.showcaseArmorId = ab.armorId;
+    ci.showcaseWeaponId = (ab.weaponId > 0) ? ab.weaponId : ci.starterWeaponId;
+    ci.showcaseOffhandId = ab.offhandId;
+    ci.defaultCostume = resolveCharacterCostume(0, ci.showcaseWeaponId, ci.showcaseArmorId,
+                                                ci.showcaseOffhandId, ci.showcaseHeadId);
+    return ci;
+}
+
+MonsterDataInfo GameDatabase::monsterStats(uint16_t monId) const {
+    MonsterDataInfo m;
+    m.id = monId;
+    m.name = monsterName(monId);
+    if (m.name.empty()) m.name = "Monster";
+    const GameTable* t = table(TableId::MONDATABASE);
+    if (!t || monId >= t->rowCount || t->rowSize < 37) return m;
+    const uint8_t* r = t->data.data() + static_cast<size_t>(monId) * t->rowSize;
+    m.level = std::max<int>(1, r[2]);
+    m.grade = r[3];
+    uint16_t rawHp = readU16LE(r + 7);
+    m.maxHp = std::max<int>(20, rawHp > 0 ? static_cast<int>(rawHp) : (40 + m.level * 22));
+    uint16_t rawExp = readU16LE(r + 11);
+    m.exp = rawExp > 0 ? static_cast<int>(rawExp) : (15 + m.level * 12);
+    uint16_t rawDmg = readU16LE(r + 13);
+    m.physDmg = std::max<int>(4, rawDmg > 0 ? static_cast<int>(rawDmg) : (5 + m.level * 2));
+    uint16_t rawDef = readU16LE(r + 15);
+    m.physDef = std::max<int>(1, static_cast<int>(rawDef) / 4);
+    m.displayType = static_cast<int8_t>(r[0x17]);
+    m.displayInfo = r[0x18];
+    m.animTypeId = readU16LE(r + 0x19);
+    m.paletteId = readI16LE(r + 0x1d);
+    m.sfxHit = readU16LE(r + 33);
+    m.sfxDeath = readU16LE(r + 35);
+    m.costume.fill(-1);
+    const GameTable* tMc = table(TableId::MONSTERCOSTUMEBASE);
+    if (m.displayType == 3 && tMc && m.displayInfo < tMc->rowCount && tMc->rowSize >= 3) {
+        // 1:1 CHAR_CalculateCostumePartsIndex dt==3 jump table @0x0765d2..0x076614
+        const uint8_t* mc = tMc->data.data() + static_cast<size_t>(m.displayInfo) * tMc->rowSize;
+        const int8_t c0 = static_cast<int8_t>(mc[0]);
+        const int8_t c1 = static_cast<int8_t>(mc[1]);
+        const int8_t c2 = static_cast<int8_t>(mc[2]);
+        m.costume[0] = c2;
+        m.costume[1] = c1;
+        m.costume[2] = c0;
+        m.costume[3] = (c2 == -1) ? -1 : 5;
+        for (int k = 4; k <= 10; ++k) {
+            m.costume[k] = c1;
+        }
+    } else if (m.displayType == 4) {
+        m.costume = resolveCharacterCostume(m.displayInfo, 0, 0, 0, 0);
+    }
+    AnimTypeInfo ai = resolveAnimDefForChar(m.animTypeId, 0, 0, 0, 0, m.displayType, m.displayInfo, 0);
+    if (ai.valid) {
+        m.packIdx = ai.packId;
+        m.animIdx = ai.animBaseChunk;
+    } else {
+        m.packIdx = static_cast<uint8_t>((r[0x17] < 5) ? (2 + r[0x17]) : 2);
+        m.animIdx = m.displayInfo;
+    }
+    return m;
+}
+
+namespace {
+int32_t evalRpnLocal(const std::string& rpn, int32_t a, int32_t b = 0, int32_t c = 0) {
+    std::array<int32_t, 32> st{};
+    int sp = 0;
+    auto push = [&](int32_t v) { if (sp < 32) st[sp++] = v; };
+    auto pop = [&]() -> int32_t { return (sp > 0) ? st[--sp] : 0; };
+    size_t i = 0, n = rpn.size();
+    while (i < n) {
+        char ch = rpn[i];
+        if (ch == ' ' || ch == '\t') { ++i; continue; }
+        if (ch >= 'a' && ch <= 'z') { push(ch == 'a' ? a : (ch == 'b' ? b : (ch == 'c' ? c : 0))); ++i; continue; }
+        if (ch >= '0' && ch <= '9') {
+            int32_t v = 0;
+            while (i < n && rpn[i] >= '0' && rpn[i] <= '9') { v = v * 10 + (rpn[i] - '0'); ++i; }
+            push(v); continue;
+        }
+        if (ch == '-' && i + 1 < n && rpn[i + 1] >= '0' && rpn[i + 1] <= '9') {
+            ++i; int32_t v = 0;
+            while (i < n && rpn[i] >= '0' && rpn[i] <= '9') { v = v * 10 + (rpn[i] - '0'); ++i; }
+            push(-v); continue;
+        }
+        int32_t rhs = pop(), lhs = pop();
+        switch (ch) {
+            case '+': push(lhs + rhs); break;
+            case '-': push(lhs - rhs); break;
+            case '*': push(lhs * rhs); break;
+            case '/': push(rhs != 0 ? lhs / rhs : 0); break;
+            case '%': push(rhs != 0 ? lhs % rhs : 0); break;
+            default: push(lhs); break;
+        }
+        ++i;
+    }
+    return (sp > 0) ? st[sp - 1] : 0;
+}
+} // namespace
+
+int GameDatabase::neededLevelForSkill(uint16_t actId, int targetSkillLevel) const {
+    // 1:1 with CHAR_GetNeededLevelForSkill @0x077e54
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    const GameTable* tTr = table(TableId::SKILLTRAINBASE);
+    if (!tAct || !tTr || actId >= tAct->rowCount || tAct->rowSize < 23 || tTr->rowSize < 8) return 1;
+    int8_t tid = static_cast<int8_t>(tAct->data[static_cast<size_t>(actId) * tAct->rowSize + 22]);
+    if (tid < 0 || static_cast<uint32_t>(tid) >= tTr->rowCount) return 1;
+    const uint8_t* tr = &tTr->data[static_cast<size_t>(tid) * tTr->rowSize];
+    int lv = std::max(1, targetSkillLevel);
+    return static_cast<int>(tr[4]) + static_cast<int>(tr[7]) * (lv - 1);
+}
+
+int GameDatabase::evalActManaCost(uint16_t actId, int skillLevel) const {
+    // 1:1 with ACTDATA_GetMana @0x071840
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    const GameTable* tTr = table(TableId::SKILLTRAINBASE);
+    if (!tAct || actId >= tAct->rowCount || tAct->rowSize < 23) return 10;
+    const uint8_t* r = &tAct->data[static_cast<size_t>(actId) * tAct->rowSize];
+    int32_t bUnlock = 1;
+    int8_t tid = static_cast<int8_t>(r[22]);
+    if (tTr && tid >= 0 && static_cast<uint32_t>(tid) < tTr->rowCount && tTr->rowSize >= 5) {
+        bUnlock = tTr->data[static_cast<size_t>(tid) * tTr->rowSize + 4];
+    }
+    uint16_t manaTid = readU16LE(r + 12);
+    const std::string& expr = textEng_.get(manaTid);
+    if (expr.empty()) return 10;
+    return std::max(0, static_cast<int>(evalRpnLocal(expr, std::max(1, skillLevel), bUnlock)));
+}
+
+BuffEffectSummary GameDatabase::evalBuffEffect(uint16_t buffId, int skillLevel) const {
+    // 1:1 with CHAR_CreateBuff @0x07cd92 + CHAR_UpdateAttrFromBuff @0x074088
+    BuffEffectSummary out;
+    const GameTable* tBuff = table(TableId::BUFFDATABASE);
+    const GameTable* tBu = table(TableId::BUFFUNITBASE);
+    if (!tBuff || buffId >= tBuff->rowCount || tBuff->rowSize < 9) return out;
+    const uint8_t* br = &tBuff->data[static_cast<size_t>(buffId) * tBuff->rowSize];
+    out.isDebuff = (br[0] & 0x01u) != 0u;
+    const int lv = std::max(1, skillLevel);
+    const std::string& durExpr = textEng_.get(readU16LE(br + 2));
+    if (!durExpr.empty()) {
+        int32_t d = evalRpnLocal(durExpr, lv);
+        if (d > 0) out.durationSec = static_cast<float>(std::clamp<int32_t>(d, 3, 180));
+    }
+    if (tBu && tBu->rowSize >= 5) {
+        uint32_t uStart = br[4];
+        uint32_t uCnt = br[5];
+        for (uint32_t k = 0; k < uCnt && (uStart + k) < tBu->rowCount; ++k) {
+            const uint8_t* ur = &tBu->data[static_cast<size_t>(uStart + k) * tBu->rowSize];
+            if (ur[0] != 0) continue;
+            uint8_t attr = ur[1];
+            uint8_t op = ur[2];
+            int32_t val = 10;
+            uint16_t fTid = readU16LE(ur + 3);
+            if (fTid < textEng_.strings.size()) {
+                const std::string& expr = textEng_.get(fTid);
+                if (!expr.empty()) val = evalRpnLocal(expr, lv);
+            }
+            const bool neg = out.isDebuff || op == 3 || op == 8;
+            if (op == 6 || op == 7 || op == 8) {
+                int pct = std::clamp<int>(static_cast<int>(val / 10), 0, 80);
+                if (neg) pct = -pct;
+                if (attr == 3 || attr == 12 || attr == 13 || attr == 18 || attr == 45) out.atkPct += pct;
+                else if (attr == 7 || attr == 8 || attr == 15 || attr == 16) out.defPct += pct;
+                else if (attr == 10 || attr == 11 || attr == 17) out.critBonus += pct;
+                else if (attr == 6) out.evadeBonus += pct;
+            } else {
+                int dv = neg ? -static_cast<int>(val) : static_cast<int>(val);
+                if (attr == 21) out.flatHp += std::clamp(dv, -500, 2000);
+                else if (attr == 22) out.flatMp += std::clamp(dv, -500, 2000);
+                else if (attr == 10 || attr == 11 || attr == 17) out.critBonus += std::clamp(dv / 10, -40, 40);
+                else if (attr == 6) out.evadeBonus += std::clamp(dv / 10, -40, 40);
+            }
+        }
+    }
+    return out;
+}
+
+ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
+    // 1:1 with ACTDATABASE (T25) + ACTUNITBASE (T26) + SKILLTRAINBASE (T32)
+    ActSkillData s;
+    s.actId = actId;
+    s.name = actName(actId);
+    const int lv = std::max(1, skillLevel);
+    const GameTable* t = table(TableId::ACTDATABASE);
+    const GameTable* tTr = table(TableId::SKILLTRAINBASE);
+    const GameTable* tU = table(TableId::ACTUNITBASE);
+    if (t && actId < t->rowCount && t->rowSize >= 30) {
+        const uint8_t* r = t->data.data() + static_cast<size_t>(actId) * t->rowSize;
+        int8_t tid = static_cast<int8_t>(r[22]);
+        if (tTr && tid >= 0 && static_cast<uint32_t>(tid) < tTr->rowCount && tTr->rowSize >= 8) {
+            const uint8_t* tr = &tTr->data[static_cast<size_t>(tid) * tTr->rowSize];
+            s.unlockLevel = tr[4] > 0 ? tr[4] : 1;
+            s.maxLevel = tr[5] > 0 ? tr[5] : 15;
+            s.stepLevel = tr[7] > 0 ? tr[7] : 3;
+        }
+        s.mpCost = evalActManaCost(actId, lv);
+        uint16_t rawCd = readU16LE(r + 14);
+        s.cooldownSec = rawCd > 0 ? std::max(0.5f, static_cast<float>(rawCd)) : 3.0f;
+        uint8_t dist = r[5];
+        s.rangePx = std::max<float>(42.0f, static_cast<float>(dist) * 8.0f + 16.0f);
+        uint8_t targetType = r[2];
+        s.isAoe = (targetType == 3);
+        s.effectId = readU16LE(r + 28);
+        if (s.effectId == 0xffffu) s.effectId = 0;
+
+        uint16_t uStart = readU16LE(r + 16);
+        uint8_t uCnt = r[18];
+        if (tU && tU->rowSize >= 11) {
+            for (uint8_t k = 0; k < uCnt && (uStart + k) < tU->rowCount; ++k) {
+                const uint8_t* ur = &tU->data[static_cast<size_t>(uStart + k) * tU->rowSize];
+                uint8_t utype = ur[0];
+                uint8_t scope = ur[1];
+                const std::string& f1 = textEng_.get(readU16LE(ur + 5));
+                const std::string& f2 = textEng_.get(readU16LE(ur + 7));
+                if (utype == 0 || utype == 1) {
+                    s.isMagic = (utype == 1);
+                    if (scope == 3 || scope == 9) s.isAoe = true;
+                    s.scaleOp = ur[4];
+                    int32_t v1 = f1.empty() ? 1000 : evalRpnLocal(f1, lv, s.unlockLevel);
+                    int32_t v2 = f2.empty() ? 0 : evalRpnLocal(f2, lv, s.unlockLevel);
+                    s.scalePermille = std::max<int32_t>(100, v1);
+                    s.flatBonus = std::max<int32_t>(0, v2);
+                    s.damageMult = std::max(0.5f, static_cast<float>(s.scalePermille) / 1000.0f);
+                } else if (utype == 2) {
+                    s.buffId = ur[3];
+                    s.buffTargetSelf = (scope == 1);
+                    s.buffDurationSec = evalBuffEffect(s.buffId, lv).durationSec;
+                } else if (utype == 3) {
+                    if (scope == 3 || scope == 9) s.isAoe = true;
+                    int32_t st = f2.empty() ? 2 : evalRpnLocal(f2, lv, s.unlockLevel);
+                    s.stunSec = std::clamp(static_cast<float>(st), 1.0f, 6.0f);
+                } else if (utype == 4) {
+                    s.isHeal = true;
+                    s.healPermille = f1.empty() ? 1500 : evalRpnLocal(f1, lv, s.unlockLevel);
+                    s.healFlat = f2.empty() ? 0 : evalRpnLocal(f2, lv, s.unlockLevel);
+                }
+            }
+        }
+        if (!s.isHeal && (s.name.find("Heal") != std::string::npos || s.name.find("Cure") != std::string::npos)) {
+            s.isHeal = true;
+            s.healPermille = 1500;
+        }
+    }
+    return s;
+}
+
+QuestRewardInfo GameDatabase::questRewards(uint16_t questId) const {
+    QuestRewardInfo info;
+    QuestMetaInfo meta = questMeta(questId);
+    info.exp = meta.isMainQuest ? 300 : 120;
+    info.gold = meta.isMainQuest ? 150 : 50;
+    const GameTable* tR = table(TableId::QUESTREWARDBASE);
+    if (tR && tR->rowSize >= 5) {
+        for (uint32_t i = 0; i < tR->rowCount; ++i) {
+            const uint8_t* r = tR->data.data() + static_cast<size_t>(i) * tR->rowSize;
+            uint16_t qid = r[4];
+            if (qid != questId) continue;
+            uint16_t val = readU16LE(r + 0);
+            uint8_t kind = r[2];
+            uint8_t cnt = r[3];
+            if (kind == 1 && val > 0) {
+                info.items.emplace_back(val, std::max<int>(1, cnt));
+            } else if (kind == 11 && val > 0) {
+                info.gold = std::max(info.gold, static_cast<int>(val));
+            }
+        }
+    }
+    const GameTable* tL = table(TableId::QUESTLINKBASE);
+    if (tL && tL->rowSize >= 5) {
+        for (uint32_t i = 0; i < tL->rowCount; ++i) {
+            const uint8_t* r = tL->data.data() + static_cast<size_t>(i) * tL->rowSize;
+            if (readU16LE(r + 0) == questId) {
+                info.nextQuestId = readU16LE(r + 2);
+                break;
+            }
+        }
+    }
+    return info;
+}
+
+NpcDataInfo GameDatabase::npcInfo(uint16_t npcId) const {
+    NpcDataInfo info;
+    info.id = npcId;
+    info.name = npcName(npcId);
+    const GameTable* t = table(TableId::NPCINFOBASE);
+    if (!t || npcId >= t->rowCount || t->rowSize < 9) return info;
+    const uint8_t* r = t->data.data() + static_cast<size_t>(npcId) * t->rowSize;
+    info.flags = r[2];
+    info.displayType = static_cast<int8_t>(r[3]);
+    info.displayInfo = r[4];
+    info.animTypeId = readU16LE(r + 5);
+    info.paletteId = readI16LE(r + 7);
+    info.spritePack = r[3];
+    info.animIdx = r[4];
+    info.descId = readU16LE(r + 5);
+    if (r[3] == 4) {
+        info.usesCharPack = true;
+        NpcAbilityData ab = npcAbilityData(npcId);
+        info.costume = resolveCharacterCostume(r[4], ab.weaponId, ab.armorId, ab.offhandId, ab.headId);
+    } else if (r[3] == 2) {
+        info.usesCharPack = false;
+        info.costume.fill(-1);
+    } else {
+        info.usesCharPack = false;
+        info.costume.fill(-1);
+        info.costume[0] = r[4];
+    }
+    return info;
+}
+
+bool GameDatabase::checkAnimCondition(uint8_t condId, int classId, uint16_t weaponItemId, uint16_t offhandItemId,
+                                      int8_t displayType, uint16_t displayInfo, uint32_t stateFlags) const {
+    // 1:1 with CHAR_CheckCondition @0x076904
+    const GameTable* tCond = table(TableId::CONDITIONBASE);
+    if (!tCond || condId >= tCond->rowCount || tCond->rowSize < 5) return false;
+    const uint8_t* cr = tCond->data.data() + static_cast<size_t>(condId) * tCond->rowSize;
+    const int8_t type = static_cast<int8_t>(cr[0]);
+    const uint32_t mask = static_cast<uint32_t>(cr[1]) |
+                          (static_cast<uint32_t>(cr[2]) << 8) |
+                          (static_cast<uint32_t>(cr[3]) << 16) |
+                          (static_cast<uint32_t>(cr[4]) << 24);
+    if (type == 0) return true;
+    if (type == 1) {
+        return (classId >= 0 && classId < 32) ? (((mask >> classId) & 1u) != 0u) : false;
+    }
+    if (type == 2 || type == 3) {
+        uint16_t itemId = (type == 2) ? weaponItemId : offhandItemId;
+        if (itemId == 0 && displayType == 4) {
+            const GameTable* tCost = table(TableId::CHARACTERCOSTUMEBASE);
+            if (tCost && displayInfo < tCost->rowCount && tCost->rowSize >= 10) {
+                const uint8_t* costRow = tCost->data.data() + static_cast<size_t>(displayInfo) * tCost->rowSize;
+                int16_t defItem = readI16LE(costRow + (type == 2 ? 6 : 8));
+                if (defItem >= 0) itemId = static_cast<uint16_t>(defItem);
+            }
+        }
+        if (itemId == 0) return (mask == 0u);
+        const GameTable* tItem = table(TableId::ITEMDATABASE);
+        if (!tItem || itemId >= tItem->rowCount || tItem->rowSize < 3) return (mask == 0u);
+        uint8_t itemCls = tItem->data[static_cast<size_t>(itemId) * tItem->rowSize + 2];
+        return (itemCls < 32) && (((mask >> itemCls) & 1u) != 0u);
+    }
+    if (type == 4) {
+        return (mask < 32) && (((stateFlags >> mask) & 1u) != 0u);
+    }
+    return false;
+}
+
+AnimTypeInfo GameDatabase::resolveAnimDefForChar(uint16_t animTypeId, uint8_t actionKind,
+                                                 int classId, uint16_t weaponItemId, uint16_t offhandItemId,
+                                                 int8_t displayType, uint16_t displayInfo,
+                                                 uint32_t stateFlags) const {
+    // 1:1 with CHAR_FindAnimationDefine @0x077234 (tr+2 is uint8_t count, NOT uint16_t!)
+    AnimTypeInfo out;
+    const GameTable* tType = table(TableId::ANIMATIONTYPEBASE);
+    const GameTable* tDef = table(TableId::ANIMATIONDEFINEBASE);
+    if (!tType || !tDef || animTypeId >= tType->rowCount || tType->rowSize < 3 || tDef->rowSize < 8) return out;
+    const uint8_t* tr = tType->data.data() + static_cast<size_t>(animTypeId) * tType->rowSize;
+    uint16_t startIdx = readU16LE(tr + 0);
+    uint8_t count = tr[2];
+    if (count == 0 || startIdx >= tDef->rowCount) return out;
+    uint32_t endIdx = std::min<uint32_t>(tDef->rowCount, static_cast<uint32_t>(startIdx) + count);
+
+    const uint8_t* best = nullptr;
+    const uint8_t* actionFallback = nullptr;
+    for (uint32_t i = startIdx; i < endIdx; ++i) {
+        const uint8_t* dr = tDef->data.data() + static_cast<size_t>(i) * tDef->rowSize;
+        if (dr[0] != actionKind) continue;
+        if (!actionFallback) actionFallback = dr;
+        uint16_t m0 = readU16LE(dr + 1);
+        uint16_t m1 = readU16LE(dr + 3);
+        bool ok0 = (m0 == 0u);
+        for (uint8_t b = 0; !ok0 && b < 16; ++b) {
+            if (((m0 >> b) & 1u) && checkAnimCondition(b, classId, weaponItemId, offhandItemId, displayType, displayInfo, stateFlags)) {
+                ok0 = true;
+            }
+        }
+        if (!ok0) continue;
+        bool ok1 = (m1 == 0u);
+        for (uint8_t b = 0; !ok1 && b < 16; ++b) {
+            if (((m1 >> b) & 1u) && checkAnimCondition(b, classId, weaponItemId, offhandItemId, displayType, displayInfo, stateFlags)) {
+                ok1 = true;
+            }
+        }
+        if (ok1) {
+            best = dr;
+            break;
+        }
+    }
+    if (!best) best = actionFallback ? actionFallback : (tDef->data.data() + static_cast<size_t>(startIdx) * tDef->rowSize);
+    out.valid = true;
+    out.packId = best[5];
+    out.animBaseChunk = readU16LE(best + 6);
+    return out;
+}
+
+AnimTypeInfo GameDatabase::resolveAnimDef(uint16_t animTypeId, uint8_t actionKind, uint32_t) const {
+    return resolveAnimDefForChar(animTypeId, actionKind, 0, 0, 0, 4, 0, 0);
+}
+
+AnimTypeInfo GameDatabase::animTypeInfo(uint16_t animTypeId) const {
+    return resolveAnimDef(animTypeId, 0, 0);
+}
+
+int16_t GameDatabase::costumePaletteId(uint8_t slotGroup, int16_t variant, int classId, bool isNpc, uint8_t npcFlags) const {
+    // 1:1 with CHAR_GetCostumePaletteID @0x74794
+    if (variant < 0) return -1;
+    const GameTable* tGrp = table(TableId::CHARACTERCOSTUMEGROUPBASE);
+    const GameTable* tPal = table(TableId::CHARACTERCOSTUMEPALETTEBASE);
+    if (!tGrp || !tPal || slotGroup >= tGrp->rowCount || tGrp->rowSize < 6 || tPal->rowSize < 2) return -1;
+    const uint8_t* gr = tGrp->data.data() + static_cast<size_t>(slotGroup) * tGrp->rowSize;
+    uint32_t baseOff = static_cast<uint32_t>(gr[5]);
+    uint32_t palRow = baseOff + static_cast<uint32_t>(variant);
+    if (palRow >= tPal->rowCount) return -1;
+    int16_t palBase = readI16LE(tPal->data.data() + static_cast<size_t>(palRow) * tPal->rowSize);
+    if (palBase < 0) return -1;
+    if (!isNpc) return palBase;
+    if ((npcFlags & 0x0Au) != 0u) return static_cast<int16_t>(palBase + (classId % 6) + 1);
+    return static_cast<int16_t>(palBase + 7);
+}
+
+NpcAbilityData GameDatabase::npcAbilityData(uint16_t npcId) const {
+    NpcAbilityData out;
+    const GameTable* t = table(TableId::NPCABILITYBASE);
+    if (!t || t->rowSize < 6) return out;
+    for (uint32_t i = 0; i < t->rowCount; ++i) {
+        const uint8_t* r = t->data.data() + static_cast<size_t>(i) * t->rowSize;
+        if (readU16LE(r + 0) != npcId) continue;
+        uint8_t type = r[2];
+        uint8_t sub = r[3];
+        uint16_t val = readU16LE(r + 4);
+        if (type == 0) {
+            out.classId = sub;
+            out.level = (val > 0) ? static_cast<int>(val) : 1;
+        } else if (type == 1) {
+            out.hasStats = true;
+            if (sub == 0) out.str = val;
+            else if (sub == 1) out.dex = val;
+            else if (sub == 2) out.vit = val;
+            else if (sub == 3) out.intel = val;
+            else if (sub == 4) out.men = val;
+        } else if (type == 2) {
+            if (sub == 0) out.headId = val;
+            else if (sub == 4) out.armorId = val;
+            else if (sub == 6) out.weaponId = val;
+            else if (sub == 7) out.offhandId = val;
+        }
+    }
+    return out;
+}
+
+void GameDatabase::npcEquipmentFromAbility(uint16_t npcId, uint16_t& outWeapon, uint16_t& outArmor, uint16_t& outShield) const {
+    NpcAbilityData ab = npcAbilityData(npcId);
+    outWeapon = ab.weaponId;
+    outArmor = ab.armorId;
+    outShield = ab.offhandId;
+}
+
+uint32_t GameDatabase::weaponAnimMaskForItem(uint16_t weaponItemId) const {
+    if (weaponItemId == 0) return 0;
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    if (!tItem || weaponItemId >= tItem->rowCount || tItem->rowSize < 3) return 0;
+    uint8_t itemCls = tItem->data[static_cast<size_t>(weaponItemId) * tItem->rowSize + 2];
+    return (itemCls < 32) ? (1u << itemCls) : 0u;
+}
+
+std::string GameDatabase::imagePackName(uint8_t packId) const {
+    const GameTable* t = table(TableId::IMAGEFILEBASE);
+    if (!t || packId >= t->rowCount || t->rowSize < 2) return "";
+    const uint8_t* r = t->data.data() + static_cast<size_t>(packId) * t->rowSize;
+    uint16_t strId = readU16LE(r);
+    return textEng_.get(strId);
+}
+
+std::array<int16_t, 20> GameDatabase::resolveCharacterCostume(uint16_t displayInfo,
+                                                              uint16_t weaponItemId,
+                                                              uint16_t armorItemId,
+                                                              uint16_t shieldItemId,
+                                                              uint16_t headItemId) const {
+    // 1:1 with CHAR_CalculateCostumePartsIndex @0x076591..0x0768b4
+    std::array<int16_t, 20> out;
+    out.fill(-1);
+    const GameTable* tCost = table(TableId::CHARACTERCOSTUMEBASE);
+    const GameTable* tGrp = table(TableId::CHARACTERCOSTUMEGROUPBASE);
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    if (!tCost || displayInfo >= tCost->rowCount || tCost->rowSize < 10) {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = static_cast<int16_t>(displayInfo % 73);
+        out[4] = static_cast<int16_t>(displayInfo % 17);
+        return out;
+    }
+
+    const uint8_t* cr = tCost->data.data() + static_cast<size_t>(displayInfo) * tCost->rowSize;
+    const uint8_t crFlags = cr[0];
+    const int8_t faceIdx = static_cast<int8_t>(cr[1]);
+    const int8_t hairIdx = static_cast<int8_t>(cr[2]);
+    const int8_t altHairIdx = static_cast<int8_t>(cr[3]);
+    const int16_t defArmorItem = readI16LE(cr + 4);
+    const int16_t defWeaponItem = readI16LE(cr + 6);
+    const int16_t defOffhandItem = readI16LE(cr + 8);
+    const int16_t defaultHair = (altHairIdx != -1) ? altHairIdx : hairIdx;
+
+    auto itemU8 = [&](uint16_t itemId, size_t off) -> uint8_t {
+        if (!tItem || itemId >= tItem->rowCount || off >= tItem->rowSize) return 0u;
+        return tItem->data[static_cast<size_t>(itemId) * tItem->rowSize + off];
+    };
+    auto itemI8 = [&](uint16_t itemId, size_t off) -> int8_t {
+        return static_cast<int8_t>(itemU8(itemId, off));
+    };
+    auto equipForSlot = [&](int8_t eqSlot) -> uint16_t {
+        if (eqSlot == 0) return headItemId;
+        if (eqSlot == 4) return armorItemId;
+        if (eqSlot == 6) return weaponItemId;
+        if (eqSlot == 7) return shieldItemId;
+        return 0;
+    };
+
+    const uint32_t grpCount = tGrp ? std::min<uint32_t>(20u, tGrp->rowCount) : 0u;
+    for (uint32_t g = 0; g < 20u; ++g) {
+        int8_t eqSlot = -1;
+        uint32_t mask = 0;
+        if (g < grpCount && tGrp->rowSize >= 5) {
+            const uint8_t* gr = tGrp->data.data() + static_cast<size_t>(g) * tGrp->rowSize;
+            eqSlot = static_cast<int8_t>(gr[0]);
+            mask = static_cast<uint32_t>(gr[1]) |
+                   (static_cast<uint32_t>(gr[2]) << 8) |
+                   (static_cast<uint32_t>(gr[3]) << 16) |
+                   (static_cast<uint32_t>(gr[4]) << 24);
+        }
+
+        if (g == 0u || g == 1u) {
+            const size_t varOff = (g == 1u) ? 14u : 13u;
+            if ((crFlags & 0x02u) != 0u) {
+                out[g] = (defArmorItem >= 0) ? itemU8(static_cast<uint16_t>(defArmorItem), varOff) : 0;
+            } else if (armorItemId > 0 && itemU8(armorItemId, 2) < 32 && ((mask >> itemU8(armorItemId, 2)) & 1u) != 0u) {
+                out[g] = itemU8(armorItemId, varOff);
+            } else {
+                out[g] = (defArmorItem >= 0) ? itemU8(static_cast<uint16_t>(defArmorItem), varOff) : 0;
+            }
+        } else if (g == 2u) {
+            if ((crFlags & 0x01u) != 0u) {
+                out[g] = defaultHair;
+            } else if (headItemId > 0 && itemI8(headItemId, 16) == 1) {
+                out[g] = defaultHair;
+            } else if (headItemId > 0 && itemU8(headItemId, 2) < 32 && ((mask >> itemU8(headItemId, 2)) & 1u) != 0u) {
+                out[g] = itemU8(headItemId, 13);
+            } else {
+                out[g] = defaultHair;
+            }
+        } else if (g == 3u) {
+            if ((crFlags & 0x01u) == 0u && headItemId > 0 && itemI8(headItemId, 16) == 1) {
+                out[g] = itemU8(headItemId, 13);
+            } else {
+                out[g] = -1;
+            }
+        } else if (g == 4u || g == 13u) {
+            if ((crFlags & 0x01u) == 0u && headItemId > 0 && itemI8(headItemId, 16) == 2) {
+                out[g] = -1;
+            } else {
+                out[g] = faceIdx;
+            }
+        } else {
+            if (eqSlot < 0) {
+                out[g] = -1;
+                continue;
+            }
+            uint16_t eqItem = equipForSlot(eqSlot);
+            if (eqItem > 0) {
+                uint8_t cls = itemU8(eqItem, 2);
+                out[g] = (cls < 32 && ((mask >> cls) & 1u) != 0u) ? static_cast<int16_t>(itemU8(eqItem, 13)) : -1;
+            } else if (eqSlot == 6 && defWeaponItem >= 0) {
+                uint16_t wid = static_cast<uint16_t>(defWeaponItem);
+                uint8_t cls = itemU8(wid, 2);
+                out[g] = (cls < 32 && ((mask >> cls) & 1u) != 0u) ? static_cast<int16_t>(itemU8(wid, 13)) : -1;
+            } else if (eqSlot == 7 && defOffhandItem >= 0) {
+                uint16_t oid = static_cast<uint16_t>(defOffhandItem);
+                uint8_t cls = itemU8(oid, 2);
+                out[g] = (cls < 32 && ((mask >> cls) & 1u) != 0u) ? static_cast<int16_t>(itemU8(oid, 13)) : -1;
+            } else {
+                out[g] = -1;
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<std::pair<uint16_t, int>> GameDatabase::monsterDropsFor(uint16_t monId) const {
+    std::vector<std::pair<uint16_t, int>> out;
+    const GameTable* tQ = table(TableId::QUESTDROPBASE);
+    if (tQ && tQ->rowSize >= 5) {
+        for (uint32_t i = 0; i < tQ->rowCount; ++i) {
+            const uint8_t* r = tQ->data.data() + static_cast<size_t>(i) * tQ->rowSize;
+            if (readU16LE(r + 0) == monId) {
+                uint16_t itemId = readU16LE(r + 2);
+                if (itemId > 0) out.emplace_back(itemId, 1);
+            }
+        }
+    }
+    const GameTable* tD = table(TableId::MONSTERDROPBASE);
+    if (tD && tD->rowSize >= 5) {
+        for (uint32_t i = 0; i < tD->rowCount; ++i) {
+            const uint8_t* r = tD->data.data() + static_cast<size_t>(i) * tD->rowSize;
+            if (readU16LE(r + 0) == monId) {
+                uint16_t itemId = readU16LE(r + 2);
+                if (itemId > 0) out.emplace_back(itemId, 1);
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<MonsterDropEntry> GameDatabase::monsterDropTable(uint16_t monId) const {
+    std::vector<MonsterDropEntry> out;
+    const GameTable* tQ = table(TableId::QUESTDROPBASE);
+    if (tQ && tQ->rowSize >= 5) {
+        for (uint32_t i = 0; i < tQ->rowCount; ++i) {
+            const uint8_t* r = tQ->data.data() + static_cast<size_t>(i) * tQ->rowSize;
+            if (readU16LE(r + 0) == monId) {
+                uint16_t itemId = readU16LE(r + 2);
+                uint8_t pct = (r[4] > 0) ? r[4] : 100;
+                if (itemId > 0) out.push_back({itemId, pct, true});
+            }
+        }
+    }
+    const GameTable* tD = table(TableId::MONSTERDROPBASE);
+    if (tD && tD->rowSize >= 5) {
+        for (uint32_t i = 0; i < tD->rowCount; ++i) {
+            const uint8_t* r = tD->data.data() + static_cast<size_t>(i) * tD->rowSize;
+            if (readU16LE(r + 0) == monId) {
+                uint16_t itemId = readU16LE(r + 2);
+                uint8_t pct = (r[4] > 0) ? r[4] : 25;
+                if (itemId > 0) out.push_back({itemId, pct, false});
+            }
+        }
+    }
+    return out;
+}
+
+std::string GameDatabase::formulaText(uint16_t formulaIdx) const {
+    const GameTable* t = table(static_cast<TableId>(9)); // Table 9: FORMULABASE (30x2B)
+    if (!t || formulaIdx >= t->rowCount || t->rowSize < 2) return "";
+    uint16_t tid = readU16LE(t->data.data() + static_cast<size_t>(formulaIdx) * t->rowSize);
+    return textEng_.get(tid);
+}
+
+int GameDatabase::itemBasePower(uint16_t itemId, int& outDef, int& outMagDef) const {
+    outDef = 0;
+    outMagDef = 0;
+    if (itemId == 0) return 0;
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 6) return 0;
+    const uint8_t* r = t->data.data() + static_cast<size_t>(itemId) * t->rowSize;
+    int lv = std::max<int>(1, r[4]); // Real equip level at +4 (CHAR_CanEquipItem @0x07b6e0)
+    int slot = itemEquipSlot(itemId);
+    if (slot == 6) {
+        return 8 + lv * 3;
+    }
+    if (slot >= 0 && slot < 8) {
+        outDef = 4 + lv * 2;
+        outMagDef = 2 + lv;
+    }
+    return 0;
+}
+
+} // namespace inotia3

@@ -1,0 +1,583 @@
+#include "native_save.hpp"
+
+#include <zlib.h>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace inotia3::native {
+
+namespace {
+
+template <typename T>
+void writeVal(std::vector<uint8_t>& buf, const T& v) {
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&v);
+    buf.insert(buf.end(), p, p + sizeof(T));
+}
+
+template <typename T>
+bool readVal(const uint8_t* data, size_t size, size_t& off, T& out) {
+    if (off + sizeof(T) > size) return false;
+    std::memcpy(&out, data + off, sizeof(T));
+    off += sizeof(T);
+    return true;
+}
+
+void writeStr(std::vector<uint8_t>& buf, const std::string& s) {
+    uint16_t n = static_cast<uint16_t>(s.size() > 255 ? 255 : s.size());
+    writeVal(buf, n);
+    buf.insert(buf.end(), s.begin(), s.begin() + n);
+}
+
+bool readStr(const uint8_t* data, size_t size, size_t& off, std::string& out) {
+    uint16_t n = 0;
+    if (!readVal(data, size, off, n) || off + n > size) return false;
+    out.assign(reinterpret_cast<const char*>(data + off), n);
+    off += n;
+    return true;
+}
+
+} // namespace
+
+bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& state) {
+    std::vector<uint8_t> payload;
+    writeVal(payload, state.mapId);
+    writeVal(payload, state.heroX);
+    writeVal(payload, state.heroY);
+    writeVal(payload, state.gold);
+    writeVal(payload, state.shortcutPage);
+
+    for (int i = 0; i < 3; ++i) {
+        uint8_t present = state.partyPresent[i] ? 1u : 0u;
+        writeVal(payload, present);
+        const Entity& e = state.party[i];
+        writeVal(payload, e.classId);
+        writeVal(payload, e.portraitIdx);
+        writeVal(payload, e.level);
+        writeVal(payload, e.exp);
+        writeVal(payload, e.hp);
+        writeVal(payload, e.mp);
+        writeVal(payload, e.baseStats);
+        writeStr(payload, e.name);
+        for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+            writeVal(payload, state.inventory.equipped[i][s]);
+        }
+    }
+
+    uint16_t bagN = static_cast<uint16_t>(state.inventory.bag.size());
+    writeVal(payload, bagN);
+    for (const auto& st : state.inventory.bag) {
+        writeVal(payload, st.itemId);
+        writeVal(payload, st.count);
+    }
+    for (int i = 0; i < Inventory::kShortcutSlots; ++i) {
+        writeVal(payload, state.inventory.shortcuts[i].kind);
+        writeVal(payload, state.inventory.shortcuts[i].id);
+    }
+
+    uint16_t qN = static_cast<uint16_t>(state.quests.size());
+    writeVal(payload, qN);
+    for (const auto& q : state.quests) {
+        writeVal(payload, q.questId);
+        writeVal(payload, q.progress);
+        writeVal(payload, q.complete);
+    }
+
+    uint16_t fN = static_cast<uint16_t>(state.storyFlags.size());
+    writeVal(payload, fN);
+    for (uint16_t fl : state.storyFlags) writeVal(payload, fl);
+
+    // I3NS v2 fields
+    writeVal(payload, state.activePartyIdx);
+    uint16_t ceN = static_cast<uint16_t>(state.completedEvents.size());
+    writeVal(payload, ceN);
+    for (uint16_t ev : state.completedEvents) writeVal(payload, ev);
+    uint16_t cqN = static_cast<uint16_t>(state.completedQuests.size());
+    writeVal(payload, cqN);
+    for (uint16_t qid : state.completedQuests) writeVal(payload, qid);
+    uint16_t pnN = static_cast<uint16_t>(state.persistentNpcs.size());
+    writeVal(payload, pnN);
+    for (const auto& n : state.persistentNpcs) {
+        writeVal(payload, n.actorType);
+        writeVal(payload, n.actorId);
+        writeVal(payload, n.mapId);
+        writeVal(payload, n.tileX);
+        writeVal(payload, n.tileY);
+    }
+
+    // Optional backward-compatible tail: stat/skill points, learned skillLevels, quest objProgress
+    for (int i = 0; i < 3; ++i) {
+        writeVal(payload, state.party[i].statPoints);
+        writeVal(payload, state.party[i].skillPoints);
+        uint16_t sc = static_cast<uint16_t>(state.party[i].skillLevels.size());
+        writeVal(payload, sc);
+        for (const auto& kv : state.party[i].skillLevels) {
+            writeVal(payload, kv.first);
+            writeVal(payload, kv.second);
+        }
+    }
+    for (const auto& q : state.quests) {
+        for (int k = 0; k < 4; ++k) writeVal(payload, q.objProgress[k]);
+    }
+
+    uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
+    uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
+
+    std::error_code ec;
+    auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+
+    std::string tmp = path + ".tmp";
+    bool ok = false;
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (ofs) {
+            ofs.write(reinterpret_cast<const char*>(&magic), 4);
+            ofs.write(reinterpret_cast<const char*>(&ver), 4);
+            ofs.write(reinterpret_cast<const char*>(&len), 4);
+            ofs.write(reinterpret_cast<const char*>(&crc), 4);
+            ofs.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
+            ofs.flush();
+            ok = static_cast<bool>(ofs);
+        }
+    }
+    if (ok) {
+        std::filesystem::rename(tmp, path, ec);
+        return !ec;
+    }
+    std::filesystem::remove(tmp, ec);
+    return false;
+}
+
+bool NativeSave::load(const std::string& path, NativeSaveState& out) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs) return false;
+    auto sz = ifs.tellg();
+    if (sz < 16) return false;
+    ifs.seekg(0, std::ios::beg);
+    std::vector<uint8_t> raw(static_cast<size_t>(sz));
+    if (!ifs.read(reinterpret_cast<char*>(raw.data()), sz)) return false;
+
+    size_t off = 0;
+    uint32_t magic = 0, ver = 0, len = 0, crc = 0;
+    if (!readVal(raw.data(), raw.size(), off, magic) || magic != kMagic) return false;
+    if (!readVal(raw.data(), raw.size(), off, ver) || (ver != 1u && ver != kVersion)) return false;
+    if (!readVal(raw.data(), raw.size(), off, len) || off + 4 + len > raw.size()) return false;
+    if (!readVal(raw.data(), raw.size(), off, crc)) return false;
+
+    const uint8_t* p = raw.data() + off;
+    uint32_t calc = static_cast<uint32_t>(crc32(0L, p, len));
+    if (calc != crc) return false;
+
+    size_t po = 0;
+    if (!readVal(p, len, po, out.mapId) || !readVal(p, len, po, out.heroX) ||
+        !readVal(p, len, po, out.heroY) || !readVal(p, len, po, out.gold) ||
+        !readVal(p, len, po, out.shortcutPage)) return false;
+    out.inventory.gold = out.gold;
+
+    for (int i = 0; i < 3; ++i) {
+        uint8_t present = 0;
+        if (!readVal(p, len, po, present)) return false;
+        out.partyPresent[i] = (present != 0);
+        Entity& e = out.party[i];
+        if (!readVal(p, len, po, e.classId) || !readVal(p, len, po, e.portraitIdx) ||
+            !readVal(p, len, po, e.level) || !readVal(p, len, po, e.exp) ||
+            !readVal(p, len, po, e.hp) || !readVal(p, len, po, e.mp) ||
+            !readVal(p, len, po, e.baseStats) || !readStr(p, len, po, e.name)) return false;
+        for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+            if (!readVal(p, len, po, out.inventory.equipped[i][s])) return false;
+        }
+    }
+
+    uint16_t bagN = 0;
+    if (!readVal(p, len, po, bagN)) return false;
+    out.inventory.bag.resize(bagN);
+    for (uint16_t i = 0; i < bagN; ++i) {
+        if (!readVal(p, len, po, out.inventory.bag[i].itemId) ||
+            !readVal(p, len, po, out.inventory.bag[i].count)) return false;
+    }
+    for (int i = 0; i < Inventory::kShortcutSlots; ++i) {
+        if (!readVal(p, len, po, out.inventory.shortcuts[i].kind) ||
+            !readVal(p, len, po, out.inventory.shortcuts[i].id)) return false;
+    }
+
+    uint16_t qN = 0;
+    if (!readVal(p, len, po, qN)) return false;
+    out.quests.resize(qN);
+    for (uint16_t i = 0; i < qN; ++i) {
+        if (!readVal(p, len, po, out.quests[i].questId) ||
+            !readVal(p, len, po, out.quests[i].progress) ||
+            !readVal(p, len, po, out.quests[i].complete)) return false;
+    }
+
+    uint16_t fN = 0;
+    if (!readVal(p, len, po, fN)) return false;
+    out.storyFlags.resize(fN);
+    for (uint16_t i = 0; i < fN; ++i) {
+        if (!readVal(p, len, po, out.storyFlags[i])) return false;
+    }
+
+    out.activePartyIdx = 0;
+    out.completedEvents.clear();
+    out.completedQuests.clear();
+    out.persistentNpcs.clear();
+    if (ver >= 2u) {
+        if (!readVal(p, len, po, out.activePartyIdx)) return false;
+        uint16_t ceN = 0;
+        if (!readVal(p, len, po, ceN)) return false;
+        out.completedEvents.resize(ceN);
+        for (uint16_t i = 0; i < ceN; ++i) {
+            if (!readVal(p, len, po, out.completedEvents[i])) return false;
+        }
+        uint16_t cqN = 0;
+        if (!readVal(p, len, po, cqN)) return false;
+        out.completedQuests.resize(cqN);
+        for (uint16_t i = 0; i < cqN; ++i) {
+            if (!readVal(p, len, po, out.completedQuests[i])) return false;
+        }
+        uint16_t pnN = 0;
+        if (!readVal(p, len, po, pnN)) return false;
+        out.persistentNpcs.resize(pnN);
+        for (uint16_t i = 0; i < pnN; ++i) {
+            auto& n = out.persistentNpcs[i];
+            if (!readVal(p, len, po, n.actorType) || !readVal(p, len, po, n.actorId) ||
+                !readVal(p, len, po, n.mapId) || !readVal(p, len, po, n.tileX) ||
+                !readVal(p, len, po, n.tileY)) return false;
+        }
+        // Optional backward-compatible tail: older v2 saves have po == len and remain valid
+        if (po < len) {
+            for (int i = 0; i < 3; ++i) {
+                int sp = 0, skp = 0;
+                uint16_t sc = 0;
+                if (!readVal(p, len, po, sp) || !readVal(p, len, po, skp) || !readVal(p, len, po, sc)) break;
+                out.party[i].statPoints = sp;
+                out.party[i].skillPoints = skp;
+                out.party[i].skillLevels.clear();
+                for (uint16_t k = 0; k < sc; ++k) {
+                    uint16_t aid = 0;
+                    uint8_t lv = 0;
+                    if (!readVal(p, len, po, aid) || !readVal(p, len, po, lv)) break;
+                    if (lv > 0) out.party[i].skillLevels[aid] = lv;
+                }
+            }
+            for (auto& q : out.quests) {
+                for (int k = 0; k < 4; ++k) {
+                    if (!readVal(p, len, po, q.objProgress[k])) break;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+namespace {
+
+// 1:1 ENCRYPT_GetKey 256-byte table dumped from libgame.so @0x11fa91
+constexpr uint8_t kEncryptKeyTable[256] = {
+    0x8c, 0x0d, 0xae, 0x4f, 0xe8, 0x81, 0xd2, 0x53, 0x10, 0x35, 0xd6, 0x77, 0x64, 0xa5, 0x96, 0x2b,
+    0x34, 0x1d, 0x9e, 0x5f, 0x60, 0x81, 0xbe, 0x73, 0xe4, 0x35, 0xa2, 0x87, 0x28, 0x69, 0x2a, 0x9b,
+    0x78, 0xfd, 0x4e, 0xbf, 0x30, 0x51, 0x8e, 0xe3, 0x74, 0xf5, 0x32, 0xa7, 0xf8, 0xc9, 0xb6, 0x9b,
+    0x3c, 0x7d, 0x3e, 0x5f, 0x30, 0x01, 0xde, 0x23, 0x04, 0x85, 0x56, 0x57, 0x48, 0x69, 0xaa, 0x4b,
+    0x5c, 0xcd, 0xaa, 0x6d, 0xb2, 0x2b, 0x08, 0xe5, 0x82, 0x57, 0xe0, 0xef, 0xee, 0x1b, 0x34, 0x9d,
+    0x62, 0x7b, 0x2e, 0x85, 0x5e, 0xbf, 0x34, 0x0d, 0x7a, 0x61, 0x94, 0xb9, 0xa2, 0x9f, 0x7a, 0xcf,
+    0x3a, 0x4f, 0x88, 0xa9, 0xe6, 0x8f, 0xb2, 0x79, 0xb6, 0x2f, 0x78, 0xfd, 0x76, 0xbb, 0x48, 0xcb,
+    0xca, 0xff, 0x18, 0xb5, 0x80, 0xe7, 0x50, 0x05, 0x6e, 0x5b, 0x68, 0x5d, 0x06, 0xa9, 0x30, 0xc9,
+    0xce, 0x93, 0x20, 0x99, 0xd8, 0x6f, 0xa0, 0x91, 0xe6, 0x3b, 0x94, 0xe3, 0x46, 0xf7, 0xdc, 0x2d,
+    0x94, 0xfb, 0xac, 0xa1, 0xe6, 0x43, 0x08, 0x23, 0x68, 0xb3, 0x88, 0xc1, 0xde, 0x2b, 0xd0, 0xeb,
+    0xd2, 0xab, 0x0c, 0x7d, 0x32, 0x03, 0x3c, 0x8d, 0xfe, 0xeb, 0xf6, 0x65, 0x16, 0xd7, 0x88, 0xed,
+    0xea, 0xbd, 0x2c, 0xe1, 0xda, 0xb7, 0xd0, 0xf1, 0x16, 0xab, 0xe4, 0x15, 0x8a, 0x57, 0x16, 0x17,
+    0x4a, 0x6b, 0x6c, 0x9d, 0x7e, 0x1f, 0xae, 0xa1, 0x72, 0x37, 0x20, 0xef, 0xee, 0x9b, 0xf4, 0x11,
+    0xec, 0x03, 0xec, 0x81, 0x66, 0x03, 0x30, 0x15, 0x6a, 0x65, 0xea, 0x35, 0xc6, 0x07, 0x38, 0x8d,
+    0x3e, 0x75, 0x26, 0x6d, 0x9e, 0x53, 0x44, 0x79, 0x12, 0xf1, 0xa4, 0x45, 0xb6, 0x47, 0xf8, 0x29,
+    0xae, 0xab, 0x7c, 0x2d, 0x72, 0x2f, 0x12, 0x51, 0x86, 0x9d, 0x3a, 0x03, 0x64, 0xe9, 0xe2, 0xdb,
+};
+
+inline void setBlockDir(std::vector<uint8_t>& buf, int blockIdx, uint16_t absOffset, uint16_t size) {
+    // 1:1 SAVE_SetBlockInfo @0x09ce78: offset relative to buf + 8
+    size_t dirPos = 8u + static_cast<size_t>(blockIdx) * 4u;
+    uint16_t relOff = static_cast<uint16_t>(absOffset - 8u);
+    buf[dirPos + 0] = static_cast<uint8_t>(relOff & 0xFFu);
+    buf[dirPos + 1] = static_cast<uint8_t>((relOff >> 8) & 0xFFu);
+    buf[dirPos + 2] = static_cast<uint8_t>(size & 0xFFu);
+    buf[dirPos + 3] = static_cast<uint8_t>((size >> 8) & 0xFFu);
+}
+
+inline uint16_t readU16(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+inline int16_t readI16(const uint8_t* p) {
+    return static_cast<int16_t>(readU16(p));
+}
+
+inline uint32_t readU32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+} // namespace
+
+bool NativeSave::encryptInotia3Buffer(std::vector<uint8_t>& buf, const char* key, uint8_t seed) {
+    const char* useKey = (key && key[0]) ? key : "123";
+    const size_t keyLen = std::strlen(useKey);
+    const size_t dataLen = buf.size();
+    uint32_t plainSum = 0;
+    uint32_t encSum = 0;
+    for (size_t i = 0; i < dataLen; ++i) {
+        uint8_t b = buf[i];
+        plainSum += b;
+        uint32_t idx = static_cast<uint32_t>(seed) + static_cast<uint32_t>(i);
+        uint8_t k = static_cast<uint8_t>(kEncryptKeyTable[idx & 0xFFu] +
+                                         static_cast<uint8_t>(useKey[idx % keyLen]));
+        uint8_t enc = static_cast<uint8_t>(b ^ k);
+        buf[i] = enc;
+        encSum += enc;
+    }
+    buf.push_back(static_cast<uint8_t>(encSum & 0xFFu));
+    buf.push_back(seed);
+    buf.push_back(static_cast<uint8_t>(plainSum & 0xFFu));
+    return true;
+}
+
+bool NativeSave::decryptInotia3Buffer(std::vector<uint8_t>& buf, const char* key) {
+    if (buf.size() < 4) return false;
+    const char* useKey = (key && key[0]) ? key : "123";
+    const size_t keyLen = std::strlen(useKey);
+    const size_t dataLen = buf.size() - 3u;
+    const uint8_t expectEncSum = buf[dataLen];
+    const uint8_t seed = buf[dataLen + 1u];
+    const uint8_t expectPlainSum = buf[dataLen + 2u];
+
+    uint32_t encSum = 0;
+    uint32_t plainSum = 0;
+    for (size_t i = 0; i < dataLen; ++i) {
+        uint8_t enc = buf[i];
+        encSum += enc;
+        uint32_t idx = static_cast<uint32_t>(seed) + static_cast<uint32_t>(i);
+        uint8_t k = static_cast<uint8_t>(kEncryptKeyTable[idx & 0xFFu] +
+                                         static_cast<uint8_t>(useKey[idx % keyLen]));
+        uint8_t b = static_cast<uint8_t>(enc ^ k);
+        buf[i] = b;
+        plainSum += b;
+    }
+    if ((encSum & 0xFFu) != expectEncSum || (plainSum & 0xFFu) != expectPlainSum) {
+        return false;
+    }
+    buf.resize(dataLen);
+    return true;
+}
+
+bool NativeSave::saveOriginalSaveDat(const std::string& path, const NativeSaveState& state,
+                                     uint8_t slotNumber, const char* key) {
+    std::vector<uint8_t> buf(36, 0); // 8B header + 28B 7-block directory
+
+    // Block 0: Information (37B, 1:1 SAVE_SaveInformation @0x09cfb4)
+    uint16_t b0Start = static_cast<uint16_t>(buf.size());
+    writeVal<uint8_t>(buf, slotNumber);
+    writeVal<uint32_t>(buf, 1u);               // connectCount
+    writeVal<uint64_t>(buf, 0u);               // createTime
+    writeVal<uint64_t>(buf, 0u);               // saveTime
+    writeVal<uint32_t>(buf, kLegacyBuildNumber);
+    writeVal<uint32_t>(buf, kLegacyVersion);
+    writeVal<uint32_t>(buf, 8u);
+    setBlockDir(buf, 0, b0Start, static_cast<uint16_t>(buf.size() - b0Start));
+
+    // Block 1: Player (1:1 SAVE_SavePlayer @0x09de80)
+    uint16_t b1Start = static_cast<uint16_t>(buf.size());
+    writeVal<int16_t>(buf, static_cast<int16_t>(state.mapId));
+    writeVal<int8_t>(buf, static_cast<int8_t>(state.activePartyIdx));
+    for (int i = 0; i < 3; ++i) {
+        writeVal<int8_t>(buf, state.partyPresent[i] ? static_cast<int8_t>(i) : static_cast<int8_t>(-1));
+    }
+    writeVal<int8_t>(buf, 0); // main slot
+    writeVal<int8_t>(buf, 0); // hero slot
+    setBlockDir(buf, 1, b1Start, static_cast<uint16_t>(buf.size() - b1Start));
+
+    // Block 2: CharacterAll (simplified hero snapshot)
+    uint16_t b2Start = static_cast<uint16_t>(buf.size());
+    const Entity& h = state.party[0];
+    writeVal<uint8_t>(buf, static_cast<uint8_t>(h.classId));
+    writeVal<uint8_t>(buf, static_cast<uint8_t>(h.level));
+    writeVal<uint32_t>(buf, h.exp);
+    writeVal<int32_t>(buf, h.hp);
+    writeVal<int32_t>(buf, h.mp);
+    writeVal<int32_t>(buf, h.baseStats.str);
+    writeVal<int32_t>(buf, h.baseStats.dex);
+    writeVal<int32_t>(buf, h.baseStats.vit);
+    writeVal<int32_t>(buf, h.baseStats.intel);
+    writeVal<int32_t>(buf, h.baseStats.men);
+    setBlockDir(buf, 2, b2Start, static_cast<uint16_t>(buf.size() - b2Start));
+
+    // Block 3: Inventory (gold)
+    uint16_t b3Start = static_cast<uint16_t>(buf.size());
+    writeVal<uint32_t>(buf, static_cast<uint32_t>(std::max(0, state.gold)));
+    setBlockDir(buf, 3, b3Start, static_cast<uint16_t>(buf.size() - b3Start));
+
+    // Block 4: Quest (2-bit packed state bitfield)
+    uint16_t b4Start = static_cast<uint16_t>(buf.size());
+    constexpr uint16_t kMaxQuests = 312u;
+    writeVal<uint16_t>(buf, kMaxQuests);
+    std::vector<uint8_t> qBits((kMaxQuests + 3u) / 4u, 0);
+    auto setQ = [&](uint16_t qid, uint8_t st) {
+        if (qid >= kMaxQuests) return;
+        size_t byteIdx = qid / 4u;
+        int shift = static_cast<int>(qid % 4u) * 2;
+        qBits[byteIdx] = static_cast<uint8_t>((qBits[byteIdx] & ~(0x03u << shift)) | ((st & 0x03u) << shift));
+    };
+    for (const auto& q : state.quests) setQ(q.questId, q.complete ? 2 : 1);
+    for (uint16_t qid : state.completedQuests) setQ(qid, 3);
+    buf.insert(buf.end(), qBits.begin(), qBits.end());
+    setBlockDir(buf, 4, b4Start, static_cast<uint16_t>(buf.size() - b4Start));
+
+    // Block 5: Event (1-bit EVTSYSTEM_pEventState + persistent NPCs)
+    uint16_t b5Start = static_cast<uint16_t>(buf.size());
+    constexpr uint8_t kEvBytes = 55u; // 436 events -> 55 bytes
+    writeVal<uint8_t>(buf, kEvBytes);
+    std::vector<uint8_t> evBits(kEvBytes, 0);
+    for (uint16_t evId : state.completedEvents) {
+        if (evId < kEvBytes * 8u) evBits[evId / 8u] |= static_cast<uint8_t>(1u << (evId % 8u));
+    }
+    buf.insert(buf.end(), evBits.begin(), evBits.end());
+    writeVal<uint8_t>(buf, static_cast<uint8_t>(std::min<size_t>(255, state.persistentNpcs.size())));
+    for (size_t i = 0; i < std::min<size_t>(255, state.persistentNpcs.size()); ++i) {
+        const auto& n = state.persistentNpcs[i];
+        writeVal<uint8_t>(buf, n.actorType);
+        writeVal<uint16_t>(buf, n.actorId);
+        writeVal<uint16_t>(buf, static_cast<uint16_t>(n.mapId));
+        writeVal<uint8_t>(buf, n.tileX);
+        writeVal<uint8_t>(buf, n.tileY);
+    }
+    setBlockDir(buf, 5, b5Start, static_cast<uint16_t>(buf.size() - b5Start));
+
+    // Block 6: ETC (empty placeholder)
+    uint16_t b6Start = static_cast<uint16_t>(buf.size());
+    setBlockDir(buf, 6, b6Start, 0);
+
+    encryptInotia3Buffer(buf, key, 0x5Au);
+
+    std::error_code ec;
+    auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+    std::string tmp = path + ".tmp";
+    bool ok = false;
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (ofs) {
+            ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+            ofs.flush();
+            ok = static_cast<bool>(ofs);
+        }
+    }
+    if (ok) {
+        std::filesystem::rename(tmp, path, ec);
+        return !ec;
+    }
+    std::filesystem::remove(tmp, ec);
+    return false;
+}
+
+bool NativeSave::loadOriginalSaveDat(const std::string& path, NativeSaveState& out, const char* key) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs) return false;
+    auto sz = ifs.tellg();
+    if (sz < 40) return false;
+    ifs.seekg(0, std::ios::beg);
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
+    if (!ifs.read(reinterpret_cast<char*>(buf.data()), sz)) return false;
+    if (!decryptInotia3Buffer(buf, key)) return false;
+    if (buf.size() < 36) return false;
+
+    auto blockSpan = [&](int idx, const uint8_t*& ptr, uint16_t& len) -> bool {
+        size_t dp = 8u + static_cast<size_t>(idx) * 4u;
+        uint16_t rel = readU16(&buf[dp]);
+        len = readU16(&buf[dp + 2]);
+        size_t absOff = 8u + rel;
+        if (absOff + len > buf.size()) return false;
+        ptr = &buf[absOff];
+        return true;
+    };
+
+    const uint8_t* p = nullptr;
+    uint16_t len = 0;
+    // Block 0: Information
+    if (!blockSpan(0, p, len) || len < 33) return false;
+    uint32_t buildNum = readU32(p + 21);
+    uint32_t ver = readU32(p + 25);
+    if (buildNum != kLegacyBuildNumber && ver != kLegacyVersion) return false;
+
+    // Block 1: Player
+    if (blockSpan(1, p, len) && len >= 3) {
+        out.mapId = readI16(p);
+        out.activePartyIdx = std::max(0, std::min(2, static_cast<int>(static_cast<int8_t>(p[2]))));
+    }
+
+    // Block 2: CharacterAll
+    if (blockSpan(2, p, len) && len >= 34) {
+        Entity& h = out.party[0];
+        h.classId = p[0];
+        h.level = std::max<int>(1, p[1]);
+        h.exp = readU32(p + 2);
+        h.hp = static_cast<int>(readU32(p + 6));
+        h.mp = static_cast<int>(readU32(p + 10));
+        h.baseStats.str = static_cast<int>(readU32(p + 14));
+        h.baseStats.dex = static_cast<int>(readU32(p + 18));
+        h.baseStats.vit = static_cast<int>(readU32(p + 22));
+        h.baseStats.intel = static_cast<int>(readU32(p + 26));
+        h.baseStats.men = static_cast<int>(readU32(p + 30));
+        out.partyPresent[0] = true;
+    }
+
+    // Block 3: Inventory
+    if (blockSpan(3, p, len) && len >= 4) {
+        out.gold = static_cast<int32_t>(readU32(p));
+        out.inventory.gold = out.gold;
+    }
+
+    // Block 4: Quest
+    if (blockSpan(4, p, len) && len >= 2) {
+        uint16_t qCnt = readU16(p);
+        size_t qBytes = (qCnt + 3u) / 4u;
+        if (2u + qBytes <= len) {
+            out.quests.clear();
+            out.completedQuests.clear();
+            for (uint16_t q = 0; q < qCnt; ++q) {
+                uint8_t st = static_cast<uint8_t>((p[2u + q / 4u] >> ((q % 4u) * 2)) & 0x03u);
+                if (st == 1) out.quests.push_back({q, 0, 0});
+                else if (st == 2) out.quests.push_back({q, 1, 1});
+                else if (st == 3) out.completedQuests.push_back(q);
+            }
+        }
+    }
+
+    // Block 5: Event
+    if (blockSpan(5, p, len) && len >= 1) {
+        uint8_t evBytes = p[0];
+        if (1u + evBytes <= len) {
+            out.completedEvents.clear();
+            for (uint16_t b = 0; b < evBytes; ++b) {
+                for (int bit = 0; bit < 8; ++bit) {
+                    if ((p[1u + b] & (1u << bit)) != 0) {
+                        out.completedEvents.push_back(static_cast<uint16_t>(b * 8 + bit));
+                    }
+                }
+            }
+            size_t off = 1u + evBytes;
+            if (off < len) {
+                uint8_t nNpcs = p[off++];
+                out.persistentNpcs.clear();
+                for (uint8_t i = 0; i < nNpcs && off + 7u <= len; ++i) {
+                    PersistentNpcRecord rec{};
+                    rec.actorType = p[off++];
+                    rec.actorId = readU16(&p[off]); off += 2;
+                    rec.mapId = readI16(&p[off]); off += 2;
+                    rec.tileX = p[off++];
+                    rec.tileY = p[off++];
+                    out.persistentNpcs.push_back(rec);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace inotia3::native

@@ -1,0 +1,193 @@
+package com.inotia3.engine
+
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.SoundPool
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+class AndroidAudioEngine(private val resDir: File) {
+    private data class Slot(
+        val name: String,
+        val path: File?,
+        val isStreaming: Boolean,
+        var volume: Int = 100,
+        var sampleId: Int = 0,
+        var streamId: Int = 0,
+        var player: MediaPlayer? = null
+    )
+
+    private val slots = ConcurrentHashMap<Int, Slot>()
+    private val fileIndex = HashMap<String, File>()
+    private val loadedSamples = ConcurrentHashMap<Int, Boolean>()
+    private val pendingPlay = ConcurrentHashMap<Int, Int>()
+
+    private var volBgm = 100
+    private var volSfx = 100
+
+    private val soundPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(16)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+
+    init {
+        resDir.listFiles()?.forEach { f ->
+            if (f.isFile) fileIndex[f.name.lowercase(Locale.US)] = f
+        }
+        soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                loadedSamples[sampleId] = true
+                val repeat = pendingPlay.remove(sampleId)
+                if (repeat != null) {
+                    val slot = slots.values.firstOrNull { it.sampleId == sampleId }
+                    if (slot != null) {
+                        val v = effectiveVol(slot)
+                        slot.streamId = soundPool.play(sampleId, v, v, 1, if (repeat < 0) -1 else maxOf(0, repeat - 1), 1f)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveAudio(rawName: String): File? {
+        val base = rawName.substringAfterLast('/').substringAfterLast('\\').lowercase(Locale.US)
+        val candidates = listOf(base, "$base.jpg", "$base.ogg.jpg", "$base.ogg")
+        for (c in candidates) {
+            fileIndex[c]?.let { return it }
+        }
+        return null
+    }
+
+    private fun effectiveVol(slot: Slot): Float {
+        val master = if (slot.isStreaming) volBgm else volSfx
+        return ((slot.volume / 100f) * (master / 100f)).coerceIn(0f, 1f)
+    }
+
+    fun onSoundCreate(id: Int, name: String, isStreaming: Boolean) {
+        onSoundDestroy(id)
+        val file = resolveAudio(name)
+        val slot = Slot(name, file, isStreaming)
+        if (!isStreaming && file != null) {
+            try {
+                slot.sampleId = soundPool.load(file.absolutePath, 1)
+            } catch (_: Throwable) {
+                slot.sampleId = 0
+            }
+        }
+        slots[id] = slot
+    }
+
+    fun onSoundPlay(id: Int, repeat: Int) {
+        val slot = slots[id] ?: return
+        val file = slot.path ?: return
+        val v = effectiveVol(slot)
+        if (slot.isStreaming) {
+            try {
+                slot.player?.release()
+                val mp = MediaPlayer()
+                mp.setDataSource(file.absolutePath)
+                mp.isLooping = repeat < 0 || repeat > 1
+                mp.setVolume(v, v)
+                mp.prepare()
+                mp.start()
+                slot.player = mp
+            } catch (_: Throwable) {
+            }
+        } else if (slot.sampleId != 0) {
+            if (loadedSamples[slot.sampleId] == true) {
+                slot.streamId = soundPool.play(slot.sampleId, v, v, 1, if (repeat < 0) -1 else maxOf(0, repeat - 1), 1f)
+            } else {
+                pendingPlay[slot.sampleId] = repeat
+            }
+        }
+    }
+
+    fun onSoundPause(id: Int) {
+        val slot = slots[id] ?: return
+        if (slot.isStreaming) slot.player?.takeIf { it.isPlaying }?.pause()
+        else if (slot.streamId != 0) soundPool.pause(slot.streamId)
+    }
+
+    fun onSoundResume(id: Int) {
+        val slot = slots[id] ?: return
+        if (slot.isStreaming) slot.player?.start()
+        else if (slot.streamId != 0) soundPool.resume(slot.streamId)
+    }
+
+    fun onSoundStop(id: Int) {
+        val slot = slots[id] ?: return
+        if (slot.isStreaming) {
+            try {
+                slot.player?.stop()
+                slot.player?.release()
+            } catch (_: Throwable) {}
+            slot.player = null
+        } else if (slot.streamId != 0) {
+            soundPool.stop(slot.streamId)
+            slot.streamId = 0
+        }
+    }
+
+    fun onSoundDestroy(id: Int) {
+        val slot = slots.remove(id) ?: return
+        onSoundStop(id)
+        if (slot.isStreaming) {
+            slot.player?.release()
+            slot.player = null
+        } else if (slot.sampleId != 0) {
+            soundPool.unload(slot.sampleId)
+            loadedSamples.remove(slot.sampleId)
+            pendingPlay.remove(slot.sampleId)
+        }
+    }
+
+    fun onSoundVolume(vol: Int) {
+        val c = vol.coerceIn(0, 100)
+        volBgm = c
+        volSfx = c
+        slots.values.forEach { applyVolume(it) }
+    }
+
+    fun onSoundSetVolume(id: Int, vol: Int) {
+        val slot = slots[id] ?: return
+        slot.volume = vol.coerceIn(0, 100)
+        applyVolume(slot)
+    }
+
+    fun onSoundStreamVolume(vol: Int, isStreaming: Boolean) {
+        val c = vol.coerceIn(0, 100)
+        if (isStreaming) volBgm = c else volSfx = c
+        slots.values.filter { it.isStreaming == isStreaming }.forEach { applyVolume(it) }
+    }
+
+    fun onSoundStopAll(isStreaming: Boolean) {
+        slots.forEach { (id, s) -> if (s.isStreaming == isStreaming) onSoundStop(id) }
+    }
+
+    private fun applyVolume(slot: Slot) {
+        val v = effectiveVol(slot)
+        if (slot.isStreaming) slot.player?.setVolume(v, v)
+        else if (slot.streamId != 0) soundPool.setVolume(slot.streamId, v, v)
+    }
+
+    fun pauseAll() {
+        soundPool.autoPause()
+        slots.values.forEach { if (it.isStreaming && it.player?.isPlaying == true) it.player?.pause() }
+    }
+
+    fun resumeAll() {
+        soundPool.autoResume()
+        slots.values.forEach { if (it.isStreaming) try { it.player?.start() } catch (_: Throwable) {} }
+    }
+
+    fun release() {
+        slots.keys.toList().forEach { onSoundDestroy(it) }
+        soundPool.release()
+    }
+}

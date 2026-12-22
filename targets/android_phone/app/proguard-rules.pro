@@ -1,0 +1,1 @@
+-keep class com.inotia3.engine.NativeEngine { *; }

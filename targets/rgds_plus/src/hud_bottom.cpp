@@ -1,0 +1,2935 @@
+#include "hud_bottom.hpp"
+#include "bitmap_text.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace inotia3 {
+
+namespace {
+
+struct RgbaColor {
+    uint8_t r, g, b, a;
+};
+
+constexpr RgbaColor kColBg{24, 18, 13, 255};          // #18120D warm walnut grimoire base
+constexpr RgbaColor kColHudHdr{44, 30, 21, 255};      // #2C1E15 crimson-oak header strip
+constexpr RgbaColor kColSurface{42, 32, 24, 255};     // #2A2018 aged leather/oak panel
+constexpr RgbaColor kColElevated{56, 43, 31, 255};    // #382B1F raised carved plaque
+constexpr RgbaColor kColHover{78, 58, 38, 255};       // #4E3A26 illuminated bronze
+constexpr RgbaColor kColPressed{104, 76, 44, 255};    // #684C2C burnished gold press
+constexpr RgbaColor kColSocket{18, 13, 10, 255};      // #120D0A deep iron icon well
+constexpr RgbaColor kColText{245, 236, 216, 255};     // #F5ECD8 warm parchment ink
+constexpr RgbaColor kColMuted{202, 184, 152, 255};    // #CAB898 secondary label
+constexpr RgbaColor kColDimText{134, 118, 96, 255};   // empty slot ink
+constexpr RgbaColor kColGold{214, 162, 62, 255};      // #D6A23E Carnia burnished gold
+constexpr RgbaColor kColGoldHi{255, 228, 136, 255};   // bright gold accent
+constexpr RgbaColor kColBrass{158, 132, 96, 255};     // #9E8460 carved bronze edge
+constexpr RgbaColor kColDanger{236, 92, 82, 255};     // critical HP pulse
+
+constexpr int kPressIdMenuOk = 100;
+constexpr int kPressIdMenuResume = 101;
+constexpr int kPressIdMenuBack = 102;
+constexpr int kPressIdMenuPage = 103;
+constexpr int kPressIdMenuSave = 104;
+constexpr int kPressIdMenuLoad = 105;
+constexpr int kPressIdMenuDel = 106;
+constexpr int kPressIdMenuTabBase = 140;
+constexpr int kPressIdLearnedBase = 160;
+constexpr int kPressIdMenuSlotBase = 180;
+constexpr int kPressIdMenuCharBase = 190;
+
+constexpr int kPressIdCutNext = 120;
+constexpr int kPressIdCutSkip = 121;
+constexpr int kPressIdCutSpeed = 122;
+constexpr int kPressIdCutSave = 124;
+constexpr int kPressIdCutLoad = 125;
+constexpr int kPressIdCutDel = 126;
+
+constexpr int kPressIdMap = 10;
+constexpr int kPressIdMenu = 11;
+constexpr int kPressIdBind = 12;
+constexpr int kPressIdSpeed = 13;
+constexpr int kPressIdDisplay = 14;
+constexpr int kPressIdSaveMode = 15;
+constexpr int kPressIdOverlayBack = 16;
+constexpr int kPressIdPage = 17;
+constexpr int kPressIdQuestMode = 18;
+constexpr int kPressIdMapZoom = 19;
+constexpr int kPressIdBindBase = 20;
+constexpr int kPressIdPartyBase = 30;
+constexpr int kPressIdSlotBase = 40;
+constexpr int kPressIdSave = 47;
+constexpr int kPressIdLoad = 48;
+constexpr int kPressIdDel = 49;
+constexpr int kPressIdSaveSlotBase = 60;
+constexpr int kPressIdGfxBase = 200;
+constexpr int kPressIdWorldMap = 220;
+constexpr int kPressIdQuestUp = 230;
+constexpr int kPressIdQuestDown = 231;
+constexpr int kPressIdQuestListUp = 232;
+constexpr int kPressIdQuestListDown = 233;
+constexpr int kPressIdQuestRowBase = 240;
+constexpr int kPressIdMapListUp = 260;
+constexpr int kPressIdMapListDown = 261;
+constexpr int kPressIdMapRowBase = 270;
+constexpr int kPressIdEquipSlotBase = 290;
+constexpr int kPressIdSysSpeed = 300;
+constexpr int kPressIdSysSwap = 301;
+constexpr int kPressIdSysHelp = 302;
+constexpr int kPressIdSysLang = 303;
+constexpr int kPressIdSysGfxBase = 310;
+constexpr int kPressIdSysSaveSlotBase = 320;
+constexpr int kPressIdPartyRowBase = 330;
+
+SDL_Rect pauseDockSlotRect(int idx, int oy) {
+    return {268 + idx * 64, oy + 689, 58, 70};
+}
+
+SDL_Rect menuTabRect(int idx, int oy) {
+    return {24 + idx * 136, oy + 16, 128, 58};
+}
+
+SDL_Rect menuPartySwitchRect(int idx, int oy) {
+    return {36 + idx * 172, oy + 96, 164, 44};
+}
+
+SDL_Rect learnedSkillRect(int idx, int oy) {
+    int col = idx % 4;
+    int row = idx / 4;
+    return {36 + col * 128, oy + 152 + row * 252, 120, 240};
+}
+
+SDL_Rect menuSkillSlotRect(int idx, int oy) {
+    int col = idx % 3;
+    int row = idx / 3;
+    return {590 + col * 132, oy + 144 + row * 244, 122, 232};
+}
+
+void drawWrappedLabelCentered(SDL_Renderer* ren, int cx, int y, size_t maxCharsPerLine,
+                              const std::string& text, uint8_t r, uint8_t g, uint8_t b) {
+    if (text.size() <= maxCharsPerLine) {
+        BitmapText::drawCenteredShadowed(ren, cx, y, 1, text, r, g, b);
+        return;
+    }
+    size_t split = text.rfind(' ', maxCharsPerLine);
+    std::string line1, line2;
+    if (split != std::string::npos && split > 0) {
+        line1 = text.substr(0, split);
+        line2 = text.substr(split + 1);
+    } else {
+        line1 = text.substr(0, maxCharsPerLine);
+        line2 = text.substr(maxCharsPerLine);
+    }
+    auto trimRight = [](std::string& s) {
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+    };
+    trimRight(line1);
+    trimRight(line2);
+    if (line2.size() > maxCharsPerLine && maxCharsPerLine >= 3) {
+        line2 = line2.substr(0, maxCharsPerLine - 2) + "..";
+    }
+    BitmapText::drawCenteredShadowed(ren, cx, y, 1, line1, r, g, b);
+    if (!line2.empty()) {
+        BitmapText::drawCenteredShadowed(ren, cx, y + 13, 1, line2, r, g, b);
+    }
+}
+
+SDL_Rect cutsceneSlotRect(int idx, int oy) {
+    return {520 + idx * 116, oy + 392, 108, 44};
+}
+
+void drawItemCountBadge(SDL_Renderer* ren, const SDL_Rect& socket, int itemCount) {
+    if (itemCount < 0) return;
+    char cntTxt[16];
+    if (itemCount > 999) {
+        std::snprintf(cntTxt, sizeof(cntTxt), "999+");
+    } else {
+        std::snprintf(cntTxt, sizeof(cntTxt), "x%d", itemCount);
+    }
+    const int scale = (std::strlen(cntTxt) <= 3) ? 2 : 1;
+    const int tw = BitmapText::measureWidth(cntTxt, scale);
+    const int th = 8 * scale;
+    const int padX = (scale == 2) ? 5 : 4;
+    const int padY = (scale == 2) ? 3 : 2;
+    const int bw = tw + padX * 2;
+    const int bh = th + padY * 2;
+    SDL_Rect pill{socket.x + socket.w - bw + 4, socket.y + socket.h - bh + 4, bw, bh};
+
+    const bool depleted = (itemCount == 0);
+    SDL_SetRenderDrawColor(ren, 10, 8, 6, 255);
+    SDL_Rect shadow{pill.x - 1, pill.y - 1, pill.w + 2, pill.h + 2};
+    SDL_RenderDrawRect(ren, &shadow);
+
+    SDL_SetRenderDrawColor(ren, depleted ? 62 : 18, depleted ? 20 : 14, depleted ? 20 : 11, 255);
+    SDL_RenderFillRect(ren, &pill);
+    SDL_SetRenderDrawColor(ren, depleted ? 236 : 156, depleted ? 92 : 206, depleted ? 82 : 134, 255);
+    SDL_RenderDrawRect(ren, &pill);
+
+    BitmapText::drawShadowed(ren, pill.x + padX, pill.y + padY, scale, cntTxt,
+                             depleted ? 255 : 250,
+                             depleted ? 168 : 244,
+                             depleted ? 156 : 226);
+}
+
+void drawSlotPill(SDL_Renderer* ren, const SDL_Rect& r, int idx, bool selected,
+                  bool exists, bool pressed) {
+    RgbaColor fill = pressed ? kColPressed : (selected ? kColHover : kColElevated);
+    SDL_SetRenderDrawColor(ren, 10, 8, 6, 255);
+    SDL_Rect sh{r.x - 1, r.y - 1, r.w + 2, r.h + 2};
+    SDL_RenderDrawRect(ren, &sh);
+    SDL_SetRenderDrawColor(ren, fill.r, fill.g, fill.b, fill.a);
+    SDL_RenderFillRect(ren, &r);
+    SDL_SetRenderDrawColor(ren, selected ? kColGoldHi.r : 108,
+                           selected ? kColGoldHi.g : 92,
+                           selected ? kColGoldHi.b : 74, 255);
+    SDL_RenderDrawRect(ren, &r);
+    char tag[16];
+    std::snprintf(tag, sizeof(tag), "S%d", std::clamp(idx, 0, 99) + 1);
+    BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + std::max(4, (r.h - 16) / 2 - 3),
+                                     2, tag,
+                                     selected ? kColGoldHi.r : kColText.r,
+                                     selected ? kColGoldHi.g : kColText.g,
+                                     selected ? kColGoldHi.b : kColText.b);
+    SDL_Rect pip{r.x + (r.w - 18) / 2, r.y + r.h - 9, 18, 4};
+    SDL_SetRenderDrawColor(ren, exists ? 92 : 46, exists ? 210 : 40, exists ? 132 : 36, 255);
+    SDL_RenderFillRect(ren, &pip);
+}
+
+void drawCooldownOverlay(SDL_Renderer* ren, const SDL_Rect& iconDst, const LiveShortcutSlot& slot, int scale) {
+    if (!slot.occupied) return;
+    if (slot.cooldownRatio > 0.0f) {
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        int fillH = std::clamp(static_cast<int>(std::lround(slot.cooldownRatio * static_cast<float>(iconDst.h))),
+                               2, iconDst.h);
+        SDL_Rect cur{iconDst.x, iconDst.y + iconDst.h - fillH, iconDst.w, fillH};
+        SDL_SetRenderDrawColor(ren, 8, 10, 16, 198);
+        SDL_RenderFillRect(ren, &cur);
+        SDL_Rect line{iconDst.x, cur.y, iconDst.w, std::max(2, scale)};
+        SDL_SetRenderDrawColor(ren, 235, 178, 72, 235);
+        SDL_RenderFillRect(ren, &line);
+
+        char cdTxt[16];
+        if (slot.cooldownRemainingSec < 3.0f) {
+            std::snprintf(cdTxt, sizeof(cdTxt), "%.1fs", std::max(0.1f, slot.cooldownRemainingSec));
+        } else {
+            std::snprintf(cdTxt, sizeof(cdTxt), "%ds", std::max(1, static_cast<int>(std::ceil(slot.cooldownRemainingSec))));
+        }
+        BitmapText::drawCenteredShadowed(ren, iconDst.x + iconDst.w / 2,
+                                         iconDst.y + (iconDst.h - 8 * scale) / 2,
+                                         scale, cdTxt, 255, 226, 132);
+    } else if (slot.lowMp) {
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ren, 22, 50, 118, 140);
+        SDL_RenderFillRect(ren, &iconDst);
+        int bw = 18 * scale / 2 + 12;
+        SDL_Rect badge{iconDst.x + iconDst.w - bw, iconDst.y + iconDst.h - (8 * scale + 4), bw, 8 * scale + 4};
+        SDL_SetRenderDrawColor(ren, 24, 48, 96, 230);
+        SDL_RenderFillRect(ren, &badge);
+        SDL_SetRenderDrawColor(ren, 110, 175, 250, 230);
+        SDL_RenderDrawRect(ren, &badge);
+        BitmapText::drawCenteredShadowed(ren, badge.x + badge.w / 2, badge.y + (badge.h - 8) / 2, 1, "MP", 170, 218, 255);
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+}
+
+bool hitRect(int x, int y, const SDL_Rect& r) {
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+SDL_Rect partyCardRect(int idx, int oy) {
+    return {448, oy + 44 + idx * 104, 552, 98};
+}
+
+SDL_Rect bindPillRect(int btnIdx, int oy) {
+    return {24 + btnIdx * 138, oy + 616, 130, 52};
+}
+
+SDL_Rect skillBtnRect(int idx, int oy) {
+    int col = idx % 3;
+    int row = idx / 3;
+    return {448 + col * 188, oy + 414 + row * 170, 176, 158};
+}
+
+SDL_Rect cmdMapRect(int oy)      { return {24, oy + 340, 130, 54}; }
+SDL_Rect cmdMenuRect(int oy)     { return {163, oy + 340, 130, 54}; }
+SDL_Rect cmdSpeedRect(int oy)    { return {302, oy + 340, 130, 54}; }
+SDL_Rect cmdBindRect(int oy)      { return {24, oy + 404, 198, 54}; }
+SDL_Rect cmdDisplayRect(int oy)   { return {234, oy + 404, 198, 54}; }
+SDL_Rect cmdQuestModeRect(int oy) { return {24, oy + 472, 198, 114}; }
+SDL_Rect cmdSaveModeRect(int oy)  { return {234, oy + 472, 198, 114}; }
+SDL_Rect cmdMapZoomRect(int oy)   { return {344, oy + 21, 82, 28}; }
+SDL_Rect cmdPageRect(int oy)      { return {836, oy + 364, 164, 42}; }
+SDL_Rect mapWorldBtnRect(int oy)  { return {646, oy + 26, 160, 56}; }
+
+SDL_Rect overlayBackRect(int oy) { return {818, oy + 26, 172, 56}; }
+SDL_Rect saveSlotCardRect(int s, int oy) {
+    int col = s % 2;
+    int row = s / 2;
+    return {24 + col * 496, oy + 112 + row * 196, 480, 180};
+}
+SDL_Rect saveActionSaveRect(int oy) { return {24, oy + 520, 314, 92}; }
+SDL_Rect saveActionLoadRect(int oy) { return {355, oy + 520, 314, 92}; }
+SDL_Rect saveActionDelRect(int oy)  { return {686, oy + 520, 314, 92}; }
+SDL_Rect gfxPresetRect(int i, int oy) {
+    int col = i % 2;
+    int row = i / 2;
+    return {24 + col * 498, oy + 146 + row * 212, 478, 196};
+}
+
+int computeMinimapScale(const MapData& map) {
+    if (map.width <= 0 || map.height <= 0) return 1;
+    return std::clamp(std::min(392 / static_cast<int>(map.width), 232 / static_cast<int>(map.height)), 1, 8);
+}
+
+void computeMinimapOrigin(const MapData& map, int oy, int& outX, int& outY, int& outScale) {
+    outScale = computeMinimapScale(map);
+    int mw = std::max(1, static_cast<int>(map.width) * outScale);
+    int mh = std::max(1, static_cast<int>(map.height) * outScale);
+    outX = 28 + (400 - mw) / 2;
+    outY = oy + 53 + (232 - mh) / 2;
+}
+
+void computeMapPanelOrigin(const MapData& map, int oy, int& outX, int& outY, int& outScale) {
+    if (map.width <= 0 || map.height <= 0) {
+        outX = 34; outY = oy + 114; outScale = 1; return;
+    }
+    outScale = std::clamp(std::min(596 / static_cast<int>(map.width), 536 / static_cast<int>(map.height)), 2, 14);
+    int mw = static_cast<int>(map.width) * outScale;
+    int mh = static_cast<int>(map.height) * outScale;
+    outX = 24 + (620 - mw) / 2;
+    outY = oy + 104 + (560 - mh) / 2;
+}
+
+std::vector<std::string> wrapLinesPixel(const std::string& text, int maxPixelW, int scale, size_t maxLines = 8) {
+    std::vector<std::string> lines;
+    if (maxPixelW <= 0 || text.empty() || maxLines == 0) return lines;
+    size_t pos = 0;
+    const size_t n = text.size();
+    while (pos < n && lines.size() < maxLines) {
+        while (pos < n && text[pos] == ' ') ++pos;
+        if (pos >= n) break;
+        size_t nl = text.find('\n', pos);
+        size_t endLimit = (nl == std::string::npos) ? n : nl;
+        std::string cur;
+        size_t i = pos;
+        while (i < endLimit) {
+            while (i < endLimit && text[i] == ' ') ++i;
+            if (i >= endLimit) break;
+            size_t ws = i;
+            while (i < endLimit && text[i] != ' ') ++i;
+            std::string word = text.substr(ws, i - ws);
+            std::string cand = cur.empty() ? word : (cur + " " + word);
+            if (BitmapText::measureWidth(cand, scale) <= maxPixelW) {
+                cur = std::move(cand);
+                continue;
+            }
+            if (!cur.empty()) {
+                lines.push_back(std::move(cur));
+                cur.clear();
+                if (lines.size() >= maxLines) return lines;
+            }
+            while (!word.empty() && BitmapText::measureWidth(word, scale) > maxPixelW) {
+                size_t cut = word.size();
+                while (cut > 1 && BitmapText::measureWidth(word.substr(0, cut), scale) > maxPixelW) {
+                    --cut;
+                }
+                lines.push_back(word.substr(0, cut));
+                word.erase(0, cut);
+                if (lines.size() >= maxLines) return lines;
+            }
+            cur = std::move(word);
+        }
+        if (!cur.empty() && lines.size() < maxLines) {
+            lines.push_back(std::move(cur));
+        }
+        pos = (nl == std::string::npos) ? n : (nl + 1);
+    }
+    return lines;
+}
+
+std::vector<std::string> wrapLines(const std::string& text, size_t maxChars, size_t maxLines = 64) {
+    std::vector<std::string> lines;
+    if (maxChars == 0 || text.empty()) return lines;
+    size_t pos = 0;
+    const size_t n = text.size();
+    while (pos < n && lines.size() < maxLines) {
+        size_t nl = text.find('\n', pos);
+        size_t segEnd = (nl == std::string::npos) ? n : nl;
+        size_t cur = pos;
+        while (cur < segEnd && lines.size() < maxLines) {
+            while (cur < segEnd && text[cur] == ' ') ++cur;
+            if (cur >= segEnd) break;
+            if (segEnd - cur <= maxChars) {
+                lines.push_back(text.substr(cur, segEnd - cur));
+                cur = segEnd;
+                break;
+            }
+            size_t split = text.rfind(' ', cur + maxChars);
+            if (split != std::string::npos && split > cur) {
+                lines.push_back(text.substr(cur, split - cur));
+                cur = split + 1;
+            } else {
+                lines.push_back(text.substr(cur, maxChars));
+                cur += maxChars;
+            }
+        }
+        if (nl == std::string::npos) break;
+        if (cur == pos && lines.size() < maxLines) lines.emplace_back();
+        pos = nl + 1;
+    }
+    return lines;
+}
+
+void drawSingleMapMarker(SDL_Renderer* ren, const LiveMapMarker& m, bool isSelected,
+                         int mmX, int mmY, int mmScale, bool largeMode) {
+    const int baseSz = largeMode ? std::max(14, mmScale + 4) : std::max(8, mmScale + 2);
+    int cx = mmX + m.tileX * mmScale + mmScale / 2;
+    int cy = mmY + m.tileY * mmScale + mmScale / 2;
+    int half = baseSz / 2;
+    SDL_Rect box{cx - half, cy - half, baseSz, baseSz};
+
+    RgbaColor rim{14, 18, 22, 255};
+    RgbaColor fill{92, 225, 255, 255};
+    if (m.kind == MapMarkerKind::Portal) {
+        rim = m.questLinked ? kColGoldHi : RgbaColor{14, 36, 46, 255};
+        fill = {92, 225, 255, 255};
+    } else if (m.kind == MapMarkerKind::QuestObjective) {
+        rim = {36, 22, 6, 255};
+        fill = {255, 210, 74, 255};
+    } else if (m.kind == MapMarkerKind::QuestNpcAvailable) {
+        rim = {40, 26, 6, 255};
+        fill = {255, 224, 82, 255};
+    } else if (m.kind == MapMarkerKind::QuestNpcTurnIn) {
+        rim = {10, 36, 20, 255};
+        fill = {92, 230, 138, 255};
+    } else {
+        rim = {28, 22, 16, 255};
+        fill = {202, 184, 152, 255};
+    }
+
+    SDL_Rect outer{box.x - 1, box.y - 1, box.w + 2, box.h + 2};
+    SDL_SetRenderDrawColor(ren, rim.r, rim.g, rim.b, 255);
+    SDL_RenderFillRect(ren, &outer);
+    SDL_SetRenderDrawColor(ren, fill.r, fill.g, fill.b, 255);
+    SDL_RenderFillRect(ren, &box);
+    if (m.kind == MapMarkerKind::Portal && !m.questLinked) {
+        SDL_Rect core{box.x + 2, box.y + 2, std::max(2, box.w - 4), std::max(2, box.h - 4)};
+        SDL_SetRenderDrawColor(ren, 220, 250, 255, 255);
+        SDL_RenderFillRect(ren, &core);
+    } else if (m.kind == MapMarkerKind::Portal && m.questLinked) {
+        SDL_Rect ring{box.x - 2, box.y - 2, box.w + 4, box.h + 4};
+        SDL_SetRenderDrawColor(ren, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b, 255);
+        SDL_RenderDrawRect(ren, &ring);
+    }
+
+    if (isSelected) {
+        SDL_Rect sel{box.x - 4, box.y - 4, box.w + 8, box.h + 8};
+        SDL_SetRenderDrawColor(ren, 255, 248, 210, 255);
+        SDL_RenderDrawRect(ren, &sel);
+        SDL_Rect sel2{box.x - 3, box.y - 3, box.w + 6, box.h + 6};
+        SDL_SetRenderDrawColor(ren, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b, 255);
+        SDL_RenderDrawRect(ren, &sel2);
+    }
+}
+
+void drawMapMarkers(SDL_Renderer* ren, const LivePartyState& party,
+                    int mmX, int mmY, int mmScale, int selectedMarkerIdx, bool largeMode) {
+    auto passRank = [](const LiveMapMarker& m) -> int {
+        if (m.kind == MapMarkerKind::Portal && !m.questLinked) return 0;
+        if (m.kind == MapMarkerKind::QuestNpcActive) return 1;
+        if (m.kind == MapMarkerKind::QuestNpcAvailable) return 2;
+        if (m.kind == MapMarkerKind::Portal && m.questLinked) return 3;
+        if (m.kind == MapMarkerKind::QuestObjective) return 4;
+        return 5; // QuestNpcTurnIn
+    };
+    for (int rank = 0; rank <= 5; ++rank) {
+        for (size_t i = 0; i < party.mapMarkers.size(); ++i) {
+            if (static_cast<int>(i) == selectedMarkerIdx) continue;
+            if (passRank(party.mapMarkers[i]) == rank) {
+                drawSingleMapMarker(ren, party.mapMarkers[i], false, mmX, mmY, mmScale, largeMode);
+            }
+        }
+    }
+    if (selectedMarkerIdx >= 0 && selectedMarkerIdx < static_cast<int>(party.mapMarkers.size())) {
+        drawSingleMapMarker(ren, party.mapMarkers[static_cast<size_t>(selectedMarkerIdx)],
+                            true, mmX, mmY, mmScale, largeMode);
+    }
+}
+
+void drawHeroAndAllies(SDL_Renderer* ren, const LivePartyState& party,
+                       int mmX, int mmY, int mmScale, bool largeMode) {
+    for (int i = 0; i < 3; ++i) {
+        if (i == party.activeIndex || !party.members[static_cast<size_t>(i)].present) continue;
+        int mx = mmX + (party.members[static_cast<size_t>(i)].worldX / 16) * mmScale;
+        int my = mmY + (party.members[static_cast<size_t>(i)].worldY / 16) * mmScale;
+        int msz = largeMode ? std::max(8, mmScale) : std::max(5, mmScale);
+        SDL_Rect mRim{mx - 1, my - 1, msz + 2, msz + 2};
+        SDL_SetRenderDrawColor(ren, 12, 24, 16, 255);
+        SDL_RenderFillRect(ren, &mRim);
+        SDL_Rect pr{mx, my, msz, msz};
+        SDL_SetRenderDrawColor(ren, 128, 232, 152, 255);
+        SDL_RenderFillRect(ren, &pr);
+    }
+    const auto& leader = party.members[static_cast<size_t>(std::clamp(party.activeIndex, 0, 2))];
+    if (leader.present) {
+        int hx = mmX + (leader.worldX / 16) * mmScale + mmScale / 2;
+        int hy = mmY + (leader.worldY / 16) * mmScale + mmScale / 2;
+        int hsz = largeMode ? std::max(12, mmScale + 2) : std::max(8, mmScale + 2);
+        int hh = hsz / 2;
+        SDL_Rect outR{hx - hh - 2, hy - hh - 2, hsz + 4, hsz + 4};
+        SDL_SetRenderDrawColor(ren, 255, 248, 226, 255);
+        SDL_RenderFillRect(ren, &outR);
+        SDL_Rect rimR{hx - hh - 1, hy - hh - 1, hsz + 2, hsz + 2};
+        SDL_SetRenderDrawColor(ren, 28, 12, 10, 255);
+        SDL_RenderFillRect(ren, &rimR);
+        SDL_Rect core{hx - hh, hy - hh, hsz, hsz};
+        SDL_SetRenderDrawColor(ren, 236, 58, 58, 255);
+        SDL_RenderFillRect(ren, &core);
+    }
+}
+
+int pickNearestMapMarker(const LivePartyState& party, int mmX, int mmY, int mmScale,
+                         int tx, int ty, int maxDistPx) {
+    int best = -1;
+    int bestD2 = maxDistPx * maxDistPx;
+    for (size_t i = 0; i < party.mapMarkers.size(); ++i) {
+        const auto& m = party.mapMarkers[i];
+        int cx = mmX + m.tileX * mmScale + mmScale / 2;
+        int cy = mmY + m.tileY * mmScale + mmScale / 2;
+        int dx = tx - cx;
+        int dy = ty - cy;
+        int d2 = dx * dx + dy * dy;
+        if (d2 <= bestD2) {
+            bestD2 = d2;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+const char* markerBadgeText(const LiveMapMarker& m) {
+    switch (m.kind) {
+        case MapMarkerKind::Portal:            return m.questLinked ? "Quest Exit" : "Exit";
+        case MapMarkerKind::QuestObjective:    return "Target";
+        case MapMarkerKind::QuestNpcAvailable: return "New Quest";
+        case MapMarkerKind::QuestNpcTurnIn:    return "Turn In";
+        case MapMarkerKind::QuestNpcActive:    return "Quest";
+    }
+    return "Marker";
+}
+
+RgbaColor markerColor(const LiveMapMarker& m) {
+    switch (m.kind) {
+        case MapMarkerKind::Portal:            return m.questLinked ? kColGoldHi : RgbaColor{92, 225, 255, 255};
+        case MapMarkerKind::QuestObjective:    return {255, 210, 74, 255};
+        case MapMarkerKind::QuestNpcAvailable: return {255, 224, 82, 255};
+        case MapMarkerKind::QuestNpcTurnIn:    return {92, 230, 138, 255};
+        case MapMarkerKind::QuestNpcActive:    return {202, 184, 152, 255};
+    }
+    return kColText;
+}
+
+
+void drawBevelFrame(SDL_Renderer* ren, const SDL_Rect& r, RgbaColor fill,
+                    bool activeRim, bool pressed, bool withRivets = false) {
+    if (r.w < 4 || r.h < 4) return;
+    SDL_Rect shadow{r.x - 1, r.y - 1, r.w + 2, r.h + 2};
+    SDL_SetRenderDrawColor(ren, 10, 8, 6, 255);
+    SDL_RenderDrawRect(ren, &shadow);
+
+    SDL_SetRenderDrawColor(ren, fill.r, fill.g, fill.b, fill.a);
+    SDL_RenderFillRect(ren, &r);
+    if (r.h >= 18 && !pressed) {
+        SDL_Rect sheen{r.x + 2, r.y + 2, r.w - 4, std::max(4, r.h / 4)};
+        SDL_SetRenderDrawColor(ren,
+                               static_cast<uint8_t>(std::min(255, fill.r + 12)),
+                               static_cast<uint8_t>(std::min(255, fill.g + 10)),
+                               static_cast<uint8_t>(std::min(255, fill.b + 8)), 255);
+        SDL_RenderFillRect(ren, &sheen);
+    }
+
+    if (pressed) {
+        SDL_SetRenderDrawColor(ren, 16, 12, 10, 255);
+        SDL_RenderDrawLine(ren, r.x, r.y, r.x + r.w - 1, r.y);
+        SDL_RenderDrawLine(ren, r.x, r.y, r.x, r.y + r.h - 1);
+        SDL_SetRenderDrawColor(ren, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b, 255);
+        SDL_RenderDrawLine(ren, r.x, r.y + r.h - 1, r.x + r.w - 1, r.y + r.h - 1);
+        SDL_RenderDrawLine(ren, r.x + r.w - 1, r.y, r.x + r.w - 1, r.y + r.h - 1);
+    } else if (activeRim) {
+        SDL_SetRenderDrawColor(ren, kColGold.r, kColGold.g, kColGold.b, 255);
+        SDL_RenderDrawRect(ren, &r);
+        SDL_Rect inner{r.x + 1, r.y + 1, r.w - 2, r.h - 2};
+        SDL_SetRenderDrawColor(ren, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b, 255);
+        SDL_RenderDrawRect(ren, &inner);
+    } else {
+        SDL_SetRenderDrawColor(ren, 114, 94, 70, 255);
+        SDL_RenderDrawRect(ren, &r);
+        SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
+        SDL_RenderDrawLine(ren, r.x, r.y, r.x + r.w - 1, r.y);
+        SDL_RenderDrawLine(ren, r.x, r.y, r.x, r.y + r.h - 1);
+    }
+
+    if (withRivets && r.w >= 32 && r.h >= 32) {
+        const int rx[2] = {r.x + 4, r.x + r.w - 8};
+        const int ry[2] = {r.y + 4, r.y + r.h - 8};
+        for (int yy : ry) {
+            for (int xx : rx) {
+                SDL_Rect rv{xx, yy, 4, 4};
+                SDL_SetRenderDrawColor(ren, activeRim ? kColGoldHi.r : kColBrass.r,
+                                       activeRim ? kColGoldHi.g : kColBrass.g,
+                                       activeRim ? kColGoldHi.b : kColBrass.b, 255);
+                SDL_RenderFillRect(ren, &rv);
+                SDL_Rect core{xx + 1, yy + 1, 2, 2};
+                SDL_SetRenderDrawColor(ren, 34, 24, 16, 255);
+                SDL_RenderFillRect(ren, &core);
+            }
+        }
+    }
+}
+
+void drawKeycapTag(SDL_Renderer* ren, int rightX, int y, const char* tag) {
+    int tw = BitmapText::measureWidth(tag, 2);
+    int w = tw + 12;
+    SDL_Rect cap{rightX - w, y, w, 24};
+    SDL_SetRenderDrawColor(ren, 48, 36, 20, 255);
+    SDL_RenderFillRect(ren, &cap);
+    SDL_SetRenderDrawColor(ren, kColGold.r, kColGold.g, kColGold.b, 255);
+    SDL_RenderDrawRect(ren, &cap);
+    BitmapText::drawShadowed(ren, cap.x + 6, cap.y + 5, 2, tag, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+}
+
+} // namespace
+
+void HudBottom::shutdown() {
+    if (bgCacheTex_) {
+        SDL_DestroyTexture(bgCacheTex_);
+        bgCacheTex_ = nullptr;
+    }
+    bgCacheRen_ = nullptr;
+    bgCacheReady_ = false;
+}
+
+int HudBottom::resolvePauseTabIdx(const GameUiSnapshot& uiSnap, bool isSkillEquip, int fallbackTab) {
+    if (isSkillEquip || uiSnap.inSkillEquip || uiSnap.uiViewState == 3 ||
+        uiSnap.uiViewState == 9 || uiSnap.uiViewState == 12) {
+        return 2; // Skill
+    }
+    if (uiSnap.uiViewState >= 1 && uiSnap.uiViewState <= 6) {
+        return uiSnap.uiViewState - 1;
+    }
+    if (uiSnap.uiViewState == 7 || uiSnap.uiViewState == 8) {
+        return 5; // System (Help/Settings)
+    }
+    if (uiSnap.gameState >= 4 && uiSnap.gameState <= 8) {
+        return uiSnap.gameState - 3;
+    }
+    return std::clamp(fallbackTab, 0, 5);
+}
+
+bool HudBottom::tickVisualState(uint32_t nowMs, const LivePartyState& party) {
+    bool changed = false;
+    if (pressedId_ >= 0 && static_cast<int32_t>(nowMs - pressedUntilMs_) >= 0) {
+        pressedId_ = -1;
+        changed = true;
+    }
+    if (deleteConfirmSlot_ >= 0 && static_cast<int32_t>(nowMs - deleteConfirmUntilMs_) >= 0) {
+        deleteConfirmSlot_ = -1;
+        changed = true;
+    }
+    bool anyCritical = false;
+    for (int i = 0; i < 3; ++i) {
+        const auto& m = party.members[static_cast<size_t>(i)];
+        if (m.present && m.maxHp > 0 && m.hp * 4 < m.maxHp) {
+            anyCritical = true;
+            break;
+        }
+    }
+    bool nextBlink = anyCritical && (((nowMs / 450u) & 1u) != 0u);
+    if (nextBlink != critBlinkOn_) {
+        critBlinkOn_ = nextBlink;
+        changed = true;
+    }
+    return changed;
+}
+
+BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& map,
+                                       BottomScreenMode mode, bool inGameplayField,
+                                       bool inPauseMenu,
+                                       int activeSaveSlot,
+                                       const std::array<bool, 4>& slotExists,
+                                       const LivePartyState* party,
+                                       int pauseTabIdx) {
+    BottomHudAction out;
+
+    const int tx = input.touchX;
+    const int ty = input.touchY;
+    const int safeSlot = std::clamp(activeSaveSlot, 0, 3);
+    const uint32_t nowMs = SDL_GetTicks();
+    auto markPressed = [&](int id) {
+        pressedId_ = id;
+        pressedUntilMs_ = nowMs + 130u;
+    };
+    auto handleDeleteTap = [&](int pressId) {
+        markPressed(pressId);
+        if (!slotExists[static_cast<size_t>(safeSlot)]) {
+            deleteConfirmSlot_ = -1;
+            out.deleteSave = true;
+            return;
+        }
+        if (deleteConfirmSlot_ == safeSlot && static_cast<int32_t>(nowMs - deleteConfirmUntilMs_) < 0) {
+            deleteConfirmSlot_ = -1;
+            out.deleteSave = true;
+        } else {
+            deleteConfirmSlot_ = safeSlot;
+            deleteConfirmUntilMs_ = nowMs + 3000u;
+            out.deleteArmed = true;
+        }
+    };
+
+    if (overlayView_ != BottomOverlayView::None) {
+        if (!input.touchJustPressed) return out;
+        if (hitRect(tx, ty, overlayBackRect(0))) {
+            markPressed(kPressIdOverlayBack);
+            overlayView_ = BottomOverlayView::None;
+            deleteConfirmSlot_ = -1;
+            out.overlayChanged = true;
+            return out;
+        }
+        if (overlayView_ == BottomOverlayView::SaveStatePanel) {
+            for (int s = 0; s < 4; ++s) {
+                if (hitRect(tx, ty, saveSlotCardRect(s, 0))) {
+                    markPressed(kPressIdSaveSlotBase + s);
+                    deleteConfirmSlot_ = -1;
+                    out.selectSaveSlot = s;
+                    return out;
+                }
+            }
+            if (hitRect(tx, ty, saveActionSaveRect(0))) {
+                markPressed(kPressIdSave);
+                deleteConfirmSlot_ = -1;
+                out.quickSave = true;
+                return out;
+            }
+            if (hitRect(tx, ty, saveActionLoadRect(0))) {
+                markPressed(kPressIdLoad);
+                deleteConfirmSlot_ = -1;
+                out.quickLoad = true;
+                return out;
+            }
+            if (hitRect(tx, ty, saveActionDelRect(0))) {
+                handleDeleteTap(kPressIdDel);
+                return out;
+            }
+        } else if (overlayView_ == BottomOverlayView::UpscalePanel) {
+            for (int i = 0; i < 4; ++i) {
+                if (hitRect(tx, ty, gfxPresetRect(i, 0))) {
+                    markPressed(kPressIdGfxBase + i);
+                    out.setGraphicsScale = i;
+                    return out;
+                }
+            }
+        } else if (overlayView_ == BottomOverlayView::QuestLogPanel) {
+            if (handleQuestBodyTouch(tx, ty, 104, 646, party, nowMs)) {
+                out.uiInteraction = true;
+            }
+            return out;
+        } else if (overlayView_ == BottomOverlayView::MapPanel) {
+            if (hitRect(tx, ty, mapWorldBtnRect(0))) {
+                markPressed(kPressIdWorldMap);
+                overlayView_ = BottomOverlayView::None;
+                out.overlayChanged = true;
+                out.openFullMap = true;
+                return out;
+            }
+            if (party) {
+                const SDL_Rect canvas{24, 104, 620, 560};
+                if (hitRect(tx, ty, canvas) && map.width > 0 && map.height > 0) {
+                    int mx = 0, my = 0, mScale = 1;
+                    computeMapPanelOrigin(map, 0, mx, my, mScale);
+                    int picked = pickNearestMapMarker(*party, mx, my, mScale, tx, ty, 28);
+                    selectedMapMarker_ = picked;
+                    out.uiInteraction = true;
+                    return out;
+                }
+                const int total = static_cast<int>(party->mapMarkers.size());
+                const int visible = 7;
+                const int maxScroll = std::max(0, total - visible);
+                mapListScroll_ = std::clamp(mapListScroll_, 0, maxScroll);
+                for (int row = 0; row < visible; ++row) {
+                    int idx = mapListScroll_ + row;
+                    if (idx >= total) break;
+                    SDL_Rect rr{672, 152 + row * 62, 316, 56};
+                    if (hitRect(tx, ty, rr)) {
+                        markPressed(kPressIdMapRowBase + row);
+                        selectedMapMarker_ = idx;
+                        out.uiInteraction = true;
+                        return out;
+                    }
+                }
+                if (maxScroll > 0) {
+                    if (hitRect(tx, ty, {672, 600, 150, 48})) {
+                        markPressed(kPressIdMapListUp);
+                        mapListScroll_ = std::max(0, mapListScroll_ - 3);
+                        out.uiInteraction = true;
+                        return out;
+                    }
+                    if (hitRect(tx, ty, {838, 600, 150, 48})) {
+                        markPressed(kPressIdMapListDown);
+                        mapListScroll_ = std::min(maxScroll, mapListScroll_ + 3);
+                        out.uiInteraction = true;
+                        return out;
+                    }
+                }
+            }
+            return out;
+        }
+        return out;
+    }
+
+    if (mode == BottomScreenMode::MenuDeck) {
+        bindMode_ = false;
+        if (input.touchJustPressed) {
+            if (inPauseMenu) {
+                for (int t = 0; t < 6; ++t) {
+                    if (hitRect(tx, ty, menuTabRect(t, 0))) {
+                        markPressed(kPressIdMenuTabBase + t);
+                        out.selectMenuTab = t;
+                        return out;
+                    }
+                }
+                if (hitRect(tx, ty, {848, 16, 152, 58})) {
+                    markPressed(kPressIdMenuResume);
+                    out.openMenu = true;
+                    return out;
+                }
+                if (hitRect(tx, ty, {16, 689, 118, 70})) { markPressed(kPressIdMenuOk); out.advanceDialog = true; return out; }
+                if (hitRect(tx, ty, {142, 689, 118, 70})) { markPressed(kPressIdMenuBack); out.safeBack = true; return out; }
+                for (int s = 0; s < 4; ++s) {
+                    if (hitRect(tx, ty, pauseDockSlotRect(s, 0))) {
+                        markPressed(kPressIdSaveSlotBase + s);
+                        deleteConfirmSlot_ = -1;
+                        out.selectSaveSlot = s;
+                        return out;
+                    }
+                }
+                if (hitRect(tx, ty, {532, 689, 154, 70})) { markPressed(kPressIdMenuSave); deleteConfirmSlot_ = -1; out.quickSave = true; return out; }
+                if (hitRect(tx, ty, {694, 689, 154, 70})) { markPressed(kPressIdMenuLoad); deleteConfirmSlot_ = -1; out.quickLoad = true; return out; }
+                if (hitRect(tx, ty, {856, 689, 152, 70})) { handleDeleteTap(kPressIdMenuDel); return out; }
+                if (pauseTabIdx == 0) {
+                    for (int i = 0; i < 3; ++i) {
+                        if (hitRect(tx, ty, menuPartySwitchRect(i, 0))) {
+                            if (party && !party->members[static_cast<size_t>(i)].present) return out;
+                            markPressed(kPressIdMenuCharBase + i);
+                            out.selectMenuChar = i;
+                            return out;
+                        }
+                    }
+                    return out;
+                }
+                if (pauseTabIdx == 1) {
+                    for (int i = 0; i < 3; ++i) {
+                        if (hitRect(tx, ty, menuPartySwitchRect(i, 0))) {
+                            if (party && !party->members[static_cast<size_t>(i)].present) return out;
+                            markPressed(kPressIdMenuCharBase + i);
+                            out.selectMenuChar = i;
+                            return out;
+                        }
+                    }
+                    for (int s = 0; s < 8; ++s) {
+                        SDL_Rect sr{36, 156 + s * 62, 456, 56};
+                        if (hitRect(tx, ty, sr)) {
+                            markPressed(kPressIdEquipSlotBase + s);
+                            selectedEquipSlot_ = s;
+                            out.uiInteraction = true;
+                            return out;
+                        }
+                    }
+                    return out;
+                }
+                if (pauseTabIdx == 3) {
+                    for (int i = 0; i < 3; ++i) {
+                        SDL_Rect pr{40, 146 + i * 168, 488, 154};
+                        if (hitRect(tx, ty, pr)) {
+                            if (party && !party->members[static_cast<size_t>(i)].present) return out;
+                            markPressed(kPressIdPartyRowBase + i);
+                            out.switchPartyIndex = i;
+                            out.selectMenuChar = i;
+                            return out;
+                        }
+                    }
+                    return out;
+                }
+                if (pauseTabIdx == 4) {
+                    if (handleQuestBodyTouch(tx, ty, 88, 580, party, nowMs)) {
+                        out.uiInteraction = true;
+                    }
+                    return out;
+                }
+                if (pauseTabIdx == 5) {
+                    for (int i = 0; i < 4; ++i) {
+                        int col = i % 2;
+                        int row = i / 2;
+                        SDL_Rect gr{40 + col * 226, 136 + row * 104, 214, 94};
+                        if (hitRect(tx, ty, gr)) {
+                            markPressed(kPressIdSysGfxBase + i);
+                            out.setGraphicsScale = i;
+                            return out;
+                        }
+                    }
+                    if (hitRect(tx, ty, {40, 348, 214, 72})) {
+                        markPressed(kPressIdSysSpeed);
+                        out.toggleFastForward = true;
+                        return out;
+                    }
+                    if (hitRect(tx, ty, {266, 348, 214, 72})) {
+                        markPressed(kPressIdSysSwap);
+                        out.swapScreens = true;
+                        return out;
+                    }
+                    if (hitRect(tx, ty, {40, 432, 440, 104})) {
+                        markPressed(kPressIdSysLang);
+                        out.cycleLanguage = true;
+                        return out;
+                    }
+                    if (hitRect(tx, ty, {40, 548, 440, 104})) {
+                        markPressed(kPressIdSysHelp);
+                        out.openHelpGuide = true;
+                        return out;
+                    }
+                    for (int s = 0; s < 4; ++s) {
+                        SDL_Rect sr{536, 140 + s * 116, 448, 104};
+                        if (hitRect(tx, ty, sr)) {
+                            markPressed(kPressIdSysSaveSlotBase + s);
+                            deleteConfirmSlot_ = -1;
+                            out.selectSaveSlot = s;
+                            return out;
+                        }
+                    }
+                    return out;
+                }
+                if (hitRect(tx, ty, {872, 96, 116, 36})) {
+                    markPressed(kPressIdMenuPage);
+                    out.togglePage = true;
+                    return out;
+                }
+                for (int i = 0; i < 3; ++i) {
+                    if (hitRect(tx, ty, menuPartySwitchRect(i, 0))) {
+                        if (party && !party->members[static_cast<size_t>(i)].present) {
+                            return out;
+                        }
+                        markPressed(kPressIdMenuCharBase + i);
+                        selectedSkillIdx_ = -1;
+                        out.selectMenuChar = i;
+                        return out;
+                    }
+                }
+                for (int i = 0; i < 8; ++i) {
+                    if (hitRect(tx, ty, learnedSkillRect(i, 0))) {
+                        if (party && !party->learnedSkills[static_cast<size_t>(i)].learned) {
+                            return out;
+                        }
+                        markPressed(kPressIdLearnedBase + i);
+                        selectedSkillIdx_ = (selectedSkillIdx_ == i) ? -1 : i;
+                        return out;
+                    }
+                }
+                for (int i = 0; i < 6; ++i) {
+                    if (hitRect(tx, ty, menuSkillSlotRect(i, 0))) {
+                        markPressed(kPressIdMenuSlotBase + i);
+                        if (selectedSkillIdx_ >= 0) {
+                            out.selectedLearnedSkill = selectedSkillIdx_;
+                            out.assignSkillSlot = i;
+                            selectedSkillIdx_ = -1;
+                        } else {
+                            out.castSlotIndex = i;
+                        }
+                        return out;
+                    }
+                }
+            } else {
+                if (hitRect(tx, ty, {48, 188, 444, 156})) { markPressed(kPressIdCutNext); out.advanceDialog = true; return out; }
+                if (hitRect(tx, ty, {532, 188, 444, 156})) { markPressed(kPressIdMenuBack); out.safeBack = true; return out; }
+                if (hitRect(tx, ty, {48, 392, 444, 108})) { markPressed(kPressIdCutSpeed); out.toggleFastForward = true; return out; }
+                for (int s = 0; s < 4; ++s) {
+                    if (hitRect(tx, ty, cutsceneSlotRect(s, 0))) {
+                        markPressed(kPressIdSaveSlotBase + s);
+                        deleteConfirmSlot_ = -1;
+                        out.selectSaveSlot = s;
+                        return out;
+                    }
+                }
+                if (hitRect(tx, ty, {520, 444, 146, 56})) { markPressed(kPressIdCutSave); deleteConfirmSlot_ = -1; out.quickSave = true; return out; }
+                if (hitRect(tx, ty, {674, 444, 146, 56})) { markPressed(kPressIdCutLoad); deleteConfirmSlot_ = -1; out.quickLoad = true; return out; }
+                if (hitRect(tx, ty, {828, 444, 148, 56})) { handleDeleteTap(kPressIdCutDel); return out; }
+            }
+        }
+        return out;
+    }
+
+    if (mode == BottomScreenMode::CutsceneDeck) {
+        bindMode_ = false;
+        if (input.touchJustPressed) {
+            if (hitRect(tx, ty, {48, 188, 444, 156})) { markPressed(kPressIdCutNext); out.advanceDialog = true; return out; }
+            if (hitRect(tx, ty, {532, 188, 444, 156})) { markPressed(kPressIdCutSkip); out.skipCutscene = true; return out; }
+            if (hitRect(tx, ty, {48, 392, 444, 108})) { markPressed(kPressIdCutSpeed); out.toggleFastForward = true; return out; }
+            for (int s = 0; s < 4; ++s) {
+                if (hitRect(tx, ty, cutsceneSlotRect(s, 0))) {
+                    markPressed(kPressIdSaveSlotBase + s);
+                    deleteConfirmSlot_ = -1;
+                    out.selectSaveSlot = s;
+                    return out;
+                }
+            }
+            if (hitRect(tx, ty, {520, 444, 146, 56})) { markPressed(kPressIdCutSave); deleteConfirmSlot_ = -1; out.quickSave = true; return out; }
+            if (hitRect(tx, ty, {674, 444, 146, 56})) { markPressed(kPressIdCutLoad); deleteConfirmSlot_ = -1; out.quickLoad = true; return out; }
+            if (hitRect(tx, ty, {828, 444, 148, 56})) { handleDeleteTap(kPressIdCutDel); return out; }
+        }
+        return out;
+    }
+
+    if (!input.touchDown && !input.touchJustPressed) return out;
+
+    if (input.touchJustPressed) {
+        if (hitRect(tx, ty, cmdMapZoomRect(0))) {
+            markPressed(kPressIdMapZoom);
+            overlayView_ = BottomOverlayView::MapPanel;
+            out.overlayChanged = true;
+            return out;
+        }
+        if (hitRect(tx, ty, cmdMapRect(0))) { markPressed(kPressIdMap); out.openFullMap = true; return out; }
+        if (hitRect(tx, ty, cmdMenuRect(0))) { markPressed(kPressIdMenu); out.openMenu = true; return out; }
+        if (hitRect(tx, ty, cmdSpeedRect(0))) {
+            markPressed(kPressIdSpeed);
+            out.toggleFastForward = true;
+            return out;
+        }
+        if (hitRect(tx, ty, cmdBindRect(0))) {
+            markPressed(kPressIdBind);
+            bindMode_ = !bindMode_;
+            return out;
+        }
+        if (hitRect(tx, ty, cmdDisplayRect(0))) {
+            markPressed(kPressIdDisplay);
+            overlayView_ = BottomOverlayView::UpscalePanel;
+            out.overlayChanged = true;
+            return out;
+        }
+        if (hitRect(tx, ty, cmdQuestModeRect(0))) {
+            markPressed(kPressIdQuestMode);
+            overlayView_ = BottomOverlayView::QuestLogPanel;
+            questScrollLine_ = 0;
+            out.overlayChanged = true;
+            return out;
+        }
+        if (hitRect(tx, ty, cmdSaveModeRect(0))) {
+            markPressed(kPressIdSaveMode);
+            overlayView_ = BottomOverlayView::SaveStatePanel;
+            deleteConfirmSlot_ = -1;
+            out.overlayChanged = true;
+            return out;
+        }
+        if (hitRect(tx, ty, cmdPageRect(0))) {
+            markPressed(kPressIdPage);
+            out.togglePage = true;
+            return out;
+        }
+
+        if (bindMode_) {
+            for (int b = 0; b < 3; ++b) {
+                if (hitRect(tx, ty, bindPillRect(b, 0))) {
+                    markPressed(kPressIdBindBase + b);
+                    bindTarget_ = b;
+                    return out;
+                }
+            }
+        }
+
+        for (int i = 0; i < 3; ++i) {
+            if (hitRect(tx, ty, partyCardRect(i, 0))) {
+                if (party && !party->members[static_cast<size_t>(i)].present) {
+                    return out;
+                }
+                markPressed(kPressIdPartyBase + i);
+                out.switchPartyIndex = i;
+                return out;
+            }
+        }
+
+        for (int i = 0; i < 6; ++i) {
+            if (hitRect(tx, ty, skillBtnRect(i, 0))) {
+                if (!bindMode_ && party && !party->slots[static_cast<size_t>(i)].occupied) {
+                    return out;
+                }
+                markPressed(kPressIdSlotBase + i);
+                if (bindMode_) {
+                    out.assignBindTarget = bindTarget_;
+                    out.assignBindSlot = i;
+                } else {
+                    out.castSlotIndex = i;
+                }
+                return out;
+            }
+        }
+    }
+
+    // Minimap marker inspection only (tap-to-move removed)
+    if (input.touchJustPressed && party && map.width > 0 && map.height > 0) {
+        const SDL_Rect mmArea{28, 53, 400, 232};
+        if (hitRect(tx, ty, mmArea)) {
+            int mmX = 0, mmY = 0, scale = 1;
+            computeMinimapOrigin(map, 0, mmX, mmY, scale);
+            selectedMapMarker_ = pickNearestMapMarker(*party, mmX, mmY, scale, tx, ty, 24);
+            out.uiInteraction = true;
+        }
+    }
+    return out;
+}
+
+bool HudBottom::handleQuestBodyTouch(int tx, int ty, int topY, int bodyH,
+                                     const LivePartyState* party, uint32_t nowMs) {
+    if (!party) return false;
+    auto markPressed = [&](int id) {
+        pressedId_ = id;
+        pressedUntilMs_ = nowMs + 130u;
+    };
+    const int total = static_cast<int>(party->quests.size());
+    if (total <= 0) return false;
+    const int listH = bodyH;
+    const int rowH = 68;
+    const int rowGap = 6;
+    const int listStartY = topY + 46;
+    const int visibleRows = std::max(1, (listH - 110) / (rowH + rowGap));
+    const int maxListScroll = std::max(0, total - visibleRows);
+    questListScroll_ = std::clamp(questListScroll_, 0, maxListScroll);
+
+    for (int r = 0; r < visibleRows; ++r) {
+        int idx = questListScroll_ + r;
+        if (idx >= total) break;
+        SDL_Rect rr{36, listStartY + r * (rowH + rowGap), 360, rowH};
+        if (hitRect(tx, ty, rr)) {
+            markPressed(kPressIdQuestRowBase + r);
+            if (selectedQuestIdx_ != idx) {
+                selectedQuestIdx_ = idx;
+                questScrollLine_ = 0;
+            }
+            return true;
+        }
+    }
+    if (maxListScroll > 0) {
+        const int btnY = topY + listH - 56;
+        if (hitRect(tx, ty, {36, btnY, 174, 46})) {
+            markPressed(kPressIdQuestListUp);
+            questListScroll_ = std::max(0, questListScroll_ - 3);
+            return true;
+        }
+        if (hitRect(tx, ty, {222, btnY, 174, 46})) {
+            markPressed(kPressIdQuestListDown);
+            questListScroll_ = std::min(maxListScroll, questListScroll_ + 3);
+            return true;
+        }
+    }
+
+    const int detBtnY = topY + bodyH - 56;
+    if (cachedQuestMaxScroll_ > 0) {
+        if (hitRect(tx, ty, {440, detBtnY, 136, 46})) {
+            markPressed(kPressIdQuestUp);
+            questScrollLine_ = std::max(0, questScrollLine_ - 3);
+            return true;
+        }
+        if (hitRect(tx, ty, {848, detBtnY, 136, 46})) {
+            markPressed(kPressIdQuestDown);
+            questScrollLine_ = std::min(cachedQuestMaxScroll_, questScrollLine_ + 3);
+            return true;
+        }
+    }
+    return false;
+}
+
+void HudBottom::renderQuestBody(SDL_Renderer* ren, const LivePartyState& party,
+                                int oy, int topY, int bodyH) const {
+    SDL_Rect listPanel{24, oy + topY, 384, bodyH};
+    drawBevelFrame(ren, listPanel, kColSurface, false, false, true);
+    char qHdr[40];
+    std::snprintf(qHdr, sizeof(qHdr), "Active Quests (%zu)", party.quests.size());
+    BitmapText::drawShadowed(ren, 40, oy + topY + 14, 2, qHdr, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    SDL_Rect detPanel{424, oy + topY, 576, bodyH};
+    drawBevelFrame(ren, detPanel, kColSurface, false, false, true);
+
+    const int total = static_cast<int>(party.quests.size());
+    if (total == 0) {
+        cachedQuestMaxScroll_ = 0;
+        BitmapText::drawCenteredShadowed(ren, listPanel.x + listPanel.w / 2, oy + topY + bodyH / 2 - 16, 2,
+                                         "No active quests", kColMuted.r, kColMuted.g, kColMuted.b);
+        BitmapText::drawCenteredShadowed(ren, detPanel.x + detPanel.w / 2, oy + topY + bodyH / 2 - 20, 2,
+                                         "Talk to NPCs marked ! to accept a quest.",
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+        return;
+    }
+
+    const int safeIdx = std::clamp(selectedQuestIdx_, 0, total - 1);
+    const int rowH = 68;
+    const int rowGap = 6;
+    const int listStartY = oy + topY + 46;
+    const int visibleRows = std::max(1, (bodyH - 110) / (rowH + rowGap));
+    const int maxListScroll = std::max(0, total - visibleRows);
+    const int curListScroll = std::clamp(questListScroll_, 0, maxListScroll);
+
+    for (int r = 0; r < visibleRows; ++r) {
+        int idx = curListScroll + r;
+        if (idx >= total) break;
+        const LiveQuestEntry& q = party.quests[static_cast<size_t>(idx)];
+        bool sel = (idx == safeIdx);
+        bool pressed = (pressedId_ == kPressIdQuestRowBase + r);
+        SDL_Rect rr{36, listStartY + r * (rowH + rowGap), 360, rowH};
+        drawBevelFrame(ren, rr, pressed ? kColPressed : (sel ? kColHover : kColElevated), sel, pressed, false);
+
+        const char* tag = q.isMainQuest ? "MAIN" : "SIDE";
+        const RgbaColor tagCol = q.isMainQuest ? kColGoldHi : kColBrass;
+        BitmapText::drawShadowed(ren, rr.x + 12, rr.y + 8, 1, tag, tagCol.r, tagCol.g, tagCol.b);
+        if (q.complete) {
+            BitmapText::drawShadowed(ren, rr.x + rr.w - 56, rr.y + 8, 1, "DONE", 92, 230, 138);
+        }
+        std::string shortTitle = q.title.size() > 26 ? (q.title.substr(0, 24) + "..") : q.title;
+        BitmapText::drawShadowed(ren, rr.x + 12, rr.y + 26, 2, shortTitle,
+                                 sel ? kColGoldHi.r : kColText.r,
+                                 sel ? kColGoldHi.g : kColText.g,
+                                 sel ? kColGoldHi.b : kColText.b);
+    }
+
+    if (maxListScroll > 0) {
+        const int btnY = oy + topY + bodyH - 56;
+        SDL_Rect upR{36, btnY, 174, 46};
+        SDL_Rect dnR{222, btnY, 174, 46};
+        drawBevelFrame(ren, upR, curListScroll > 0 ? kColElevated : kColSocket, false, pressedId_ == kPressIdQuestListUp, false);
+        drawBevelFrame(ren, dnR, curListScroll < maxListScroll ? kColElevated : kColSocket, false, pressedId_ == kPressIdQuestListDown, false);
+        BitmapText::drawCenteredShadowed(ren, upR.x + upR.w / 2, upR.y + 15, 2, "List Up",
+                                         curListScroll > 0 ? kColText.r : kColDimText.r,
+                                         curListScroll > 0 ? kColText.g : kColDimText.g,
+                                         curListScroll > 0 ? kColText.b : kColDimText.b);
+        BitmapText::drawCenteredShadowed(ren, dnR.x + dnR.w / 2, dnR.y + 15, 2, "List Down",
+                                         curListScroll < maxListScroll ? kColText.r : kColDimText.r,
+                                         curListScroll < maxListScroll ? kColText.g : kColDimText.g,
+                                         curListScroll < maxListScroll ? kColText.b : kColDimText.b);
+    }
+
+    const LiveQuestEntry& q = party.quests[static_cast<size_t>(safeIdx)];
+    int cy = oy + topY + 16;
+    std::string hdrTitle = q.title.size() > 42 ? (q.title.substr(0, 40) + "..") : q.title;
+    BitmapText::drawShadowed(ren, 444, cy, 2, hdrTitle, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    cy += 24;
+
+    const char* statusTxt = q.complete ? "Ready to Turn In" : "In Progress";
+    RgbaColor stCol = q.complete ? RgbaColor{92, 230, 138, 255} : kColGold;
+    BitmapText::drawShadowed(ren, 444, cy, 2, q.isMainQuest ? "Main Quest" : "Side Quest",
+                             kColMuted.r, kColMuted.g, kColMuted.b);
+    int stW = BitmapText::measureWidth(statusTxt, 2);
+    BitmapText::drawShadowed(ren, 980 - stW, cy, 2, statusTxt, stCol.r, stCol.g, stCol.b);
+    cy += 24;
+
+    if (!q.targetMapName.empty() || !q.turnInNpc.empty()) {
+        if (!q.targetMapName.empty()) {
+            const bool here = (q.targetMapId == party.mapId);
+            std::string areaLine = "Area: " + q.targetMapName;
+            if (here) areaLine += " (Here)";
+            if (areaLine.size() > 44) areaLine = areaLine.substr(0, 42) + "..";
+            BitmapText::drawShadowed(ren, 444, cy, 2, areaLine,
+                                     here ? 92 : 120,
+                                     here ? 230 : 216,
+                                     here ? 138 : 250);
+            cy += 22;
+        }
+        if (!q.turnInNpc.empty()) {
+            std::string npcLine = "NPC: " + q.turnInNpc;
+            if (npcLine.size() > 44) npcLine = npcLine.substr(0, 42) + "..";
+            BitmapText::drawShadowed(ren, 444, cy, 2, npcLine, kColText.r, kColText.g, kColText.b);
+            cy += 22;
+        }
+    }
+
+    // Structured "Next Step & Objectives" box
+    const int detBtnY = oy + topY + bodyH - 56;
+    const int maxObjSpace = std::max(64, (detBtnY - 92) - (cy + 4));
+    int usedObjH = 38;
+    size_t drawnObjCount = 0;
+    for (const auto& obj : q.objectives) {
+        int rowStep = obj.dropSource.empty() ? 26 : 42;
+        if (drawnObjCount > 0 && usedObjH + rowStep > maxObjSpace) break;
+        usedObjH += rowStep;
+        ++drawnObjCount;
+    }
+    SDL_Rect objBox{440, cy + 4, 544, usedObjH};
+    drawBevelFrame(ren, objBox, kColSocket, false, false, false);
+    std::string nextLine = "Next: " + (q.actionHint.empty() ? "Read quest notes" : q.actionHint);
+    if (BitmapText::measureWidth(nextLine, 2) > 520) {
+        while (nextLine.size() > 3 && BitmapText::measureWidth(nextLine + "..", 2) > 520) {
+            nextLine.pop_back();
+        }
+        nextLine += "..";
+    }
+    BitmapText::drawShadowed(ren, 452, objBox.y + 10, 2, nextLine,
+                             q.complete ? 92 : kColGoldHi.r,
+                             q.complete ? 230 : kColGoldHi.g,
+                             q.complete ? 138 : kColGoldHi.b);
+    int oyObj = objBox.y + 36;
+    for (size_t oi = 0; oi < drawnObjCount; ++oi) {
+        const auto& obj = q.objectives[oi];
+        SDL_Rect chk{452, oyObj + 2, 12, 12};
+        SDL_SetRenderDrawColor(ren, obj.done ? 92 : kColGold.r,
+                               obj.done ? 230 : kColGold.g,
+                               obj.done ? 138 : kColGold.b, 255);
+        if (obj.done) SDL_RenderFillRect(ren, &chk);
+        else SDL_RenderDrawRect(ren, &chk);
+
+        char prog[24] = {};
+        int pw = 0;
+        if (obj.required > 0) {
+            std::snprintf(prog, sizeof(prog), "%d/%d", obj.current, obj.required);
+            pw = BitmapText::measureWidth(prog, 2);
+            BitmapText::drawShadowed(ren, 972 - pw, oyObj, 2, prog,
+                                     obj.done ? 92 : kColGoldHi.r,
+                                     obj.done ? 230 : kColGoldHi.g,
+                                     obj.done ? 138 : kColGoldHi.b);
+        }
+
+        const int availW = (pw > 0 ? (960 - pw) : 972) - 472;
+        std::string olbl = obj.label;
+        if (BitmapText::measureWidth(olbl, 2) > availW) {
+            while (olbl.size() > 3 && BitmapText::measureWidth(olbl + "..", 2) > availW) {
+                olbl.pop_back();
+            }
+            olbl += "..";
+        }
+        BitmapText::drawShadowed(ren, 472, oyObj, 2, olbl,
+                                 obj.done ? 92 : kColText.r,
+                                 obj.done ? 230 : kColText.g,
+                                 obj.done ? 138 : kColText.b);
+        if (!obj.dropSource.empty()) {
+            std::string dropLine = "Drop: " + obj.dropSource;
+            if (dropLine.size() > 48) dropLine = dropLine.substr(0, 46) + "..";
+            BitmapText::drawShadowed(ren, 472, oyObj + 18, 1, dropLine,
+                                     kColMuted.r, kColMuted.g, kColMuted.b);
+            oyObj += 42;
+        } else {
+            oyObj += 26;
+        }
+    }
+    cy = objBox.y + usedObjH + 10;
+
+    const int descH = std::max(72, (detBtnY - 10) - cy);
+    SDL_Rect descBox{440, cy, 544, descH};
+    drawBevelFrame(ren, descBox, kColSocket, false, false, false);
+    BitmapText::drawShadowed(ren, descBox.x + 14, descBox.y + 8, 1, "NOTES",
+                             kColMuted.r, kColMuted.g, kColMuted.b);
+
+    std::string bodyText = q.summary;
+    if (bodyText.empty() && q.complete) bodyText = q.completeSummary;
+    if (bodyText.empty()) bodyText = "No description available for this quest.";
+    const std::vector<std::string> lines = wrapLines(bodyText, 42, 64);
+    const int lineH = 22;
+    const int visibleLines = std::max(1, (descH - 30) / lineH);
+    const int maxScroll = std::max(0, static_cast<int>(lines.size()) - visibleLines);
+    cachedQuestMaxScroll_ = maxScroll;
+    const int curScroll = std::clamp(questScrollLine_, 0, maxScroll);
+
+    SDL_Rect clip{descBox.x + 4, descBox.y + 20, descBox.w - 8, descBox.h - 24};
+    SDL_RenderSetClipRect(ren, &clip);
+    int ly = descBox.y + 24;
+    for (int i = 0; i < visibleLines; ++i) {
+        int li = curScroll + i;
+        if (li >= static_cast<int>(lines.size())) break;
+        BitmapText::drawShadowed(ren, descBox.x + 14, ly, 2, lines[static_cast<size_t>(li)],
+                                 kColText.r, kColText.g, kColText.b);
+        ly += lineH;
+    }
+    SDL_RenderSetClipRect(ren, nullptr);
+
+    SDL_Rect upB{440, detBtnY, 136, 46};
+    SDL_Rect dnB{848, detBtnY, 136, 46};
+    bool canUp = (curScroll > 0);
+    bool canDn = (curScroll < maxScroll);
+    drawBevelFrame(ren, upB, canUp ? kColElevated : kColSocket, false, pressedId_ == kPressIdQuestUp, false);
+    drawBevelFrame(ren, dnB, canDn ? kColElevated : kColSocket, false, pressedId_ == kPressIdQuestDown, false);
+    BitmapText::drawCenteredShadowed(ren, upB.x + upB.w / 2, upB.y + 15, 2, "Scroll Up",
+                                     canUp ? kColText.r : kColDimText.r,
+                                     canUp ? kColText.g : kColDimText.g,
+                                     canUp ? kColText.b : kColDimText.b);
+    BitmapText::drawCenteredShadowed(ren, dnB.x + dnB.w / 2, dnB.y + 15, 2, "Scroll Dn",
+                                     canDn ? kColText.r : kColDimText.r,
+                                     canDn ? kColText.g : kColDimText.g,
+                                     canDn ? kColText.b : kColDimText.b);
+    char pgTxt[32];
+    if (lines.empty()) {
+        std::snprintf(pgTxt, sizeof(pgTxt), "0 / 0");
+    } else {
+        int endLine = std::min(static_cast<int>(lines.size()), curScroll + visibleLines);
+        std::snprintf(pgTxt, sizeof(pgTxt), "Lines %d-%d / %zu", curScroll + 1, endLine, lines.size());
+    }
+    BitmapText::drawCenteredShadowed(ren, 712, detBtnY + 15, 2, pgTxt, kColMuted.r, kColMuted.g, kColMuted.b);
+}
+
+void HudBottom::renderStaticChrome(SDL_Renderer* ren, int oy) const {
+    SDL_Rect bg{0, oy, 1024, 768};
+    SDL_SetRenderDrawColor(ren, kColBg.r, kColBg.g, kColBg.b, 255);
+    SDL_RenderFillRect(ren, &bg);
+
+    // Subtle forged-leather horizontal grain across backdrop
+    SDL_SetRenderDrawColor(ren, kColBg.r + 3, kColBg.g + 2, kColBg.b + 2, 255);
+    for (int y = oy + 12; y < oy + 756; y += 6) {
+        SDL_RenderDrawLine(ren, 12, y, 1011, y);
+    }
+
+    SDL_Rect outerTrim{8, oy + 8, 1008, 752};
+    SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
+    SDL_RenderDrawRect(ren, &outerTrim);
+    SDL_Rect innerTrim{10, oy + 10, 1004, 748};
+    SDL_SetRenderDrawColor(ren, 74, 58, 40, 255);
+    SDL_RenderDrawRect(ren, &innerTrim);
+
+    // Ornate Carnia gold corner filigree clasps
+    constexpr int kArm = 16;
+    SDL_SetRenderDrawColor(ren, kColGold.r, kColGold.g, kColGold.b, 255);
+    SDL_Rect c1{8, oy + 8, kArm, 2}; SDL_RenderFillRect(ren, &c1);
+    SDL_Rect c2{8, oy + 8, 2, kArm}; SDL_RenderFillRect(ren, &c2);
+    SDL_Rect c3{1016 - kArm, oy + 8, kArm, 2}; SDL_RenderFillRect(ren, &c3);
+    SDL_Rect c4{1014, oy + 8, 2, kArm}; SDL_RenderFillRect(ren, &c4);
+    SDL_Rect c5{8, oy + 758, kArm, 2}; SDL_RenderFillRect(ren, &c5);
+    SDL_Rect c6{8, oy + 760 - kArm, 2, kArm}; SDL_RenderFillRect(ren, &c6);
+    SDL_Rect c7{1016 - kArm, oy + 758, kArm, 2}; SDL_RenderFillRect(ren, &c7);
+    SDL_Rect c8{1014, oy + 760 - kArm, 2, kArm}; SDL_RenderFillRect(ren, &c8);
+    SDL_SetRenderDrawColor(ren, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b, 255);
+    SDL_Rect s1{8, oy + 8, 2, 2}; SDL_RenderFillRect(ren, &s1);
+    SDL_Rect s2{1014, oy + 8, 2, 2}; SDL_RenderFillRect(ren, &s2);
+    SDL_Rect s3{8, oy + 758, 2, 2}; SDL_RenderFillRect(ren, &s3);
+    SDL_Rect s4{1014, oy + 758, 2, 2}; SDL_RenderFillRect(ren, &s4);
+}
+
+bool HudBottom::ensureStaticChromeCache(SDL_Renderer* ren) const {
+    if (bgCacheTex_ && bgCacheRen_ == ren && bgCacheReady_) {
+        return true;
+    }
+    SDL_RendererInfo info{};
+    if (SDL_GetRendererInfo(ren, &info) != 0 || (info.flags & SDL_RENDERER_TARGETTEXTURE) == 0) {
+        return false;
+    }
+    if (bgCacheRen_ != ren && bgCacheTex_) {
+        SDL_DestroyTexture(bgCacheTex_);
+        bgCacheTex_ = nullptr;
+    }
+    if (!bgCacheTex_) {
+        bgCacheTex_ = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET, 1024, 768);
+        if (!bgCacheTex_) return false;
+        bgCacheRen_ = ren;
+    }
+    SDL_Texture* prevTarget = SDL_GetRenderTarget(ren);
+    if (SDL_SetRenderTarget(ren, bgCacheTex_) != 0) {
+        return false;
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+    renderStaticChrome(ren, 0);
+    SDL_SetRenderTarget(ren, prevTarget);
+    bgCacheReady_ = true;
+    return true;
+}
+
+void HudBottom::render(SDL_Renderer* ren,
+                       TileRenderer& tileRenderer, const MapData& map,
+                       const LivePartyState& party, const GameUiSnapshot& uiSnap,
+                       const ButtonSkillBindings& bindings,
+                       BottomScreenMode mode, int ffSpeed, bool dualWindow,
+                       const std::string& statusToast, const UiAssets* uiAssets,
+                       int activeSaveSlot, const std::array<bool, 4>& slotExists,
+                       bool isSkillEquip, bool inPauseMenu, bool screensSwapped,
+                       int graphicsScaleMode, int languageId) const {
+    if (!ren) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+    const int oy = dualWindow ? 0 : 768;
+    const int safeSlot = std::clamp(activeSaveSlot, 0, 3);
+    const bool delArmed = (deleteConfirmSlot_ == safeSlot);
+    const char* delLabel = delArmed ? "Sure?" : "Del";
+    const RgbaColor delFill = delArmed ? RgbaColor{128, 36, 36, 255} : RgbaColor{74, 34, 34, 255};
+
+    if (oy == 0 && ensureStaticChromeCache(ren)) {
+        SDL_Rect dst{0, 0, 1024, 768};
+        SDL_RenderCopy(ren, bgCacheTex_, nullptr, &dst);
+    } else {
+        renderStaticChrome(ren, oy);
+    }
+
+    auto drawSwappedPill = [&]() {
+        if (!screensSwapped) return;
+        SDL_Rect pill{818, oy + 12, 186, 28};
+        drawBevelFrame(ren, pill, kColHover, true, false, false);
+        BitmapText::drawCenteredShadowed(ren, pill.x + pill.w / 2, pill.y + 7, 2,
+                                         "R2: Swap Back", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    };
+
+    auto drawButton = [&](int id, const SDL_Rect& r, const char* lbl,
+                          RgbaColor baseFill, bool active = false, int scale = 2) {
+        bool pressed = (pressedId_ == id);
+        RgbaColor fill = pressed ? kColPressed : baseFill;
+        drawBevelFrame(ren, r, fill, active, pressed, false);
+        RgbaColor ink = (pressed || active) ? kColGoldHi : kColText;
+        BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + (r.h - 8 * scale) / 2, scale,
+                                         lbl, ink.r, ink.g, ink.b);
+    };
+
+    if (overlayView_ == BottomOverlayView::SaveStatePanel) {
+        SDL_Rect hdr{24, oy + 16, 976, 76};
+        drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
+        BitmapText::drawShadowed(ren, 44, oy + 32, 3, "Save States", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        BitmapText::drawShadowed(ren, 44, oy + 64, 2, "Pick a slot to save, load, or delete.",
+                                 kColMuted.r, kColMuted.g, kColMuted.b);
+        drawButton(kPressIdOverlayBack, overlayBackRect(oy), "Back", {56, 36, 34, 255}, false, 2);
+
+        for (int s = 0; s < 4; ++s) {
+            SDL_Rect r = saveSlotCardRect(s, oy);
+            bool sel = (s == safeSlot);
+            bool exists = slotExists[static_cast<size_t>(s)];
+            bool pressed = (pressedId_ == kPressIdSaveSlotBase + s);
+            drawBevelFrame(ren, r, pressed ? kColPressed : (sel ? kColHover : kColSurface), sel, pressed, true);
+
+            char title[24];
+            std::snprintf(title, sizeof(title), "Slot %d", s + 1);
+            BitmapText::drawShadowed(ren, r.x + 24, r.y + 24, 3, title,
+                                     sel ? kColGoldHi.r : kColText.r,
+                                     sel ? kColGoldHi.g : kColText.g,
+                                     sel ? kColGoldHi.b : kColText.b);
+            if (sel) {
+                SDL_Rect selPill{r.x + r.w - 132, r.y + 22, 108, 28};
+                drawBevelFrame(ren, selPill, {58, 44, 22, 255}, true, false, false);
+                BitmapText::drawCenteredShadowed(ren, selPill.x + selPill.w / 2, selPill.y + 6, 2,
+                                                 "Selected", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            }
+
+            SDL_Rect statusBar{r.x + 24, r.y + 92, r.w - 48, 52};
+            drawBevelFrame(ren, statusBar, kColSocket, false, false, false);
+            SDL_Rect pip{statusBar.x + 14, statusBar.y + 16, 20, 20};
+            SDL_SetRenderDrawColor(ren, exists ? 92 : 68, exists ? 210 : 54, exists ? 132 : 46, 255);
+            SDL_RenderFillRect(ren, &pip);
+            BitmapText::drawShadowed(ren, statusBar.x + 48, statusBar.y + 18, 2,
+                                     exists ? "Saved" : "Empty",
+                                     exists ? 168 : kColDimText.r,
+                                     exists ? 232 : kColDimText.g,
+                                     exists ? 188 : kColDimText.b);
+        }
+
+        char sLbl[24], lLbl[24], dLbl[24];
+        std::snprintf(sLbl, sizeof(sLbl), "Save Slot %d", safeSlot + 1);
+        std::snprintf(lLbl, sizeof(lLbl), "Load Slot %d", safeSlot + 1);
+        if (delArmed) std::snprintf(dLbl, sizeof(dLbl), "Confirm Delete");
+        else std::snprintf(dLbl, sizeof(dLbl), "Delete Slot %d", safeSlot + 1);
+        drawButton(kPressIdSave, saveActionSaveRect(oy), sLbl, {38, 60, 44, 255}, false, 2);
+        drawButton(kPressIdLoad, saveActionLoadRect(oy), lLbl, {62, 48, 30, 255}, false, 2);
+        drawButton(kPressIdDel, saveActionDelRect(oy), dLbl, delFill, delArmed, 2);
+
+        if (!statusToast.empty()) {
+            SDL_Rect ribbon{224, oy + 644, 576, 42};
+            drawBevelFrame(ren, ribbon, kColHudHdr, true, false);
+            BitmapText::drawCenteredShadowed(ren, 512, ribbon.y + 13, 2, statusToast,
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        } else {
+            BitmapText::drawCenteredShadowed(ren, 512, oy + 658, 2,
+                                             "Tap Back to return to the game.",
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+        }
+        drawSwappedPill();
+        return;
+    }
+
+    if (overlayView_ == BottomOverlayView::UpscalePanel) {
+        SDL_Rect hdr{24, oy + 16, 976, 76};
+        drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
+        BitmapText::drawShadowed(ren, 44, oy + 32, 3, "Display", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        BitmapText::drawShadowed(ren, 44, oy + 64, 2, "Top screen scaling mode",
+                                 kColMuted.r, kColMuted.g, kColMuted.b);
+        drawButton(kPressIdOverlayBack, overlayBackRect(oy), "Back", {56, 36, 34, 255}, false, 2);
+
+        BitmapText::drawShadowed(ren, 26, oy + 114, 2, "Top Screen Scaling",
+                                 kColGold.r, kColGold.g, kColGold.b);
+        static constexpr const char* kGfxTitles[4] = {"Crisp Fit", "Integer 2x", "Smooth Fit", "Full Screen"};
+        static constexpr const char* kGfxSub[4]    = {"1000x720", "960x640", "1000x720", "1024x768"};
+        static constexpr const char* kGfxDesc[4]   = {
+            "Sharp pixels with frame",
+            "Exact 2x integer pixels",
+            "Smooth scaling with frame",
+            "Stretch to fill screen"
+        };
+        const int curGfx = std::clamp(graphicsScaleMode, 0, 3);
+        for (int i = 0; i < 4; ++i) {
+            SDL_Rect r = gfxPresetRect(i, oy);
+            bool sel = (i == curGfx);
+            bool pressed = (pressedId_ == kPressIdGfxBase + i);
+            drawBevelFrame(ren, r, pressed ? kColPressed : (sel ? kColHover : kColSurface), sel, pressed, true);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 32, 3, kGfxTitles[i],
+                                             sel ? kColGoldHi.r : kColText.r,
+                                             sel ? kColGoldHi.g : kColText.g,
+                                             sel ? kColGoldHi.b : kColText.b);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 84, 2, kGfxSub[i],
+                                             kColGold.r, kColGold.g, kColGold.b);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 122, 2, kGfxDesc[i],
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+            if (sel) {
+                SDL_Rect badge{r.x + r.w - 94, r.y + 14, 78, 24};
+                drawBevelFrame(ren, badge, kColHudHdr, true, false);
+                BitmapText::drawCenteredShadowed(ren, badge.x + badge.w / 2, badge.y + 5, 1, "ACTIVE",
+                                                 kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            }
+        }
+
+        SDL_Rect infoBox{24, oy + 586, 976, 148};
+        drawBevelFrame(ren, infoBox, kColSurface, false, false, false);
+        BitmapText::drawCenteredShadowed(ren, 512, infoBox.y + 30, 2,
+                                         "Changes apply right away. Text stays at native 1.0x size.",
+                                         kColText.r, kColText.g, kColText.b);
+        if (!statusToast.empty()) {
+            SDL_Rect ribbon{262, infoBox.y + 76, 500, 42};
+            drawBevelFrame(ren, ribbon, kColHudHdr, true, false);
+            BitmapText::drawCenteredShadowed(ren, 512, ribbon.y + 13, 2, statusToast,
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        } else {
+            BitmapText::drawCenteredShadowed(ren, 512, infoBox.y + 84, 2,
+                                             "Settings save automatically.",
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+        }
+        drawSwappedPill();
+        return;
+    }
+
+    if (overlayView_ == BottomOverlayView::QuestLogPanel) {
+        SDL_Rect hdr{24, oy + 16, 976, 76};
+        drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
+        BitmapText::drawShadowed(ren, 44, oy + 28, 3, "Quest Journal", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        char sub[48];
+        if (party.quests.empty()) std::snprintf(sub, sizeof(sub), "No active quests");
+        else std::snprintf(sub, sizeof(sub), "%zu active quest%s", party.quests.size(), party.quests.size() == 1 ? "" : "s");
+        BitmapText::drawShadowed(ren, 44, oy + 62, 2, sub, kColMuted.r, kColMuted.g, kColMuted.b);
+        drawButton(kPressIdOverlayBack, overlayBackRect(oy), "Back", {56, 36, 34, 255}, false, 2);
+        renderQuestBody(ren, party, oy, 104, 646);
+        drawSwappedPill();
+        return;
+    }
+
+    if (overlayView_ == BottomOverlayView::HelpGuidePanel) {
+        SDL_Rect hdr{24, oy + 16, 976, 76};
+        drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
+        BitmapText::drawShadowed(ren, 44, oy + 28, 3, "RG DS Plus Guide", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        BitmapText::drawShadowed(ren, 44, oy + 62, 2, "Controls and 2nd screen features",
+                                 kColMuted.r, kColMuted.g, kColMuted.b);
+        drawButton(kPressIdOverlayBack, overlayBackRect(oy), "Back", {56, 36, 34, 255}, false, 2);
+
+        SDL_Rect leftCard{24, oy + 104, 480, 640};
+        drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
+        BitmapText::drawShadowed(ren, 44, oy + 124, 2, "Physical Controls", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+        static constexpr const char* kCtrlKeys[10] = {
+            "D-Pad / Stick", "A", "B", "X / Y / L1", "R1",
+            "L2", "R2", "START", "SELECT + R1", "START + SELECT"
+        };
+        static constexpr const char* kCtrlDesc[10] = {
+            "Move / Menu hover", "Attack / Confirm", "Back / Close menu",
+            "Cast Skill / Item", "Page A/B or next tab",
+            "Switch party leader", "Swap Top and Bottom",
+            "Open or close Pause", "Speed 1x / 2x / 3x", "Exit to PortMaster"
+        };
+        for (int i = 0; i < 10; ++i) {
+            int ry = oy + 162 + i * 56;
+            SDL_Rect row{40, ry, 448, 48};
+            drawBevelFrame(ren, row, (i & 1) ? kColElevated : kColSocket, false, false, false);
+            SDL_Rect rowClip{row.x + 6, row.y + 4, row.w - 12, row.h - 8};
+            SDL_RenderSetClipRect(ren, &rowClip);
+            BitmapText::drawShadowed(ren, row.x + 12, row.y + 16, 2, kCtrlKeys[i],
+                                     kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            int dw = BitmapText::measureWidth(kCtrlDesc[i], 2);
+            BitmapText::drawShadowed(ren, row.x + row.w - 12 - dw, row.y + 16, 2, kCtrlDesc[i],
+                                     kColText.r, kColText.g, kColText.b);
+            SDL_RenderSetClipRect(ren, nullptr);
+        }
+
+        SDL_Rect rightCard{520, oy + 104, 480, 640};
+        drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
+        BitmapText::drawShadowed(ren, 540, oy + 124, 2, "2nd Screen & Tips", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+        static constexpr const char* kTipTitles[4] = {
+            "Command Deck", "Save States", "Skill Party Switcher", "Map, Quests & Language"
+        };
+        static constexpr const char* kTipBodies[4] = {
+            "Tap party cards to change leader. Use Bind Keys for X, Y, and L1. Tap Display for screen scaling.",
+            "Open Save State or use the Pause dock. Pick one of 4 slots, then Save, Load, or tap Del twice.",
+            "In Pause Skill, tap 1, 2, or 3 at the top-left to edit skills without changing field leader.",
+            "Tap Zoom on the minimap for exits and markers, or Quests for drops. Change Language in System."
+        };
+        for (int i = 0; i < 4; ++i) {
+            SDL_Rect box{536, oy + 162 + i * 142, 448, 128};
+            drawBevelFrame(ren, box, kColSocket, false, false, false);
+            SDL_Rect boxClip{box.x + 8, box.y + 8, box.w - 16, box.h - 16};
+            SDL_RenderSetClipRect(ren, &boxClip);
+            BitmapText::drawShadowed(ren, box.x + 14, box.y + 14, 2, kTipTitles[i],
+                                     kColGold.r, kColGold.g, kColGold.b);
+            auto lines = wrapLinesPixel(kTipBodies[i], box.w - 28, 2, 4);
+            int ly = box.y + 42;
+            for (const auto& ln : lines) {
+                BitmapText::drawShadowed(ren, box.x + 14, ly, 2, ln, kColText.r, kColText.g, kColText.b);
+                ly += 20;
+            }
+            SDL_RenderSetClipRect(ren, nullptr);
+        }
+        drawSwappedPill();
+        return;
+    }
+
+    if (overlayView_ == BottomOverlayView::MapPanel) {
+        SDL_Rect hdr{24, oy + 16, 976, 76};
+        drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
+        std::string mName = party.mapName.empty() ? ("Map " + std::to_string(std::max(0, party.mapId))) : party.mapName;
+        if (mName.size() > 30) mName = mName.substr(0, 28) + "..";
+        BitmapText::drawShadowed(ren, 44, oy + 28, 3, mName, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+        int exitCnt = 0, qCnt = 0;
+        for (const auto& mk : party.mapMarkers) {
+            if (mk.kind == MapMarkerKind::Portal) ++exitCnt;
+            else ++qCnt;
+        }
+        char mSub[64];
+        std::snprintf(mSub, sizeof(mSub), "%d exit%s, %d quest marker%s",
+                      exitCnt, exitCnt == 1 ? "" : "s", qCnt, qCnt == 1 ? "" : "s");
+        BitmapText::drawShadowed(ren, 44, oy + 62, 2, mSub, kColMuted.r, kColMuted.g, kColMuted.b);
+        drawButton(kPressIdWorldMap, mapWorldBtnRect(oy), "World Map", kColElevated, false, 2);
+        drawButton(kPressIdOverlayBack, overlayBackRect(oy), "Back", {56, 36, 34, 255}, false, 2);
+
+        SDL_Rect canvas{24, oy + 104, 620, 560};
+        drawBevelFrame(ren, canvas, kColSocket, false, false, true);
+        if (map.width > 0 && map.height > 0) {
+            int mx = 0, my = 0, mScale = 1;
+            computeMapPanelOrigin(map, oy, mx, my, mScale);
+            SDL_Rect clip{canvas.x + 2, canvas.y + 2, canvas.w - 4, canvas.h - 4};
+            SDL_RenderSetClipRect(ren, &clip);
+            const auto& leader = party.members[static_cast<size_t>(party.activeIndex)];
+            tileRenderer.renderMinimapBottom(ren, map, mx, my, mScale,
+                                             party.camX, party.camY, 480, 320,
+                                             leader.worldX / 16, leader.worldY / 16, false);
+            drawMapMarkers(ren, party, mx, my, mScale, selectedMapMarker_, true);
+            drawHeroAndAllies(ren, party, mx, my, mScale, true);
+            SDL_RenderSetClipRect(ren, nullptr);
+        } else {
+            BitmapText::drawCenteredShadowed(ren, canvas.x + canvas.w / 2, canvas.y + canvas.h / 2 - 8, 2,
+                                             "Map data unavailable", kColMuted.r, kColMuted.g, kColMuted.b);
+        }
+
+        SDL_Rect listBox{660, oy + 104, 340, 560};
+        drawBevelFrame(ren, listBox, kColSurface, false, false, true);
+        BitmapText::drawShadowed(ren, 676, oy + 120, 2, "Map Markers", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+        const int total = static_cast<int>(party.mapMarkers.size());
+        if (total == 0) {
+            BitmapText::drawCenteredShadowed(ren, listBox.x + listBox.w / 2, oy + 360, 2,
+                                             "No exits or quest", kColMuted.r, kColMuted.g, kColMuted.b);
+            BitmapText::drawCenteredShadowed(ren, listBox.x + listBox.w / 2, oy + 388, 2,
+                                             "markers on this map.", kColMuted.r, kColMuted.g, kColMuted.b);
+        } else {
+            const int visible = 7;
+            const int maxScroll = std::max(0, total - visible);
+            const int curScroll = std::clamp(mapListScroll_, 0, maxScroll);
+            for (int row = 0; row < visible; ++row) {
+                int idx = curScroll + row;
+                if (idx >= total) break;
+                const auto& mk = party.mapMarkers[static_cast<size_t>(idx)];
+                bool sel = (idx == selectedMapMarker_);
+                bool pressed = (pressedId_ == kPressIdMapRowBase + row);
+                SDL_Rect rr{672, oy + 152 + row * 62, 316, 56};
+                drawBevelFrame(ren, rr, pressed ? kColPressed : (sel ? kColHover : kColElevated), sel, pressed, false);
+
+                RgbaColor mc = markerColor(mk);
+                SDL_Rect dot{rr.x + 10, rr.y + 18, 20, 20};
+                SDL_SetRenderDrawColor(ren, mc.r, mc.g, mc.b, 255);
+                SDL_RenderFillRect(ren, &dot);
+                SDL_SetRenderDrawColor(ren, (mk.kind == MapMarkerKind::Portal && mk.questLinked) ? kColGoldHi.r : 18,
+                                       (mk.kind == MapMarkerKind::Portal && mk.questLinked) ? kColGoldHi.g : 14,
+                                       (mk.kind == MapMarkerKind::Portal && mk.questLinked) ? kColGoldHi.b : 10, 255);
+                SDL_RenderDrawRect(ren, &dot);
+
+                std::string mLbl = mk.title.size() > 19 ? (mk.title.substr(0, 17) + "..") : mk.title;
+                BitmapText::drawShadowed(ren, rr.x + 38, rr.y + 10, 2, mLbl,
+                                         sel ? kColGoldHi.r : kColText.r,
+                                         sel ? kColGoldHi.g : kColText.g,
+                                         sel ? kColGoldHi.b : kColText.b);
+                std::string dLbl = mk.detail.size() > 28 ? (mk.detail.substr(0, 26) + "..") : mk.detail;
+                BitmapText::drawShadowed(ren, rr.x + 38, rr.y + 34, 1, dLbl,
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+            }
+            if (maxScroll > 0) {
+                SDL_Rect upR{672, oy + 600, 150, 48};
+                SDL_Rect dnR{838, oy + 600, 150, 48};
+                drawBevelFrame(ren, upR, curScroll > 0 ? kColElevated : kColSocket, false, pressedId_ == kPressIdMapListUp, false);
+                drawBevelFrame(ren, dnR, curScroll < maxScroll ? kColElevated : kColSocket, false, pressedId_ == kPressIdMapListDown, false);
+                BitmapText::drawCenteredShadowed(ren, upR.x + upR.w / 2, upR.y + 16, 2, "Up",
+                                                 curScroll > 0 ? kColText.r : kColDimText.r,
+                                                 curScroll > 0 ? kColText.g : kColDimText.g,
+                                                 curScroll > 0 ? kColText.b : kColDimText.b);
+                BitmapText::drawCenteredShadowed(ren, dnR.x + dnR.w / 2, dnR.y + 16, 2, "Down",
+                                                 curScroll < maxScroll ? kColText.r : kColDimText.r,
+                                                 curScroll < maxScroll ? kColText.g : kColDimText.g,
+                                                 curScroll < maxScroll ? kColText.b : kColDimText.b);
+            }
+        }
+
+        SDL_Rect infoBar{24, oy + 674, 976, 78};
+        drawBevelFrame(ren, infoBar, kColSurface, false, false, false);
+        SDL_Rect lHero{44, oy + 704, 16, 16};
+        SDL_SetRenderDrawColor(ren, 236, 58, 58, 255); SDL_RenderFillRect(ren, &lHero);
+        SDL_SetRenderDrawColor(ren, 255, 248, 226, 255); SDL_RenderDrawRect(ren, &lHero);
+        BitmapText::drawShadowed(ren, 66, oy + 704, 2, "Hero", kColText.r, kColText.g, kColText.b);
+        SDL_Rect lExit{142, oy + 704, 16, 16};
+        SDL_SetRenderDrawColor(ren, 92, 225, 255, 255); SDL_RenderFillRect(ren, &lExit);
+        BitmapText::drawShadowed(ren, 164, oy + 704, 2, "Exit", kColText.r, kColText.g, kColText.b);
+        SDL_Rect lGoal{240, oy + 704, 16, 16};
+        SDL_SetRenderDrawColor(ren, 255, 210, 74, 255); SDL_RenderFillRect(ren, &lGoal);
+        BitmapText::drawShadowed(ren, 262, oy + 704, 2, "Quest", kColText.r, kColText.g, kColText.b);
+        SDL_Rect lTurn{352, oy + 704, 16, 16};
+        SDL_SetRenderDrawColor(ren, 92, 230, 138, 255); SDL_RenderFillRect(ren, &lTurn);
+        BitmapText::drawShadowed(ren, 374, oy + 704, 2, "Turn-in", kColText.r, kColText.g, kColText.b);
+
+        if (selectedMapMarker_ >= 0 && selectedMapMarker_ < total) {
+            const auto& sm = party.mapMarkers[static_cast<size_t>(selectedMapMarker_)];
+            char selTxt[96];
+            std::snprintf(selTxt, sizeof(selTxt), "%s: %s",
+                          markerBadgeText(sm), sm.title.c_str());
+            std::string sStr = selTxt;
+            if (sStr.size() > 38) sStr = sStr.substr(0, 36) + "..";
+            BitmapText::drawShadowed(ren, 980 - BitmapText::measureWidth(sStr, 2), oy + 704, 2,
+                                     sStr, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        } else if (!party.offMapQuestHint.empty()) {
+            std::string hStr = party.offMapQuestHint;
+            if (hStr.size() > 34) hStr = hStr.substr(0, 32) + "..";
+            BitmapText::drawShadowed(ren, 980 - BitmapText::measureWidth(hStr, 2), oy + 704, 2,
+                                     hStr, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        } else {
+            const char* hint = "Tap a marker to inspect";
+            BitmapText::drawShadowed(ren, 980 - BitmapText::measureWidth(hint, 2), oy + 704, 2,
+                                     hint, kColMuted.r, kColMuted.g, kColMuted.b);
+        }
+        drawSwappedPill();
+        return;
+    }
+
+    if (mode == BottomScreenMode::CutsceneDeck) {
+        SDL_Rect hdr{48, oy + 44, 928, 96};
+        drawBevelFrame(ren, hdr, kColSurface, false, false, true);
+        BitmapText::drawCenteredShadowed(ren, 512, oy + 62, 3, "Cutscene",
+                                         kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        BitmapText::drawCenteredShadowed(ren, 512, oy + 106, 2,
+                                         "Watch on the top screen, or tap below to skip.",
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+
+        // Next Dialog
+        {
+            SDL_Rect r{48, oy + 188, 444, 156};
+            bool pressed = (pressedId_ == kPressIdCutNext);
+            drawBevelFrame(ren, r, pressed ? kColPressed : kColElevated, false, pressed, true);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 44, 3, "Next Dialog",
+                                             kColText.r, kColText.g, kColText.b);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 92, 2, "Continue (A)",
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+        }
+
+        // Skip Cutscene (only touch-triggered skip; dimmed when scene is unskippable)
+        {
+            const bool canSkip = uiSnap.cutsceneSkipAvailable || !uiSnap.inStoryCutscene;
+            SDL_Rect r{532, oy + 188, 444, 156};
+            bool pressed = canSkip && (pressedId_ == kPressIdCutSkip);
+            drawBevelFrame(ren, r,
+                           !canSkip ? kColSurface : (pressed ? kColPressed : kColHover),
+                           canSkip, pressed, canSkip);
+            const RgbaColor titleCol = canSkip ? kColGoldHi : kColMuted;
+            const RgbaColor subCol = canSkip ? kColGold : kColMuted;
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 44, 3, "Skip Cutscene",
+                                             titleCol.r, titleCol.g, titleCol.b);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 92, 2,
+                                             canSkip ? "Skip this scene" : "Locked for this scene",
+                                             subCol.r, subCol.g, subCol.b);
+        }
+
+        char spdLbl[24];
+        std::snprintf(spdLbl, sizeof(spdLbl), "Speed: %dx", std::clamp(ffSpeed, 1, 3));
+        drawButton(kPressIdCutSpeed, {48, oy + 392, 444, 108}, spdLbl,
+                   ffSpeed > 1 ? kColHover : kColElevated, ffSpeed > 1, 3);
+        for (int s = 0; s < 4; ++s) {
+            drawSlotPill(ren, cutsceneSlotRect(s, oy), s, s == safeSlot,
+                         slotExists[static_cast<size_t>(s)], pressedId_ == kPressIdSaveSlotBase + s);
+        }
+        drawButton(kPressIdCutSave, {520, oy + 444, 146, 56}, "Save", {38, 60, 44, 255}, false, 2);
+        drawButton(kPressIdCutLoad, {674, oy + 444, 146, 56}, "Load", {62, 48, 30, 255}, false, 2);
+        drawButton(kPressIdCutDel, {828, oy + 444, 148, 56}, delLabel, delFill, delArmed, 2);
+
+        SDL_Rect legend{48, oy + 548, 928, 70};
+        drawBevelFrame(ren, legend, kColHudHdr, false, false, false);
+        BitmapText::drawCenteredShadowed(ren, 512, legend.y + 26, 2,
+                                         "A: Next   SELECT+R1: Speed",
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+
+        if (!statusToast.empty()) {
+            SDL_Rect ribbon{292, oy + 650, 440, 36};
+            drawBevelFrame(ren, ribbon, kColHudHdr, true, false);
+            BitmapText::drawCenteredShadowed(ren, 512, ribbon.y + 10, 2, statusToast,
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        }
+        drawSwappedPill();
+        return;
+    }
+
+    if (mode == BottomScreenMode::MenuDeck) {
+        if (inPauseMenu) {
+            static constexpr const char* kTabNames[6] = {"Status", "Equip", "Skill", "Party", "Quest", "System"};
+            const int activeTabIdx = resolvePauseTabIdx(uiSnap, isSkillEquip, 0);
+            for (int t = 0; t < 6; ++t) {
+                bool activeTab = (t == activeTabIdx);
+                drawButton(kPressIdMenuTabBase + t, menuTabRect(t, oy), kTabNames[t],
+                           activeTab ? kColHover : kColElevated, activeTab, 2);
+            }
+            drawButton(kPressIdMenuResume, {848, oy + 16, 152, 58}, "Resume", {40, 56, 40, 255}, false, 2);
+
+            if (activeTabIdx == 0) {
+                renderPauseStatusTab(ren, party, oy);
+            } else if (activeTabIdx == 1) {
+                renderPauseEquipTab(ren, party, oy, uiAssets);
+            } else if (activeTabIdx == 3) {
+                renderPausePartyTab(ren, party, oy, uiAssets);
+            } else if (activeTabIdx == 4) {
+                renderQuestBody(ren, party, oy, 88, 580);
+            } else if (activeTabIdx == 5) {
+                renderPauseSystemTab(ren, oy, ffSpeed, safeSlot, slotExists, graphicsScaleMode, languageId);
+            } else {
+                SDL_Rect leftPanel{24, oy + 88, 536, 580};
+                drawBevelFrame(ren, leftPanel, kColSurface, false, false, true);
+
+                // Party switcher bar on Skill page (does not change field leader)
+                for (int i = 0; i < 3; ++i) {
+                    const LivePartyMember& m = party.members[static_cast<size_t>(i)];
+                    SDL_Rect sr = menuPartySwitchRect(i, oy);
+                    if (!m.present) {
+                        drawBevelFrame(ren, sr, kColSocket, false, false, false);
+                        BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 14, 2,
+                                                         "Empty", kColDimText.r, kColDimText.g, kColDimText.b);
+                        continue;
+                    }
+                    bool isCur = (i == party.menuCharIndex);
+                    bool pressed = (pressedId_ == kPressIdMenuCharBase + i);
+                    drawBevelFrame(ren, sr, pressed ? kColPressed : (isCur ? kColHover : kColElevated),
+                                   isCur, pressed, false);
+                    std::string nm = m.name.size() > 10 ? m.name.substr(0, 10) : m.name;
+                    char pLbl[24];
+                    std::snprintf(pLbl, sizeof(pLbl), "%d.%s", i + 1, nm.c_str());
+                    BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 14, 2, pLbl,
+                                                     isCur ? kColGoldHi.r : kColText.r,
+                                                     isCur ? kColGoldHi.g : kColText.g,
+                                                     isCur ? kColGoldHi.b : kColText.b);
+                }
+
+                for (int i = 0; i < 8; ++i) {
+                    const LearnedSkillInfo& ls = party.learnedSkills[static_cast<size_t>(i)];
+                    SDL_Rect card = learnedSkillRect(i, oy);
+                    bool sel = (i == selectedSkillIdx_);
+                    bool pressed = (pressedId_ == kPressIdLearnedBase + i);
+                    drawBevelFrame(ren, card, pressed ? kColPressed : (sel ? kColHover : kColElevated),
+                                   sel, pressed, false);
+                    SDL_Rect iconWell{card.x + (card.w - 64) / 2, card.y + 16, 64, 64};
+                    SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
+                    SDL_RenderFillRect(ren, &iconWell);
+                    if (ls.learned) {
+                        if (uiAssets && ls.iconAtlasIdx >= 0) {
+                            uiAssets->drawSkillIconByIndex(ren, ls.iconAtlasIdx, iconWell, false);
+                        }
+                        drawWrappedLabelCentered(ren, card.x + card.w / 2, card.y + 96, 15,
+                                                 ls.name, kColText.r, kColText.g, kColText.b);
+                        char lvBuf[16];
+                        std::snprintf(lvBuf, sizeof(lvBuf), "Lv.%u", static_cast<unsigned>(ls.level));
+                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 138, 1,
+                                                         lvBuf, kColGold.r, kColGold.g, kColGold.b);
+                    } else {
+                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 112, 1,
+                                                         "Locked", kColDimText.r, kColDimText.g, kColDimText.b);
+                    }
+                }
+
+                SDL_Rect rightPanel{576, oy + 88, 424, 580};
+                drawBevelFrame(ren, rightPanel, kColSurface, false, false, true);
+                BitmapText::drawShadowed(ren, 592, oy + 102, 2,
+                                         selectedSkillIdx_ >= 0 ? "Tap a slot to assign" : "Skill Bar",
+                                         selectedSkillIdx_ >= 0 ? kColGoldHi.r : kColGold.r,
+                                         selectedSkillIdx_ >= 0 ? kColGoldHi.g : kColGold.g,
+                                         selectedSkillIdx_ >= 0 ? kColGoldHi.b : kColGold.b);
+                drawButton(kPressIdMenuPage, {872, oy + 96, 116, 36},
+                           party.shortcutPage >= 6 ? "Page B" : "Page A", kColElevated, false, 2);
+
+                for (int i = 0; i < 6; ++i) {
+                    const LiveShortcutSlot& sl = party.slots[static_cast<size_t>(i)];
+                    SDL_Rect card = menuSkillSlotRect(i, oy);
+                    bool pressed = (pressedId_ == kPressIdMenuSlotBase + i);
+                    bool highlight = (selectedSkillIdx_ >= 0);
+                    drawBevelFrame(ren, card, pressed ? kColPressed : (highlight ? kColHover : kColElevated),
+                                   highlight, pressed, false);
+
+                    char numBuf[8];
+                    std::snprintf(numBuf, sizeof(numBuf), "S%d", i + 1);
+                    BitmapText::drawShadowed(ren, card.x + 8, card.y + 8, 1, numBuf,
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+
+                    SDL_Rect iconWell{card.x + (card.w - 64) / 2, card.y + 28, 64, 64};
+                    SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
+                    SDL_RenderFillRect(ren, &iconWell);
+                    if (sl.occupied) {
+                        const bool iconDimmed = (sl.kind == 2u && sl.itemCount == 0);
+                        if (uiAssets && sl.iconAtlasIdx >= 0) {
+                            if (sl.kind == 1u) uiAssets->drawSkillIconByIndex(ren, sl.iconAtlasIdx, iconWell, false);
+                            else uiAssets->drawItemIcon(ren, sl.iconAtlasIdx, iconWell, iconDimmed);
+                        }
+                        if (sl.kind == 2u && sl.itemCount >= 0) {
+                            drawItemCountBadge(ren, iconWell, sl.itemCount);
+                        }
+                        drawWrappedLabelCentered(ren, card.x + card.w / 2, card.y + 106, 15,
+                                                 sl.label, kColText.r, kColText.g, kColText.b);
+                    } else {
+                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 114, 1,
+                                                         "Empty", kColDimText.r, kColDimText.g, kColDimText.b);
+                    }
+                    const char* bindTag = (bindings.slotForX == i) ? "X" :
+                                          (bindings.slotForY == i) ? "Y" :
+                                          (bindings.slotForR2 == i) ? "L1" : "";
+                    if (bindTag[0] != '\0') {
+                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 178, 2,
+                                                         bindTag, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+                    }
+                }
+            }
+
+            SDL_Rect sep{0, oy + 682, 1024, 2};
+            SDL_SetRenderDrawColor(ren, kColGold.r, kColGold.g, kColGold.b, 255);
+            SDL_RenderFillRect(ren, &sep);
+
+            SDL_Rect dock{0, oy + 684, 1024, 84};
+            SDL_SetRenderDrawColor(ren, kColHudHdr.r, kColHudHdr.g, kColHudHdr.b, 255);
+            SDL_RenderFillRect(ren, &dock);
+
+            drawButton(kPressIdMenuOk, {16, oy + 689, 118, 70}, "OK (A)", kColHover, true);
+            drawButton(kPressIdMenuBack, {142, oy + 689, 118, 70}, "Back", {56, 36, 34, 255});
+            for (int s = 0; s < 4; ++s) {
+                drawSlotPill(ren, pauseDockSlotRect(s, oy), s, s == safeSlot,
+                             slotExists[static_cast<size_t>(s)], pressedId_ == kPressIdSaveSlotBase + s);
+            }
+            drawButton(kPressIdMenuSave, {532, oy + 689, 154, 70}, "Save", {38, 60, 44, 255});
+            drawButton(kPressIdMenuLoad, {694, oy + 689, 154, 70}, "Load", {62, 48, 30, 255});
+            drawButton(kPressIdMenuDel, {856, oy + 689, 152, 70}, delLabel, delFill, delArmed);
+        } else {
+            SDL_Rect hdr{48, oy + 44, 928, 96};
+            drawBevelFrame(ren, hdr, kColSurface, false, false, true);
+            BitmapText::drawCenteredShadowed(ren, 512, oy + 62, 3, "Menu Controls",
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            BitmapText::drawCenteredShadowed(ren, 512, oy + 106, 2,
+                                             uiSnap.popupActive
+                                                 ? "Choose an option on the top screen (A / B)."
+                                                 : "Move with the D-Pad or stick, then press A.",
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+
+            {
+                SDL_Rect r{48, oy + 188, 444, 156};
+                bool pressed = (pressedId_ == kPressIdCutNext);
+                drawBevelFrame(ren, r, pressed ? kColPressed : kColHover, true, pressed, true);
+                BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 44, 3, "Confirm (A)",
+                                                 kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+                BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 92, 2, "Confirm choice",
+                                                 kColText.r, kColText.g, kColText.b);
+            }
+            {
+                SDL_Rect r{532, oy + 188, 444, 156};
+                bool pressed = (pressedId_ == kPressIdMenuBack);
+                drawBevelFrame(ren, r, pressed ? kColPressed : kColElevated, false, pressed, true);
+                BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 44, 3, "Back (B)",
+                                                 kColText.r, kColText.g, kColText.b);
+                BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 92, 2, "Go back or close",
+                                                 kColMuted.r, kColMuted.g, kColMuted.b);
+            }
+
+            char spdLbl[24];
+            std::snprintf(spdLbl, sizeof(spdLbl), "Speed: %dx", std::clamp(ffSpeed, 1, 3));
+            drawButton(kPressIdCutSpeed, {48, oy + 392, 444, 108}, spdLbl,
+                       ffSpeed > 1 ? kColHover : kColElevated, ffSpeed > 1, 3);
+            for (int s = 0; s < 4; ++s) {
+                drawSlotPill(ren, cutsceneSlotRect(s, oy), s, s == safeSlot,
+                             slotExists[static_cast<size_t>(s)], pressedId_ == kPressIdSaveSlotBase + s);
+            }
+            drawButton(kPressIdCutSave, {520, oy + 444, 146, 56}, "Save", {38, 60, 44, 255}, false, 2);
+            drawButton(kPressIdCutLoad, {674, oy + 444, 146, 56}, "Load", {62, 48, 30, 255}, false, 2);
+            drawButton(kPressIdCutDel, {828, oy + 444, 148, 56}, delLabel, delFill, delArmed, 2);
+
+            SDL_Rect legend{48, oy + 548, 928, 70};
+            drawBevelFrame(ren, legend, kColHudHdr, false, false, false);
+            BitmapText::drawCenteredShadowed(ren, 512, legend.y + 26, 2,
+                                             "D-Pad: Move   A: Confirm   B: Back",
+                                             kColMuted.r, kColMuted.g, kColMuted.b);
+        }
+
+        if (!statusToast.empty()) {
+            SDL_Rect ribbon{292, oy + 638, 440, 34};
+            drawBevelFrame(ren, ribbon, kColHudHdr, true, false);
+            BitmapText::drawCenteredShadowed(ren, 512, ribbon.y + 9, 2, statusToast,
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        }
+        drawSwappedPill();
+        return;
+    }
+
+    // === COMMAND DECK ===
+    SDL_Rect z1{24, oy + 16, 408, 312};
+    drawBevelFrame(ren, z1, kColSurface, false, false, true);
+
+    SDL_Rect hdrStrip{z1.x + 2, z1.y + 2, z1.w - 4, 34};
+    SDL_SetRenderDrawColor(ren, kColHudHdr.r, kColHudHdr.g, kColHudHdr.b, 255);
+    SDL_RenderFillRect(ren, &hdrStrip);
+    SDL_SetRenderDrawColor(ren, 74, 62, 48, 255);
+    SDL_RenderDrawLine(ren, hdrStrip.x, hdrStrip.y + hdrStrip.h, hdrStrip.x + hdrStrip.w, hdrStrip.y + hdrStrip.h);
+
+    std::string shortMap = party.mapName.size() > 19 ? party.mapName.substr(0, 19) : party.mapName;
+    if (shortMap.empty()) shortMap = "Carnia Frontier";
+    BitmapText::drawShadowed(ren, 38, oy + 26, 2, shortMap, kColGold.r, kColGold.g, kColGold.b);
+    drawButton(kPressIdMapZoom, cmdMapZoomRect(oy), "Zoom", kColElevated, false, 2);
+
+    SDL_Rect mmWell{z1.x + 4, oy + 53, z1.w - 8, 232};
+    SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
+    SDL_RenderFillRect(ren, &mmWell);
+
+    if (map.width > 0 && map.height > 0) {
+        int mmX = 0, mmY = 0, mmScale = 1;
+        computeMinimapOrigin(map, oy, mmX, mmY, mmScale);
+        SDL_Rect mmClip{mmWell.x + 1, mmWell.y + 1, mmWell.w - 2, mmWell.h - 2};
+        SDL_RenderSetClipRect(ren, &mmClip);
+        const auto& leader = party.members[static_cast<size_t>(party.activeIndex)];
+        tileRenderer.renderMinimapBottom(ren, map, mmX, mmY, mmScale,
+                                         party.camX, party.camY, 480, 320,
+                                         leader.worldX / 16, leader.worldY / 16, false);
+        drawMapMarkers(ren, party, mmX, mmY, mmScale, selectedMapMarker_, false);
+        drawHeroAndAllies(ren, party, mmX, mmY, mmScale, false);
+        SDL_RenderSetClipRect(ren, nullptr);
+    } else {
+        BitmapText::drawCenteredShadowed(ren, z1.x + z1.w / 2, oy + 165, 2,
+                                         "No minimap", kColMuted.r, kColMuted.g, kColMuted.b);
+    }
+
+    SDL_Rect mmInfo{z1.x + 4, oy + 287, z1.w - 8, 37};
+    SDL_SetRenderDrawColor(ren, kColHudHdr.r, kColHudHdr.g, kColHudHdr.b, 255);
+    SDL_RenderFillRect(ren, &mmInfo);
+    SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
+    SDL_RenderDrawLine(ren, mmInfo.x, mmInfo.y, mmInfo.x + mmInfo.w - 1, mmInfo.y);
+    if (selectedMapMarker_ >= 0 && selectedMapMarker_ < static_cast<int>(party.mapMarkers.size())) {
+        const auto& sm = party.mapMarkers[static_cast<size_t>(selectedMapMarker_)];
+        char smBuf[64];
+        std::snprintf(smBuf, sizeof(smBuf), "%s: %s", markerBadgeText(sm), sm.title.c_str());
+        std::string smStr = smBuf;
+        if (smStr.size() > 30) smStr = smStr.substr(0, 28) + "..";
+        BitmapText::drawShadowed(ren, mmInfo.x + 10, mmInfo.y + 11, 2, smStr,
+                                 kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    } else {
+        SDL_Rect lH{mmInfo.x + 14, mmInfo.y + 13, 12, 12};
+        SDL_SetRenderDrawColor(ren, 236, 58, 58, 255); SDL_RenderFillRect(ren, &lH);
+        SDL_SetRenderDrawColor(ren, 255, 248, 226, 255); SDL_RenderDrawRect(ren, &lH);
+        BitmapText::drawShadowed(ren, lH.x + 18, mmInfo.y + 11, 2, "Hero", kColText.r, kColText.g, kColText.b);
+        SDL_Rect lE{mmInfo.x + 144, mmInfo.y + 13, 12, 12};
+        SDL_SetRenderDrawColor(ren, 92, 225, 255, 255); SDL_RenderFillRect(ren, &lE);
+        BitmapText::drawShadowed(ren, lE.x + 18, mmInfo.y + 11, 2, "Exit", kColText.r, kColText.g, kColText.b);
+        SDL_Rect lQ{mmInfo.x + 266, mmInfo.y + 13, 12, 12};
+        SDL_SetRenderDrawColor(ren, 255, 210, 74, 255); SDL_RenderFillRect(ren, &lQ);
+        BitmapText::drawShadowed(ren, lQ.x + 18, mmInfo.y + 11, 2, "Quest", kColText.r, kColText.g, kColText.b);
+    }
+
+    char ffBtn[16];
+    std::snprintf(ffBtn, sizeof(ffBtn), "Speed %dx", std::clamp(ffSpeed, 1, 3));
+    drawButton(kPressIdMap, cmdMapRect(oy), "Map", kColElevated);
+    drawButton(kPressIdMenu, cmdMenuRect(oy), "Menu", kColElevated);
+    drawButton(kPressIdSpeed, cmdSpeedRect(oy),
+               ffBtn, ffSpeed > 1 ? kColHover : kColElevated, ffSpeed > 1);
+    drawButton(kPressIdBind, cmdBindRect(oy),
+               bindMode_ ? "Done" : "Bind Keys", bindMode_ ? kColHover : kColElevated, bindMode_);
+    drawButton(kPressIdDisplay, cmdDisplayRect(oy), "Display", kColElevated);
+
+    {
+        SDL_Rect qr = cmdQuestModeRect(oy);
+        bool qPressed = (pressedId_ == kPressIdQuestMode);
+        drawBevelFrame(ren, qr, qPressed ? kColPressed : kColSurface, false, qPressed, true);
+        BitmapText::drawCenteredShadowed(ren, qr.x + qr.w / 2, qr.y + 24, 3, "Quests",
+                                         kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        char qSub[32];
+        if (party.quests.empty()) std::snprintf(qSub, sizeof(qSub), "No Quests");
+        else std::snprintf(qSub, sizeof(qSub), "%zu Active", party.quests.size());
+        BitmapText::drawCenteredShadowed(ren, qr.x + qr.w / 2, qr.y + 70, 2, qSub,
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+    }
+    {
+        SDL_Rect sr = cmdSaveModeRect(oy);
+        bool pressed = (pressedId_ == kPressIdSaveMode);
+        drawBevelFrame(ren, sr, pressed ? kColPressed : kColSurface, false, pressed, true);
+        BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 24, 3, "Save State",
+                                         kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        char slotSub[40];
+        std::snprintf(slotSub, sizeof(slotSub), "Slot %d: %s",
+                      safeSlot + 1, slotExists[static_cast<size_t>(safeSlot)] ? "Saved" : "Empty");
+        BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 70, 2, slotSub,
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+    }
+
+    // Zone 2: Party Roster Cards (Top-Right)
+    BitmapText::drawShadowed(ren, 452, oy + 16, 2, "Party", kColGold.r, kColGold.g, kColGold.b);
+    if (!screensSwapped) {
+        std::string hint = "Tap or L2";
+        BitmapText::drawShadowed(ren, 998 - BitmapText::measureWidth(hint, 2), oy + 18, 2,
+                                 hint, kColMuted.r, kColMuted.g, kColMuted.b);
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        const LivePartyMember& m = party.members[static_cast<size_t>(i)];
+        bool active = (i == party.activeIndex) && m.present;
+        bool pressed = (pressedId_ == kPressIdPartyBase + i);
+        bool critical = m.present && m.maxHp > 0 && (m.hp * 4 < m.maxHp);
+        SDL_Rect card = partyCardRect(i, oy);
+
+        RgbaColor cardFill = pressed ? kColPressed : (active ? kColHover : kColSurface);
+        drawBevelFrame(ren, card, cardFill, active, pressed, false);
+
+        if (critical && critBlinkOn_) {
+            SDL_SetRenderDrawColor(ren, kColDanger.r, kColDanger.g, kColDanger.b, 255);
+            SDL_Rect critRim{card.x + 2, card.y + 2, card.w - 4, card.h - 4};
+            SDL_RenderDrawRect(ren, &critRim);
+        }
+
+        if (!m.present) {
+            BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 44, 2,
+                                             "Empty Slot", kColDimText.r, kColDimText.g, kColDimText.b);
+            continue;
+        }
+
+        SDL_Rect pWell{card.x + 12, card.y + 12, 66, 78};
+        drawBevelFrame(ren, pWell, kColSocket, active, false, false);
+        SDL_Rect pDst{pWell.x + 3, pWell.y + 3, 60, 72};
+        if (!(uiAssets && uiAssets->drawMiniPortrait(ren, m.portraitIdx, active, pDst))) {
+            SDL_SetRenderDrawColor(ren, active ? 132 : 76, active ? 96 : 64, 48, 255);
+            SDL_RenderFillRect(ren, &pDst);
+            BitmapText::drawCenteredShadowed(ren, pDst.x + pDst.w / 2, pDst.y + 28, 3,
+                                             m.name.substr(0, 1), kColText.r, kColText.g, kColText.b);
+        }
+
+        const int rx = card.x + 90;
+        char lvTxt[16];
+        std::snprintf(lvTxt, sizeof(lvTxt), "Lv.%d", std::max(1, m.level));
+        const int lvW = BitmapText::measureWidth(lvTxt, 2) + 12;
+        const int lvX = card.x + card.w - (active ? 104 : 12) - lvW;
+
+        std::string dispName = m.name;
+        const int maxNameW = std::max(48, lvX - rx - 8);
+        while (!dispName.empty() && BitmapText::measureWidth(dispName, 2) > maxNameW) {
+            dispName.pop_back();
+        }
+        BitmapText::drawShadowed(ren, rx, card.y + 11, 2, dispName,
+                                 active ? kColGoldHi.r : kColText.r,
+                                 active ? kColGoldHi.g : kColText.g,
+                                 active ? kColGoldHi.b : kColText.b);
+
+        SDL_Rect lvPill{lvX, card.y + 9, lvW, 20};
+        SDL_SetRenderDrawColor(ren, 36, 26, 16, 255);
+        SDL_RenderFillRect(ren, &lvPill);
+        SDL_SetRenderDrawColor(ren, kColGold.r, kColGold.g, kColGold.b, 255);
+        SDL_RenderDrawRect(ren, &lvPill);
+        BitmapText::drawCenteredShadowed(ren, lvPill.x + lvPill.w / 2, lvPill.y + 3, 2,
+                                         lvTxt, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+        if (active) {
+            SDL_Rect leadPill{card.x + card.w - 98, card.y + 9, 86, 20};
+            SDL_SetRenderDrawColor(ren, 58, 44, 22, 255);
+            SDL_RenderFillRect(ren, &leadPill);
+            SDL_SetRenderDrawColor(ren, kColGold.r, kColGold.g, kColGold.b, 255);
+            SDL_RenderDrawRect(ren, &leadPill);
+            BitmapText::drawCenteredShadowed(ren, leadPill.x + leadPill.w / 2, leadPill.y + 3, 2,
+                                             "Leader", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        }
+
+        const int barW = 248;
+        SDL_Rect hpBg{rx, card.y + 35, barW, 17};
+        SDL_SetRenderDrawColor(ren, 40, 16, 16, 255);
+        SDL_RenderFillRect(ren, &hpBg);
+        int hpW = std::clamp((barW * m.hp) / std::max(1, m.maxHp), 0, barW);
+        if (hpW > 0) {
+            SDL_Rect hpFill{rx, card.y + 35, hpW, 17};
+            SDL_SetRenderDrawColor(ren, critical ? 232 : 196, critical ? 54 : 52, critical ? 54 : 48, 255);
+            SDL_RenderFillRect(ren, &hpFill);
+            SDL_Rect hpHi{rx, card.y + 36, hpW, 2};
+            SDL_SetRenderDrawColor(ren, 245, 118, 108, 255);
+            SDL_RenderFillRect(ren, &hpHi);
+        }
+        SDL_SetRenderDrawColor(ren, 92, 72, 58, 255);
+        SDL_RenderDrawRect(ren, &hpBg);
+        char hpTxt[32];
+        std::snprintf(hpTxt, sizeof(hpTxt), "HP %d/%d", m.hp, m.maxHp);
+        if (std::strlen(hpTxt) > 14) {
+            std::snprintf(hpTxt, sizeof(hpTxt), "%d/%d", m.hp, m.maxHp);
+        }
+        BitmapText::drawShadowed(ren, rx + barW + 10, card.y + 36, 2, hpTxt,
+                                 critical ? kColDanger.r : kColText.r,
+                                 critical ? kColDanger.g : kColText.g,
+                                 critical ? kColDanger.b : kColText.b);
+
+        SDL_Rect mpBg{rx, card.y + 56, barW, 15};
+        SDL_SetRenderDrawColor(ren, 16, 24, 44, 255);
+        SDL_RenderFillRect(ren, &mpBg);
+        int mpW = std::clamp((barW * m.mp) / std::max(1, m.maxMp), 0, barW);
+        if (mpW > 0) {
+            SDL_Rect mpFill{rx, card.y + 56, mpW, 15};
+            SDL_SetRenderDrawColor(ren, 58, 122, 212, 255);
+            SDL_RenderFillRect(ren, &mpFill);
+            SDL_Rect mpHi{rx, card.y + 57, mpW, 2};
+            SDL_SetRenderDrawColor(ren, 120, 178, 248, 255);
+            SDL_RenderFillRect(ren, &mpHi);
+        }
+        SDL_SetRenderDrawColor(ren, 74, 82, 102, 255);
+        SDL_RenderDrawRect(ren, &mpBg);
+        char mpTxt[32];
+        std::snprintf(mpTxt, sizeof(mpTxt), "MP %d/%d", m.mp, m.maxMp);
+        if (std::strlen(mpTxt) > 14) {
+            std::snprintf(mpTxt, sizeof(mpTxt), "%d/%d", m.mp, m.maxMp);
+        }
+        BitmapText::drawShadowed(ren, rx + barW + 10, card.y + 56, 2, mpTxt, 188, 218, 250);
+
+        SDL_Rect expBg{rx, card.y + 76, barW, 14};
+        SDL_SetRenderDrawColor(ren, 34, 24, 12, 255);
+        SDL_RenderFillRect(ren, &expBg);
+        int expInnerW = barW - 2;
+        int expW = 0;
+        if (m.nextExp > 0u) {
+            expW = static_cast<int>((static_cast<uint64_t>(m.exp) * static_cast<uint64_t>(expInnerW)) / m.nextExp);
+        } else if (m.expPercent >= 100) {
+            expW = expInnerW;
+        }
+        expW = std::clamp(expW, 0, expInnerW);
+        if (expW > 0) {
+            SDL_Rect expFill{rx + 1, card.y + 77, expW, 12};
+            SDL_SetRenderDrawColor(ren, 217, 155, 38, 255);
+            SDL_RenderFillRect(ren, &expFill);
+            SDL_Rect expHi{rx + 1, card.y + 77, expW, 2};
+            SDL_SetRenderDrawColor(ren, 248, 214, 108, 255);
+            SDL_RenderFillRect(ren, &expHi);
+            SDL_Rect expLo{rx + 1, card.y + 87, expW, 2};
+            SDL_SetRenderDrawColor(ren, 142, 94, 18, 255);
+            SDL_RenderFillRect(ren, &expLo);
+        }
+        SDL_SetRenderDrawColor(ren, 42, 32, 24, 255);
+        for (int q = 1; q <= 3; ++q) {
+            int qx = rx + (barW * q) / 4;
+            SDL_RenderDrawLine(ren, qx, card.y + 77, qx, card.y + 88);
+        }
+        SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
+        SDL_RenderDrawRect(ren, &expBg);
+        char expTxt[24];
+        if (m.nextExp == 0u && m.level > 0) {
+            std::snprintf(expTxt, sizeof(expTxt), "EXP MAX");
+        } else {
+            std::snprintf(expTxt, sizeof(expTxt), "EXP %d%%", std::clamp(m.expPercent, 0, 100));
+        }
+        BitmapText::drawShadowed(ren, rx + barW + 10, card.y + 76, 2, expTxt, 242, 210, 139);
+    }
+
+    if (bindMode_) {
+        SDL_Rect bindBox{24, oy + 600, 408, 142};
+        drawBevelFrame(ren, bindBox, kColSurface, true, false, false);
+        static const char* kBtnNames[3] = {"X", "Y", "L1"};
+        for (int b = 0; b < 3; ++b) {
+            bool sel = (bindTarget_ == b);
+            drawButton(kPressIdBindBase + b, bindPillRect(b, oy), kBtnNames[b],
+                       sel ? kColHover : kColElevated, sel);
+        }
+        BitmapText::drawCenteredShadowed(ren, 228, oy + 692, 2,
+                                         "Tap a slot on the right to bind",
+                                         kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    } else if (!statusToast.empty()) {
+        SDL_Rect toastBox{24, oy + 600, 408, 142};
+        drawBevelFrame(ren, toastBox, kColHudHdr, true, false, false);
+        BitmapText::drawCenteredShadowed(ren, toastBox.x + toastBox.w / 2, toastBox.y + 58, 2,
+                                         statusToast, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    } else {
+        renderActiveEffectsBox(ren, party, oy);
+    }
+
+    // Zone 3: Right-Thumb 3x2 Skill & Item Grid + Page Toggle
+    BitmapText::drawShadowed(ren, 452, oy + 375, 2, "Skills & Items", kColGold.r, kColGold.g, kColGold.b);
+    {
+        bool pageB = (party.shortcutPage >= 6);
+        drawButton(kPressIdPage, cmdPageRect(oy), pageB ? "Page B" : "Page A",
+                   pageB ? kColHover : kColElevated, pageB, 2);
+    }
+    for (int i = 0; i < 6; ++i) {
+        const LiveShortcutSlot& slot = party.slots[static_cast<size_t>(i)];
+        SDL_Rect r = skillBtnRect(i, oy);
+        bool pressed = (pressedId_ == kPressIdSlotBase + i);
+
+        RgbaColor cardFill = pressed ? kColPressed : kColSurface;
+        drawBevelFrame(ren, r, cardFill, bindMode_, pressed, false);
+
+        SDL_Rect socket{r.x + (r.w - 68) / 2, r.y + 18, 68, 68};
+        drawBevelFrame(ren, socket, kColSocket, false, false, false);
+
+        bool drewIcon = false;
+        SDL_Rect iconDst{socket.x + 6, socket.y + 6, 56, 56};
+        const bool iconDimmed = (slot.kind == 2 && slot.itemCount == 0);
+        if (slot.occupied && uiAssets && slot.iconAtlasIdx >= 0) {
+            if (slot.kind == 1) {
+                drewIcon = uiAssets->drawSkillIconByIndex(ren, slot.iconAtlasIdx, iconDst, false);
+            } else {
+                drewIcon = uiAssets->drawItemIcon(ren, slot.iconAtlasIdx, iconDst, iconDimmed);
+            }
+        }
+        if (!drewIcon) {
+            SDL_Rect emb{socket.x + 12, socket.y + 12, 44, 44};
+            SDL_SetRenderDrawColor(ren, slot.occupied ? slot.colorR : 48,
+                                   slot.occupied ? slot.colorG : 40,
+                                   slot.occupied ? slot.colorB : 34, slot.occupied ? 190 : 90);
+            SDL_RenderFillRect(ren, &emb);
+            BitmapText::drawCenteredShadowed(ren, socket.x + 34, socket.y + 24, 3,
+                                             std::to_string(i + 1), kColText.r, kColText.g, kColText.b);
+        }
+        drawCooldownOverlay(ren, iconDst, slot, 2);
+        if (slot.occupied && slot.kind == 2 && slot.itemCount >= 0) {
+            drawItemCountBadge(ren, socket, slot.itemCount);
+        }
+
+        SDL_Rect numChip{r.x + 8, r.y + 8, 22, 22};
+        SDL_SetRenderDrawColor(ren, kColHudHdr.r, kColHudHdr.g, kColHudHdr.b, 255);
+        SDL_RenderFillRect(ren, &numChip);
+        SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
+        SDL_RenderDrawRect(ren, &numChip);
+        BitmapText::drawCenteredShadowed(ren, numChip.x + 11, numChip.y + 4, 2,
+                                         std::to_string(i + 1), kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+        int keyRight = r.x + r.w - 8;
+        if (bindings.slotForR2 == i) {
+            drawKeycapTag(ren, keyRight, r.y + 8, "L1");
+            keyRight -= 38;
+        }
+        if (bindings.slotForY == i) {
+            drawKeycapTag(ren, keyRight, r.y + 8, "Y");
+            keyRight -= 26;
+        }
+        if (bindings.slotForX == i) {
+            drawKeycapTag(ren, keyRight, r.y + 8, "X");
+        }
+
+        RgbaColor lblCol = slot.occupied ? kColText : kColDimText;
+        drawWrappedLabelCentered(ren, r.x + r.w / 2, r.y + 96, 15, slot.label, lblCol.r, lblCol.g, lblCol.b);
+
+        const char* catTxt = !slot.occupied ? "Empty"
+                           : (slot.kind == 1 ? "Skill" : (slot.itemCount == 0 ? "Out" : "Item"));
+        uint8_t cr = !slot.occupied ? kColDimText.r : (slot.kind == 1 ? kColGold.r : (slot.itemCount == 0 ? kColDanger.r : 138));
+        uint8_t cg = !slot.occupied ? kColDimText.g : (slot.kind == 1 ? kColGold.g : (slot.itemCount == 0 ? kColDanger.g : 214));
+        uint8_t cb = !slot.occupied ? kColDimText.b : (slot.kind == 1 ? kColGold.b : (slot.itemCount == 0 ? kColDanger.b : 122));
+        BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 132, 2, catTxt, cr, cg, cb);
+    }
+    drawSwappedPill();
+}
+
+void HudBottom::renderActiveEffectsBox(SDL_Renderer* ren, const LivePartyState& party, int oy) const {
+    if (party.activeEffects.empty()) {
+        return;
+    }
+
+    const int count = std::min<int>(static_cast<int>(party.activeEffects.size()), 6);
+    const int rows = (count > 3) ? 2 : 1;
+    const int boxH = (rows == 1) ? 92 : 142;
+    SDL_Rect box{24, oy + 600, 408, boxH};
+    drawBevelFrame(ren, box, kColSurface, false, false, false);
+
+    BitmapText::drawShadowed(ren, 36, oy + 609, 2, "Active Buffs", kColGold.r, kColGold.g, kColGold.b);
+    char cntTxt[24];
+    std::snprintf(cntTxt, sizeof(cntTxt), "%zu Active", party.activeEffects.size());
+    int cw = BitmapText::measureWidth(cntTxt, 1);
+    BitmapText::drawShadowed(ren, 420 - cw, oy + 613, 1, cntTxt, kColMuted.r, kColMuted.g, kColMuted.b);
+
+    for (int idx = 0; idx < count; ++idx) {
+        const auto& e = party.activeEffects[static_cast<size_t>(idx)];
+        int col = idx % 3;
+        int row = idx / 3;
+        SDL_Rect chip{34 + col * 130, oy + 634 + row * 54, 124, 46};
+        RgbaColor rim = e.isDebuff ? kColDanger : RgbaColor{92, 210, 138, 255};
+        SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
+        SDL_RenderFillRect(ren, &chip);
+        SDL_SetRenderDrawColor(ren, rim.r, rim.g, rim.b, 255);
+        SDL_RenderDrawRect(ren, &chip);
+
+        std::string nm = e.name.size() > 13 ? e.name.substr(0, 12) : e.name;
+        BitmapText::drawShadowed(ren, chip.x + 6, chip.y + 6, 1, nm,
+                                 e.isDebuff ? 255 : kColText.r,
+                                 e.isDebuff ? 168 : kColText.g,
+                                 e.isDebuff ? 156 : kColText.b);
+        if (e.hasTimer) {
+            char tm[16];
+            if (e.remainingSec >= 60) {
+                std::snprintf(tm, sizeof(tm), "%dm%02d", e.remainingSec / 60, e.remainingSec % 60);
+            } else {
+                std::snprintf(tm, sizeof(tm), "%ds", e.remainingSec);
+            }
+            BitmapText::drawShadowed(ren, chip.x + 6, chip.y + 22, 2, tm,
+                                     e.isDebuff ? kColDanger.r : kColGoldHi.r,
+                                     e.isDebuff ? kColDanger.g : kColGoldHi.g,
+                                     e.isDebuff ? kColDanger.b : kColGoldHi.b);
+            int barW = std::clamp(static_cast<int>(std::lround(static_cast<float>(chip.w - 4) * e.durationRatio)), 1, chip.w - 4);
+            SDL_Rect bar{chip.x + 2, chip.y + chip.h - 5, barW, 3};
+            SDL_SetRenderDrawColor(ren, rim.r, rim.g, rim.b, 255);
+            SDL_RenderFillRect(ren, &bar);
+        } else {
+            BitmapText::drawShadowed(ren, chip.x + 6, chip.y + 22, 1, "ACTIVE", rim.r, rim.g, rim.b);
+        }
+    }
+}
+
+void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& party, int oy) const {
+    for (int i = 0; i < 3; ++i) {
+        const LivePartyMember& m = party.members[static_cast<size_t>(i)];
+        SDL_Rect sr = menuPartySwitchRect(i, oy);
+        if (!m.present) {
+            drawBevelFrame(ren, sr, kColSocket, false, false, false);
+            BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 14, 2, "Empty",
+                                             kColDimText.r, kColDimText.g, kColDimText.b);
+            continue;
+        }
+        bool isCur = (i == party.menuCharIndex);
+        bool pressed = (pressedId_ == kPressIdMenuCharBase + i);
+        drawBevelFrame(ren, sr, pressed ? kColPressed : (isCur ? kColHover : kColElevated), isCur, pressed, false);
+        std::string nm = m.name.size() > 10 ? m.name.substr(0, 10) : m.name;
+        char pLbl[24];
+        std::snprintf(pLbl, sizeof(pLbl), "%d.%s", i + 1, nm.c_str());
+        BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 14, 2, pLbl,
+                                         isCur ? kColGoldHi.r : kColText.r,
+                                         isCur ? kColGoldHi.g : kColText.g,
+                                         isCur ? kColGoldHi.b : kColText.b);
+    }
+
+    const LiveMenuCharStats& st = party.menuStats;
+    const LivePartyMember& curM = party.members[static_cast<size_t>(std::clamp(party.menuCharIndex, 0, 2))];
+    char hdrBadge[48];
+    std::snprintf(hdrBadge, sizeof(hdrBadge), "Lv.%d %s  SP:%d",
+                  std::max(1, st.level > 0 ? st.level : curM.level),
+                  st.className.empty() ? "Hero" : st.className.c_str(),
+                  st.statPoints);
+    BitmapText::drawShadowed(ren, 996 - BitmapText::measureWidth(hdrBadge, 2), oy + 110, 2,
+                             hdrBadge, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    SDL_Rect leftCard{24, oy + 150, 480, 518};
+    drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
+    BitmapText::drawShadowed(ren, 44, oy + 168, 2, "Vitals & Attributes", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    auto drawVitalBar = [&](int y, const char* lbl, int cur, int maxV, uint8_t r, uint8_t g, uint8_t b) {
+        BitmapText::drawShadowed(ren, 44, y, 2, lbl, kColMuted.r, kColMuted.g, kColMuted.b);
+        SDL_Rect bg{104, y + 1, 250, 18};
+        SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
+        SDL_RenderFillRect(ren, &bg);
+        int w = std::clamp((250 * cur) / std::max(1, maxV), 0, 250);
+        if (w > 0) {
+            SDL_Rect f{104, y + 1, w, 18};
+            SDL_SetRenderDrawColor(ren, r, g, b, 255);
+            SDL_RenderFillRect(ren, &f);
+        }
+        SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
+        SDL_RenderDrawRect(ren, &bg);
+        char vt[32];
+        std::snprintf(vt, sizeof(vt), "%d/%d", cur, maxV);
+        BitmapText::drawShadowed(ren, 364, y, 2, vt, kColText.r, kColText.g, kColText.b);
+    };
+    drawVitalBar(oy + 208, "HP", curM.hp, curM.maxHp, 196, 52, 48);
+    drawVitalBar(oy + 240, "MP", curM.mp, curM.maxMp, 58, 122, 212);
+    drawVitalBar(oy + 272, "EXP", curM.expPercent, 100, 217, 155, 38);
+
+    SDL_Rect statHdr{44, oy + 320, 440, 24};
+    SDL_SetRenderDrawColor(ren, kColHudHdr.r, kColHudHdr.g, kColHudHdr.b, 255);
+    SDL_RenderFillRect(ren, &statHdr);
+    BitmapText::drawShadowed(ren, 54, oy + 324, 2, "STAT", kColGold.r, kColGold.g, kColGold.b);
+    BitmapText::drawShadowed(ren, 170, oy + 324, 2, "TOTAL", kColGold.r, kColGold.g, kColGold.b);
+    BitmapText::drawShadowed(ren, 276, oy + 324, 2, "BASE", kColGold.r, kColGold.g, kColGold.b);
+    BitmapText::drawShadowed(ren, 376, oy + 324, 2, "BONUS", kColGold.r, kColGold.g, kColGold.b);
+
+    static constexpr const char* kStatLabels[5] = {"STR", "DEX", "VIT", "INT", "MEN"};
+    for (int i = 0; i < 5; ++i) {
+        int ry = oy + 362 + i * 52;
+        SDL_Rect row{44, ry, 440, 44};
+        drawBevelFrame(ren, row, (i & 1) ? kColElevated : kColSocket, false, false, false);
+        BitmapText::drawShadowed(ren, 58, ry + 14, 2, kStatLabels[i], kColText.r, kColText.g, kColText.b);
+        char totB[16], baseB[16], bonB[16];
+        std::snprintf(totB, sizeof(totB), "%d", st.totalStat[static_cast<size_t>(i)]);
+        std::snprintf(baseB, sizeof(baseB), "%d", st.baseStat[static_cast<size_t>(i)]);
+        int bon = st.bonusStat[static_cast<size_t>(i)];
+        std::snprintf(bonB, sizeof(bonB), "%s%d", bon >= 0 ? "+" : "", bon);
+        BitmapText::drawShadowed(ren, 176, ry + 14, 2, totB, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        BitmapText::drawShadowed(ren, 282, ry + 14, 2, baseB, kColMuted.r, kColMuted.g, kColMuted.b);
+        BitmapText::drawShadowed(ren, 382, ry + 14, 2, bonB,
+                                 bon > 0 ? 92 : (bon < 0 ? kColDanger.r : kColDimText.r),
+                                 bon > 0 ? 230 : (bon < 0 ? kColDanger.g : kColDimText.g),
+                                 bon > 0 ? 138 : (bon < 0 ? kColDanger.b : kColDimText.b));
+    }
+
+    SDL_Rect rightCard{520, oy + 150, 480, 518};
+    drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
+    BitmapText::drawShadowed(ren, 540, oy + 168, 2, "Combat Stats", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    auto drawCombatBox = [&](int col, int row, const char* lbl, const std::string& val) {
+        SDL_Rect cb{540 + col * 224, oy + 206 + row * 62, 212, 52};
+        drawBevelFrame(ren, cb, kColSocket, false, false, false);
+        BitmapText::drawShadowed(ren, cb.x + 12, cb.y + 18, 2, lbl, kColMuted.r, kColMuted.g, kColMuted.b);
+        int vw = BitmapText::measureWidth(val, 2);
+        BitmapText::drawShadowed(ren, cb.x + cb.w - 12 - vw, cb.y + 18, 2, val, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    };
+    char b1[24], b2[24], b3[24], b4[24];
+    drawCombatBox(0, 0, "DMG", std::to_string(st.physDmg));
+    drawCombatBox(1, 0, "M.DMG", std::to_string(st.magDmg));
+    drawCombatBox(0, 1, "DEF", std::to_string(st.physDef));
+    drawCombatBox(1, 1, "M.DEF", std::to_string(st.magDef));
+    std::snprintf(b1, sizeof(b1), "%d.%d%%", st.physCritTenths / 10, st.physCritTenths % 10);
+    std::snprintf(b2, sizeof(b2), "%d.%d%%", st.magCritTenths / 10, st.magCritTenths % 10);
+    std::snprintf(b3, sizeof(b3), "%d.%d%%", st.physEvdTenths / 10, st.physEvdTenths % 10);
+    std::snprintf(b4, sizeof(b4), "%d.%d%%", st.magEvdTenths / 10, st.magEvdTenths % 10);
+    drawCombatBox(0, 2, "CRT", b1);
+    drawCombatBox(1, 2, "M.CRT", b2);
+    drawCombatBox(0, 3, "EVD", b3);
+    drawCombatBox(1, 3, "M.EVD", b4);
+
+    BitmapText::drawShadowed(ren, 540, oy + 468, 2, "Active Buffs", kColGold.r, kColGold.g, kColGold.b);
+    int exIdx = 0;
+    for (const auto& ef : party.menuCharEffects) {
+        if (exIdx >= 4) break;
+        int col = exIdx % 2;
+        int row = exIdx / 2;
+        SDL_Rect er{540 + col * 224, oy + 500 + row * 72, 212, 62};
+        drawBevelFrame(ren, er, kColSocket, false, false, false);
+        BitmapText::drawShadowed(ren, er.x + 12, er.y + 12, 2, ef.name, kColText.r, kColText.g, kColText.b);
+        char sub[24];
+        if (ef.hasTimer) {
+            if (ef.remainingSec >= 60) {
+                std::snprintf(sub, sizeof(sub), "%dm%02d left", ef.remainingSec / 60, ef.remainingSec % 60);
+            } else {
+                std::snprintf(sub, sizeof(sub), "%ds left", ef.remainingSec);
+            }
+        } else {
+            std::snprintf(sub, sizeof(sub), "Active");
+        }
+        BitmapText::drawShadowed(ren, er.x + 12, er.y + 36, 1, sub,
+                                 ef.isDebuff ? kColDanger.r : kColGold.r,
+                                 ef.isDebuff ? kColDanger.g : kColGold.g,
+                                 ef.isDebuff ? kColDanger.b : kColGold.b);
+        ++exIdx;
+    }
+    if (exIdx == 0) {
+        BitmapText::drawCenteredShadowed(ren, 760, oy + 560, 2, "No active buffs",
+                                         kColDimText.r, kColDimText.g, kColDimText.b);
+    }
+}
+
+void HudBottom::renderPauseEquipTab(SDL_Renderer* ren, const LivePartyState& party,
+                                    int oy, const UiAssets* uiAssets) const {
+    for (int i = 0; i < 3; ++i) {
+        const LivePartyMember& m = party.members[static_cast<size_t>(i)];
+        SDL_Rect sr = menuPartySwitchRect(i, oy);
+        if (!m.present) {
+            drawBevelFrame(ren, sr, kColSocket, false, false, false);
+            BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 14, 2, "Empty",
+                                             kColDimText.r, kColDimText.g, kColDimText.b);
+            continue;
+        }
+        bool isCur = (i == party.menuCharIndex);
+        bool pressed = (pressedId_ == kPressIdMenuCharBase + i);
+        drawBevelFrame(ren, sr, pressed ? kColPressed : (isCur ? kColHover : kColElevated), isCur, pressed, false);
+        std::string nm = m.name.size() > 10 ? m.name.substr(0, 10) : m.name;
+        char pLbl[24];
+        std::snprintf(pLbl, sizeof(pLbl), "%d.%s", i + 1, nm.c_str());
+        BitmapText::drawCenteredShadowed(ren, sr.x + sr.w / 2, sr.y + 14, 2, pLbl,
+                                         isCur ? kColGoldHi.r : kColText.r,
+                                         isCur ? kColGoldHi.g : kColText.g,
+                                         isCur ? kColGoldHi.b : kColText.b);
+    }
+
+    char goldTxt[32];
+    std::snprintf(goldTxt, sizeof(goldTxt), "Gold: %d G", party.menuEquip.gold);
+    BitmapText::drawShadowed(ren, 996 - BitmapText::measureWidth(goldTxt, 2), oy + 110, 2,
+                             goldTxt, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    SDL_Rect leftCard{24, oy + 148, 480, 520};
+    drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
+    const int selSlot = std::clamp(selectedEquipSlot_, 0, 7);
+    for (int s = 0; s < 8; ++s) {
+        const auto& it = party.menuEquip.equipped[static_cast<size_t>(s)];
+        SDL_Rect r{36, oy + 156 + s * 62, 456, 56};
+        bool sel = (s == selSlot);
+        bool pressed = (pressedId_ == kPressIdEquipSlotBase + s);
+        drawBevelFrame(ren, r, pressed ? kColPressed : (sel ? kColHover : kColElevated), sel, pressed, false);
+
+        SDL_Rect well{r.x + 8, r.y + 8, 40, 40};
+        SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
+        SDL_RenderFillRect(ren, &well);
+        if (it.present && uiAssets && it.iconAtlasIdx >= 0) {
+            uiAssets->drawItemIcon(ren, it.iconAtlasIdx, well, false);
+        }
+        BitmapText::drawShadowed(ren, r.x + 56, r.y + 9, 1, GameDatabase::equipSlotLabel(s),
+                                 kColGold.r, kColGold.g, kColGold.b);
+        std::string nm = it.present ? it.name : "Empty";
+        if (nm.size() > 22) nm = nm.substr(0, 20) + "..";
+        BitmapText::drawShadowed(ren, r.x + 56, r.y + 24, 2, nm,
+                                 it.present ? kColText.r : kColDimText.r,
+                                 it.present ? kColText.g : kColDimText.g,
+                                 it.present ? kColText.b : kColDimText.b);
+        if (it.present) {
+            char stTxt[24];
+            if (it.maxDmg > 0) std::snprintf(stTxt, sizeof(stTxt), "DMG %d", it.maxDmg);
+            else if (it.def > 0) std::snprintf(stTxt, sizeof(stTxt), "DEF %d", it.def);
+            else stTxt[0] = '\0';
+            if (stTxt[0] != '\0') {
+                int sw = BitmapText::measureWidth(stTxt, 2);
+                BitmapText::drawShadowed(ren, r.x + r.w - 12 - sw, r.y + 20, 2, stTxt,
+                                         kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            }
+        }
+    }
+
+    SDL_Rect rightCard{520, oy + 148, 480, 520};
+    drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
+    const bool showSelected = party.menuEquip.selectedItem.present;
+    const LiveItemSummary& item = showSelected
+                                      ? party.menuEquip.selectedItem
+                                      : party.menuEquip.equipped[static_cast<size_t>(selSlot)];
+
+    BitmapText::drawShadowed(ren, 540, oy + 168, 2,
+                             (showSelected && party.menuEquip.selectedFromInventory) ? "Selected Item" : "Equipped Details",
+                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    if (!item.present) {
+        BitmapText::drawCenteredShadowed(ren, 760, oy + 380, 2, "Select an item to inspect",
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+        return;
+    }
+
+    SDL_Rect iconWell{540, oy + 208, 64, 64};
+    drawBevelFrame(ren, iconWell, kColSocket, true, false, false);
+    if (uiAssets && item.iconAtlasIdx >= 0) {
+        SDL_Rect idst{546, oy + 214, 52, 52};
+        uiAssets->drawItemIcon(ren, item.iconAtlasIdx, idst, false);
+    }
+    std::string nm = item.name.size() > 22 ? item.name.substr(0, 20) + ".." : item.name;
+    BitmapText::drawShadowed(ren, 620, oy + 214, 2, nm, kColText.r, kColText.g, kColText.b);
+    char meta[48];
+    std::snprintf(meta, sizeof(meta), "%s  Req Lv.%d",
+                  GameDatabase::equipSlotLabel(item.equipSlot >= 0 ? item.equipSlot : selSlot),
+                  std::max(1, item.equipLevel));
+    BitmapText::drawShadowed(ren, 620, oy + 244, 2, meta, kColMuted.r, kColMuted.g, kColMuted.b);
+
+    SDL_Rect statBox{540, oy + 294, 440, 128};
+    drawBevelFrame(ren, statBox, kColSocket, false, false, false);
+    char dLine[48], dfLine[48], mdLine[48];
+    std::snprintf(dLine, sizeof(dLine), "DMG: %d - %d", item.minDmg, item.maxDmg);
+    std::snprintf(dfLine, sizeof(dfLine), "DEF: %d", item.def);
+    std::snprintf(mdLine, sizeof(mdLine), "M.DEF: %d", item.magDef);
+    BitmapText::drawShadowed(ren, 558, oy + 312, 2, dLine, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    BitmapText::drawShadowed(ren, 558, oy + 346, 2, dfLine, kColText.r, kColText.g, kColText.b);
+    BitmapText::drawShadowed(ren, 558, oy + 380, 2, mdLine, kColText.r, kColText.g, kColText.b);
+
+    if (party.menuEquip.selectedFromInventory && party.menuEquip.compareSlot >= 0 && party.menuEquip.compareSlot < 8) {
+        const auto& eq = party.menuEquip.equipped[static_cast<size_t>(party.menuEquip.compareSlot)];
+        SDL_Rect cmpBox{540, oy + 444, 440, 198};
+        drawBevelFrame(ren, cmpBox, kColElevated, true, false, false);
+        std::string eqNm = eq.present ? eq.name : "None";
+        if (eqNm.size() > 24) eqNm = eqNm.substr(0, 22) + "..";
+        BitmapText::drawShadowed(ren, 558, oy + 462, 2, "Compare vs Equipped:", kColGold.r, kColGold.g, kColGold.b);
+        BitmapText::drawShadowed(ren, 558, oy + 492, 2, eqNm, kColMuted.r, kColMuted.g, kColMuted.b);
+
+        auto drawDelta = [&](int y, const char* lbl, int diff) {
+            char db[32];
+            std::snprintf(db, sizeof(db), "%s: %s%d", lbl, diff >= 0 ? "+" : "", diff);
+            RgbaColor c = (diff > 0) ? RgbaColor{92, 230, 138, 255} : ((diff < 0) ? kColDanger : kColMuted);
+            BitmapText::drawShadowed(ren, 558, y, 2, db, c.r, c.g, c.b);
+        };
+        drawDelta(oy + 532, "DMG", item.maxDmg - (eq.present ? eq.maxDmg : 0));
+        drawDelta(oy + 566, "DEF", item.def - (eq.present ? eq.def : 0));
+        drawDelta(oy + 600, "M.DEF", item.magDef - (eq.present ? eq.magDef : 0));
+    }
+}
+
+void HudBottom::renderPausePartyTab(SDL_Renderer* ren, const LivePartyState& party,
+                                    int oy, const UiAssets* uiAssets) const {
+    SDL_Rect leftCard{24, oy + 88, 520, 580};
+    drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
+    BitmapText::drawShadowed(ren, 44, oy + 106, 2, "Active Party (Tap to Set Leader)",
+                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    for (int i = 0; i < 3; ++i) {
+        const auto& m = party.members[static_cast<size_t>(i)];
+        SDL_Rect r{40, oy + 146 + i * 168, 488, 154};
+        bool active = m.present && (i == party.activeIndex);
+        bool pressed = (pressedId_ == kPressIdPartyRowBase + i);
+        drawBevelFrame(ren, r, pressed ? kColPressed : (active ? kColHover : kColElevated), active, pressed, false);
+        if (!m.present) {
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 68, 2, "Empty Party Slot",
+                                             kColDimText.r, kColDimText.g, kColDimText.b);
+            continue;
+        }
+        SDL_Rect pWell{r.x + 14, r.y + 20, 74, 88};
+        drawBevelFrame(ren, pWell, kColSocket, active, false, false);
+        SDL_Rect pDst{pWell.x + 4, pWell.y + 4, 66, 80};
+        if (!(uiAssets && uiAssets->drawMiniPortrait(ren, m.portraitIdx, active, pDst))) {
+            SDL_SetRenderDrawColor(ren, 76, 64, 48, 255);
+            SDL_RenderFillRect(ren, &pDst);
+        }
+        BitmapText::drawShadowed(ren, r.x + 104, r.y + 18, 2, m.name,
+                                 active ? kColGoldHi.r : kColText.r,
+                                 active ? kColGoldHi.g : kColText.g,
+                                 active ? kColGoldHi.b : kColText.b);
+        char sub[48];
+        std::snprintf(sub, sizeof(sub), "Lv.%d %s", std::max(1, m.level),
+                      m.className.empty() ? "Hero" : m.className.c_str());
+        BitmapText::drawShadowed(ren, r.x + 104, r.y + 44, 2, sub, kColMuted.r, kColMuted.g, kColMuted.b);
+        if (active) {
+            SDL_Rect lp{r.x + r.w - 96, r.y + 16, 82, 22};
+            drawBevelFrame(ren, lp, kColHudHdr, true, false, false);
+            BitmapText::drawCenteredShadowed(ren, lp.x + lp.w / 2, lp.y + 4, 2, "Leader",
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        }
+        char hpT[32], mpT[32];
+        std::snprintf(hpT, sizeof(hpT), "HP %d/%d", m.hp, m.maxHp);
+        std::snprintf(mpT, sizeof(mpT), "MP %d/%d", m.mp, m.maxMp);
+        BitmapText::drawShadowed(ren, r.x + 104, r.y + 78, 2, hpT, kColText.r, kColText.g, kColText.b);
+        BitmapText::drawShadowed(ren, r.x + 104, r.y + 106, 2, mpT, 188, 218, 250);
+    }
+
+    SDL_Rect rightCard{560, oy + 88, 440, 580};
+    drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
+    BitmapText::drawShadowed(ren, 580, oy + 106, 2, "Mercenary Roster", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    if (party.reserveMercs.empty()) {
+        BitmapText::drawCenteredShadowed(ren, 780, oy + 340, 2, "No mercenaries found",
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+        BitmapText::drawCenteredShadowed(ren, 780, oy + 376, 1, "Recruit mercenaries via seals or guild",
+                                         kColDimText.r, kColDimText.g, kColDimText.b);
+        return;
+    }
+    int row = 0;
+    for (const auto& mc : party.reserveMercs) {
+        if (row >= 8) break;
+        SDL_Rect mr{576, oy + 146 + row * 62, 408, 54};
+        drawBevelFrame(ren, mr, mc.inActiveParty ? kColHover : kColElevated, mc.inActiveParty, false, false);
+        SDL_Rect mpDst{mr.x + 8, mr.y + 5, 38, 44};
+        if (!(uiAssets && uiAssets->drawMiniPortrait(ren, mc.portraitIdx, mc.inActiveParty, mpDst))) {
+            SDL_SetRenderDrawColor(ren, 76, 64, 48, 255);
+            SDL_RenderFillRect(ren, &mpDst);
+        }
+        std::string nm = mc.name.size() > 14 ? mc.name.substr(0, 12) + ".." : mc.name;
+        BitmapText::drawShadowed(ren, mr.x + 54, mr.y + 10, 2, nm, kColText.r, kColText.g, kColText.b);
+        char lvB[32];
+        if (mc.level > 0) {
+            std::snprintf(lvB, sizeof(lvB), "Lv.%d %s", mc.level, mc.className.c_str());
+        } else {
+            std::snprintf(lvB, sizeof(lvB), "%s", mc.className.c_str());
+        }
+        BitmapText::drawShadowed(ren, mr.x + 54, mr.y + 32, 1, lvB, kColMuted.r, kColMuted.g, kColMuted.b);
+        const char* st = mc.inActiveParty ? "ACTIVE" : "RESERVE";
+        int sw = BitmapText::measureWidth(st, 1);
+        BitmapText::drawShadowed(ren, mr.x + mr.w - 12 - sw, mr.y + 20, 1, st,
+                                 mc.inActiveParty ? 92 : kColGold.r,
+                                 mc.inActiveParty ? 230 : kColGold.g,
+                                 mc.inActiveParty ? 138 : kColGold.b);
+        ++row;
+    }
+}
+
+void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int activeSaveSlot,
+                                     const std::array<bool, 4>& slotExists, int graphicsScaleMode,
+                                     int languageId) const {
+    SDL_Rect leftCard{24, oy + 88, 480, 580};
+    drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
+    BitmapText::drawShadowed(ren, 40, oy + 104, 2, "Display & System", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+
+    static constexpr const char* kGfxTitles[4] = {"Crisp Fit", "Integer 2x", "Smooth Fit", "Full Screen"};
+    static constexpr const char* kGfxSub[4]    = {"1000x720", "960x640", "1000x720", "1024x768"};
+    const int curGfx = std::clamp(graphicsScaleMode, 0, 3);
+    for (int i = 0; i < 4; ++i) {
+        int col = i % 2;
+        int row = i / 2;
+        SDL_Rect gr{40 + col * 226, oy + 136 + row * 104, 214, 94};
+        bool sel = (i == curGfx);
+        bool pressed = (pressedId_ == kPressIdSysGfxBase + i);
+        drawBevelFrame(ren, gr, pressed ? kColPressed : (sel ? kColHover : kColElevated), sel, pressed, false);
+        BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 22, 2, kGfxTitles[i],
+                                         sel ? kColGoldHi.r : kColText.r,
+                                         sel ? kColGoldHi.g : kColText.g,
+                                         sel ? kColGoldHi.b : kColText.b);
+        BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 52, 1, kGfxSub[i],
+                                         kColMuted.r, kColMuted.g, kColMuted.b);
+        if (sel) {
+            BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 72, 1, "ACTIVE",
+                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        }
+    }
+
+    char spdLbl[24];
+    std::snprintf(spdLbl, sizeof(spdLbl), "Speed: %dx", std::clamp(ffSpeed, 1, 3));
+    SDL_Rect spdR{40, oy + 348, 214, 72};
+    drawBevelFrame(ren, spdR, pressedId_ == kPressIdSysSpeed ? kColPressed : (ffSpeed > 1 ? kColHover : kColElevated),
+                   ffSpeed > 1, pressedId_ == kPressIdSysSpeed, false);
+    BitmapText::drawCenteredShadowed(ren, spdR.x + spdR.w / 2, spdR.y + 28, 2, spdLbl,
+                                     ffSpeed > 1 ? kColGoldHi.r : kColText.r,
+                                     ffSpeed > 1 ? kColGoldHi.g : kColText.g,
+                                     ffSpeed > 1 ? kColGoldHi.b : kColText.b);
+
+    SDL_Rect swpR{266, oy + 348, 214, 72};
+    drawBevelFrame(ren, swpR, pressedId_ == kPressIdSysSwap ? kColPressed : kColElevated,
+                   false, pressedId_ == kPressIdSysSwap, false);
+    BitmapText::drawCenteredShadowed(ren, swpR.x + swpR.w / 2, swpR.y + 28, 2, "Swap (R2)",
+                                     kColText.r, kColText.g, kColText.b);
+
+    SDL_Rect langR{40, oy + 432, 440, 104};
+    drawBevelFrame(ren, langR, pressedId_ == kPressIdSysLang ? kColPressed : kColElevated,
+                   false, pressedId_ == kPressIdSysLang, false);
+    const char* langLbl = (languageId == 3) ? "Language: French" : "Language: English";
+    BitmapText::drawCenteredShadowed(ren, langR.x + langR.w / 2, langR.y + 18, 2, langLbl,
+                                     kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    BitmapText::drawCenteredShadowed(ren, langR.x + langR.w / 2, langR.y + 50, 1,
+                                     "Applies live; reopen menu for all text",
+                                     kColMuted.r, kColMuted.g, kColMuted.b);
+    BitmapText::drawCenteredShadowed(ren, langR.x + langR.w / 2, langR.y + 72, 1,
+                                     "Saved to langtype.dat (Tap to switch)",
+                                     kColDimText.r, kColDimText.g, kColDimText.b);
+
+    SDL_Rect hlpR{40, oy + 548, 440, 104};
+    drawBevelFrame(ren, hlpR, pressedId_ == kPressIdSysHelp ? kColPressed : kColElevated,
+                   false, pressedId_ == kPressIdSysHelp, false);
+    BitmapText::drawCenteredShadowed(ren, hlpR.x + hlpR.w / 2, hlpR.y + 26, 2, "RG DS Controls & Guide",
+                                     kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    BitmapText::drawCenteredShadowed(ren, hlpR.x + hlpR.w / 2, hlpR.y + 60, 1,
+                                     "Buttons, Save States, Map & Quests",
+                                     kColMuted.r, kColMuted.g, kColMuted.b);
+
+    SDL_Rect rightCard{520, oy + 88, 480, 580};
+    drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
+    BitmapText::drawShadowed(ren, 536, oy + 104, 2, "Quick Save Slots", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    for (int s = 0; s < 4; ++s) {
+        SDL_Rect sr{536, oy + 140 + s * 116, 448, 104};
+        bool sel = (s == activeSaveSlot);
+        bool exists = slotExists[static_cast<size_t>(s)];
+        bool pressed = (pressedId_ == kPressIdSysSaveSlotBase + s);
+        drawBevelFrame(ren, sr, pressed ? kColPressed : (sel ? kColHover : kColElevated), sel, pressed, false);
+        char lbl[24];
+        std::snprintf(lbl, sizeof(lbl), "Slot %d", s + 1);
+        BitmapText::drawShadowed(ren, sr.x + 20, sr.y + 42, 2, lbl,
+                                 sel ? kColGoldHi.r : kColText.r,
+                                 sel ? kColGoldHi.g : kColText.g,
+                                 sel ? kColGoldHi.b : kColText.b);
+        const char* st = exists ? "Saved" : "Empty";
+        BitmapText::drawShadowed(ren, sr.x + sr.w - 20 - BitmapText::measureWidth(st, 2), sr.y + 42, 2, st,
+                                 exists ? 92 : kColDimText.r,
+                                 exists ? 230 : kColDimText.g,
+                                 exists ? 138 : kColDimText.b);
+    }
+    BitmapText::drawCenteredShadowed(ren, 760, oy + 618, 2, "Use Save / Load / Del below",
+                                     kColMuted.r, kColMuted.g, kColMuted.b);
+}
+
+} // namespace inotia3

@@ -1,0 +1,27 @@
+# Build outputs
+targets/rgds_plus/build_x86/
+targets/rgds_plus/build_aarch64/
+targets/android_phone/.gradle/
+targets/android_phone/app/build/
+targets/android_phone/app/.cxx/
+*.apk
+*.aab
+*.o
+*.a
+*.so
+*.aarch64
+*.sav
+*.bak
+*.del
+
+# User-supplied copyrighted APK assets (never commit)
+apktool/
+resources/
+sources/
+targets/rgds_plus/dist_bananaos/
+targets/rgds_plus_port_old_libary/
+
+# IDE / OS
+.vscode/
+.DS_Store
+Thumbs.db

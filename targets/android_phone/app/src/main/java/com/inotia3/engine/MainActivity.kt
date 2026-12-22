@@ -1,0 +1,179 @@
+package com.inotia3.engine
+
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+    private var glView: GameGLSurfaceView? = null
+    private var nativeEngine: NativeEngine? = null
+    private var audioEngine: AndroidAudioEngine? = null
+    private val ioExec = Executors.newSingleThreadExecutor()
+
+    private val pickArchive = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) runImport(uri)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContentView(R.layout.activity_importer)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        hideSystemBars()
+
+        if (AssetImporter.isReady(filesDir)) {
+            startGameAsync()
+        } else {
+            showImporter()
+        }
+    }
+
+    private fun hideSystemBars() {
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun showImporter(statusMsg: String = "Select your legally owned Inotia 3 APK or pre-packed ZIP.") {
+        glView?.onPause()
+        glView = null
+        setContentView(R.layout.activity_importer)
+        val status = findViewById<TextView>(R.id.tvStatus)
+        val btnImport = findViewById<Button>(R.id.btnImport)
+        val progress = findViewById<ProgressBar>(R.id.progressBar)
+        status.text = statusMsg
+        btnImport.isEnabled = true
+        progress.visibility = View.GONE
+        btnImport.setOnClickListener {
+            pickArchive.launch(arrayOf("*/*"))
+        }
+        hideSystemBars()
+    }
+
+    private fun runImport(uri: Uri) {
+        val status = findViewById<TextView>(R.id.tvStatus)
+        val btnImport = findViewById<Button>(R.id.btnImport)
+        val progress = findViewById<ProgressBar>(R.id.progressBar)
+        btnImport.isEnabled = false
+        progress.visibility = View.VISIBLE
+        ioExec.execute {
+            val res = try {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    AssetImporter.importFromStream(stream, filesDir) { msg ->
+                        runOnUiThread { status.text = msg }
+                    }
+                } ?: AssetImporter.ImportResult(false, "Could not open selected file.")
+            } catch (t: Throwable) {
+                AssetImporter.ImportResult(false, "Import error: ${t.message}")
+            }
+            runOnUiThread {
+                if (res.success) {
+                    startGameAsync()
+                } else {
+                    btnImport.isEnabled = true
+                    progress.visibility = View.GONE
+                    status.text = res.message
+                }
+            }
+        }
+    }
+
+    private fun startGameAsync() {
+        setContentView(R.layout.activity_importer)
+        val status = findViewById<TextView>(R.id.tvStatus)
+        val btnImport = findViewById<Button>(R.id.btnImport)
+        val progress = findViewById<ProgressBar>(R.id.progressBar)
+        btnImport.isEnabled = false
+        progress.visibility = View.VISIBLE
+        status.text = "Initializing Inotia 3 native engine..."
+        hideSystemBars()
+
+        val resDir = File(filesDir, "game_res")
+        val hleDir = File(filesDir, "hle")
+        val saveDir = File(filesDir, "saves").apply { mkdirs() }
+
+        ioExec.execute {
+            try {
+                val audio = AndroidAudioEngine(resDir)
+                val engine = NativeEngine(audio) {
+                    runOnUiThread { showImporter("Select a new Inotia 3 APK or pre-packed ZIP.") }
+                }
+                val ok = engine.nativeInit(hleDir.absolutePath, resDir.absolutePath, saveDir.absolutePath)
+                if (!ok) {
+                    audio.release()
+                    runOnUiThread {
+                        showImporter("Failed to initialize game runtime. Please re-import assets.")
+                    }
+                    return@execute
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        engine.nativeShutdown()
+                        audio.release()
+                        return@runOnUiThread
+                    }
+                    audioEngine = audio
+                    nativeEngine = engine
+                    val view = GameGLSurfaceView(this, engine)
+                    view.setOnApplyWindowInsetsListener { _, insets ->
+                        val cut = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+                        view.updateSafeInsets(
+                            cut?.safeInsetLeft ?: 0,
+                            cut?.safeInsetTop ?: 0,
+                            cut?.safeInsetRight ?: 0,
+                            cut?.safeInsetBottom ?: 0
+                        )
+                        insets
+                    }
+                    glView = view
+                    setContentView(view)
+                    hideSystemBars()
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    showImporter("Engine error: ${t.javaClass.simpleName}: ${t.message}")
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        glView?.onPause()
+        audioEngine?.pauseAll()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (glView != null) hideSystemBars()
+        glView?.onResume()
+        audioEngine?.resumeAll()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        nativeEngine?.nativeShutdown()
+        audioEngine?.release()
+        ioExec.shutdown()
+    }
+}
