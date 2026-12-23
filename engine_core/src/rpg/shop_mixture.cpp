@@ -8,7 +8,8 @@ bool ShopSession::open(uint16_t npcId, bool isStallNpc, const GameDatabase& db) 
     catalogCount_ = 0;
     npcId_ = npcId;
     isStall_ = isStallNpc;
-    sellMode_ = false;
+    storageMode_ = false;
+    tabMode_ = 0;
     cursor_ = 0;
     statusMsg_.clear();
 
@@ -25,9 +26,22 @@ bool ShopSession::open(uint16_t npcId, bool isStallNpc, const GameDatabase& db) 
     return open_;
 }
 
+bool ShopSession::openStorage(uint16_t npcId) {
+    catalogCount_ = 0;
+    npcId_ = npcId;
+    isStall_ = false;
+    storageMode_ = true;
+    tabMode_ = 0;
+    cursor_ = 0;
+    statusMsg_.clear();
+    open_ = true;
+    return true;
+}
+
 void ShopSession::close() {
     open_ = false;
-    sellMode_ = false;
+    storageMode_ = false;
+    tabMode_ = 0;
     cursor_ = 0;
     statusMsg_.clear();
 }
@@ -79,6 +93,52 @@ bool ShopSession::sellBagIndex(int bagIdx, Inventory& inv, const GameDatabase& d
     inv.gold += std::max(0, sellPrice);
     statusMsg_ = "Sold " + db.itemName(st.itemId) + " (+" + std::to_string(std::max(0, sellPrice)) + "G)";
     return true;
+}
+
+bool ShopSession::repairBagIndex(int bagIdx, Inventory& inv, const GameDatabase& db) {
+    // 1:1 STORE_RepairItem @ 0x065e84, ITEM_GetRepairPrice @ 0x08d342 (50G), ITEMSYSTEM_Repair @ 0x08da04
+    if (!open_ || bagIdx < 0 || static_cast<size_t>(bagIdx) >= inv.bag.size()) {
+        statusMsg_ = "Invalid item";
+        return false;
+    }
+    ItemStack& st = inv.bag[static_cast<size_t>(bagIdx)];
+    if (st.itemId != 34u) {
+        statusMsg_ = "Item does not need repair";
+        return false;
+    }
+    if (inv.gold < kRepairFlatPrice) {
+        statusMsg_ = "Need 50G to repair";
+        return false;
+    }
+    inv.gold -= kRepairFlatPrice;
+    st.itemId = 35u; // 1:1 ITEMSYSTEM_Repair @ 0x08da26: 0x22 -> 0x23
+    statusMsg_ = "Repaired " + db.itemName(st.itemId) + " (-50G)";
+    return true;
+}
+
+bool ShopSession::enchantBagIndex(int bagIdx, Inventory& inv, const GameDatabase& db, uint32_t& rng) {
+    if (!open_ || bagIdx < 0 || static_cast<size_t>(bagIdx) >= inv.bag.size()) {
+        statusMsg_ = "Invalid item";
+        return false;
+    }
+    ItemStack& st = inv.bag[static_cast<size_t>(bagIdx)];
+    if ((db.itemClassFlags(st.itemId) & 0x06u) == 0u) {
+        statusMsg_ = "Weapons & armor only";
+        return false;
+    }
+    const int cost = 100 + static_cast<int>(st.enchantLevel) * 50;
+    if (inv.gold < cost) {
+        statusMsg_ = "Need " + std::to_string(cost) + "G to enchant";
+        return false;
+    }
+    inv.gold -= cost;
+    const bool ok = Inventory::enchantItem(st, db, rng, false);
+    if (ok) {
+        statusMsg_ = "Enchanted +" + std::to_string(st.enchantLevel) + "!";
+    } else {
+        statusMsg_ = "Enchant failed (reset to +0)";
+    }
+    return ok;
 }
 
 bool MixtureSession::open(const GameDatabase& db) {

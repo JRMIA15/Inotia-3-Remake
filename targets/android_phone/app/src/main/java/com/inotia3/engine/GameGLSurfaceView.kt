@@ -73,11 +73,14 @@ class GameGLSurfaceView(
                     queueEvent { engine.nativeOnTouch(id, 1, x, y) }
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = event.getPointerId(idx)
                 val x = event.getX(idx)
                 val y = event.getY(idx)
                 queueEvent { engine.nativeOnTouch(id, 2, x, y) }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                queueEvent { engine.nativeOnTouch(-1, 3, 0f, 0f) }
             }
         }
         return true

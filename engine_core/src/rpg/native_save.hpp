@@ -2,6 +2,7 @@
 
 #include "entity.hpp"
 #include "inventory.hpp"
+#include "mercenary_manager.hpp"
 
 #include <cstdint>
 #include <string>
@@ -24,6 +25,15 @@ struct PersistentNpcRecord {
     uint8_t tileY = 0;
 };
 
+struct SaveSlotSummary {
+    bool exists = false;
+    int32_t mapId = 10;
+    int32_t gold = 0;
+    int32_t heroClassId = 0;
+    int32_t heroLevel = 1;
+    std::string heroName;
+};
+
 struct NativeSaveState {
     int32_t mapId = 10;
     float heroX = 312.0f;
@@ -39,6 +49,9 @@ struct NativeSaveState {
     std::vector<uint16_t> completedEvents;
     std::vector<uint16_t> completedQuests;
     std::vector<PersistentNpcRecord> persistentNpcs;
+    std::array<MercenaryManager::ReserveMercenary, MercenaryManager::kMaxReserveSlots> reserveMercenaries{};
+    std::array<uint8_t, 7> recipeBookBits{};
+    std::array<uint8_t, 256> worldMapVisited{};
 };
 
 /// Endian-safe, versioned I3NS binary save format + 1:1 legacy save%d.dat (ENCRYPT_Process2) support.
@@ -51,6 +64,7 @@ public:
 
     static bool saveAtomic(const std::string& path, const NativeSaveState& state);
     static bool load(const std::string& path, NativeSaveState& out);
+    static bool readSlotSummary(const std::string& i3nsPath, const std::string& legacyPath, SaveSlotSummary& out);
 
     /// 1:1 with ENCRYPT_Process2 @0x069e10 using ENCRYPT_GetKey table @0x11fa91.
     static bool encryptInotia3Buffer(std::vector<uint8_t>& buf, const char* key = "123", uint8_t seed = 0x5Au);

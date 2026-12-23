@@ -43,6 +43,8 @@ public:
     bool loadSlot(int slot0to3);
     bool deleteSlot(int slot0to3);
     bool slotExists(int slot0to3) const;
+    const SaveSlotSummary& saveSlotSummary(int slot0to3) const;
+    bool handleScreenTouch(float logicalX, float logicalY, int action);
     void setLanguage(int langId);
     int languageId() const { return languageId_; }
     int gameSpeed() const { return gameSpeed_; }
@@ -61,7 +63,19 @@ public:
     const MixtureSession& mixture() const { return mixture_; }
     const MercenaryManager& mercenaries() const { return mercenaries_; }
     bool openShop(uint16_t npcId, bool isStall = false);
+    bool openStorage(uint16_t npcId);
+    bool restAtInn();
     bool openMixture();
+    bool openWorldMap();
+    void setWorldMapFocus(int nodeId);
+    bool triggerWorldMapWarp();
+    void setShopTab(int tab);
+    bool triggerShopPrimaryAction(bool enchantAction = false);
+    void selectMixtureRecipe(int idx);
+    bool triggerMixtureCraft();
+    void closeActiveOverlayMode();
+    int worldMapFocusNode() const { return worldMapFocusNode_; }
+    bool isMapVisited(int mapId) const;
     bool recruitMercenaryFromBag(int bagIdx);
     bool swapReserveMercenary(int reserveIdx, int partySlot1or2);
     bool reviveNearestTombstone();
@@ -74,9 +88,11 @@ public:
         int clamped = (t < 0) ? 0 : ((t > 5) ? 5 : t);
         if (clamped != pauseTab_) {
             pauseTab_ = clamped;
+            pauseSkillPane_ = 0;
             pauseCursor_ = 0;
             pauseDetailOpen_ = false;
             pauseQuestScroll_ = 0;
+            pauseMercPickerOpen_ = false;
         }
     }
     int pauseCursor() const { return pauseCursor_; }
@@ -164,6 +180,11 @@ private:
     MixtureSession mixture_;
     MercenaryManager mercenaries_;
     int pauseMercCursor_ = 0;
+    bool pauseMercPickerOpen_ = false;
+    std::array<uint8_t, 7> recipeBookBits_{};
+    std::array<uint8_t, 256> worldMapVisited_{};
+    int worldMapFocusNode_ = 0;
+    bool prevMapToggle_ = false;
     QuestManager quests_;
     EventVm events_;
 
@@ -173,6 +194,7 @@ private:
     int activePartyIdx_ = 0;
     int menuCharIdx_ = 0;
     int pauseTab_ = 0;
+    int pauseSkillPane_ = 0; // 0 = Active, 1 = Passive
     int pauseCursor_ = 0;
     int pauseSubCursor_ = 0;
     int pauseQuestScroll_ = 0;
@@ -198,6 +220,7 @@ private:
     bool prevAutoBattleToggle_ = false;
     bool prevCycleParty_ = false;
     float portalCooldownSec_ = 0.0f;
+    float cutsceneWaitTimer_ = 0.0f;
     float animTime_ = 0.0f;
     float fadeAlpha_ = 0.0f;
     float fadeTarget_ = 0.0f;
@@ -265,6 +288,7 @@ private:
         float hpFrac = -1.0f;
         bool stunned = false;
     };
+    mutable std::array<SaveSlotSummary, 4> saveSlotSummaries_{};
     mutable bool titleUploaded_ = false;
     mutable bool pendingSpriteClear_ = false;
     mutable uint64_t frameCounter_ = 0;
@@ -281,6 +305,9 @@ private:
 
     void recomputePartyStats();
     void populateMapEntities(int mapId);
+    bool hasNpcInteraction(uint16_t npcId) const;
+    void snapCutsceneActorsToTargets();
+    void resolvePartyAnimParams(int partyIdx, uint8_t reqActKind, AnimTypeInfo& outAi, uint8_t& outEffectiveActKind) const;
     void dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill = nullptr, int skillLv = 1);
     void executeBossSkill(Entity& boss, Entity& target, uint16_t actId, float dmgMult, bool isAoe, float aoeRadiusPx, bool stun);
     void drawBossInternalDarkness(IRender2D& r, const Entity& boss, const WorldView& wv) const;
@@ -293,6 +320,11 @@ private:
                          Vec2 fallbackDir = {0.0f, 1.0f});
     void updateProjectiles(float dt);
     void clearCombatPools();
+    void drawItemIconScaled(IRender2D& r, uint16_t itemId, const Rect& dst, Color tint = {255, 255, 255, 255}) const;
+    void drawSkillIconScaled(IRender2D& r, int atlasIdx, const Rect& dst, Color tint = {255, 255, 255, 255}) const;
+    static Color itemGradeColor(uint8_t grade, bool onLightParchment = false);
+    static std::string formatItemDisplayName(const ItemStack& st, const GameDatabase& db);
+    void refreshSaveSlotSummaries();
     void renderPauseMenu(IRender2D& r) const;
     bool findSpeakerWorldPos(uint8_t spkType, uint16_t spkId, Vec2& outPos) const;
     static std::vector<std::string> wrapDialogLines(const std::string& text, int maxCols, int maxLines);

@@ -76,6 +76,7 @@ private:
     int evRawX_ = 0;
     int evRawY_ = 0;
     int evSlot_ = 0;
+    int evActiveSlot_ = -1;
     bool evHasPos_ = false;
     bool evTouchDown_ = false;
     bool evPrevTouchDown_ = false;

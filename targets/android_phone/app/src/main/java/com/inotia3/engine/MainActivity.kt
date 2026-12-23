@@ -54,14 +54,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showImporter(statusMsg: String = "Select your legally owned Inotia 3 APK or pre-packed ZIP.") {
+    private fun showImporter(statusMsg: String = "Select your legally owned Inotia 3 APK or pre-packed ZIP.", isRetry: Boolean = false) {
         glView?.onPause()
         glView = null
         setContentView(R.layout.activity_importer)
+        val root = findViewById<View>(R.id.importerRoot)
+        root?.setOnApplyWindowInsetsListener { v, insets ->
+            val cut = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) insets.displayCutout else null
+            val pl = cut?.safeInsetLeft ?: 0
+            val pt = cut?.safeInsetTop ?: 0
+            val pr = cut?.safeInsetRight ?: 0
+            val pb = cut?.safeInsetBottom ?: 0
+            v.setPadding(pl, pt, pr, pb)
+            insets
+        }
         val status = findViewById<TextView>(R.id.tvStatus)
         val btnImport = findViewById<Button>(R.id.btnImport)
         val progress = findViewById<ProgressBar>(R.id.progressBar)
         status.text = statusMsg
+        btnImport.text = if (isRetry) "RETRY IMPORT" else "IMPORT APK / ZIP"
         btnImport.isEnabled = true
         progress.visibility = View.GONE
         btnImport.setOnClickListener {
@@ -90,6 +101,7 @@ class MainActivity : AppCompatActivity() {
                 if (res.success) {
                     startGameAsync()
                 } else {
+                    btnImport.text = "RETRY IMPORT"
                     btnImport.isEnabled = true
                     progress.visibility = View.GONE
                     status.text = res.message

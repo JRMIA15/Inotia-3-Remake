@@ -45,6 +45,7 @@ public:
     bool addDeadMercenary(int mapId, int8_t mercSlot, Vec2 pos);
     bool findDeadMercenary(int mapId, int8_t mercSlot, Vec2& outPos) const;
     bool removeDeadMercenary(int mapId, int8_t mercSlot);
+    void removeDeadMercenaryAnyMap(int8_t mercSlot);
     bool tryPickupNearest(Vec2 heroPos, float radiusPx, GroundDrop& outDrop);
 
     void pushPickupMsg(const std::string& msg, float ttl = 2.0f);

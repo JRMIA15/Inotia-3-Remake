@@ -111,14 +111,20 @@ void InputRgds::pollEvdevTouch(InputState& state) {
             if (evUsesMt_) {
                 if (ev.code == ABS_MT_SLOT) {
                     evSlot_ = ev.value;
-                } else if (evSlot_ == 0) {
-                    if (ev.code == ABS_MT_TRACKING_ID) {
-                        bool down = (ev.value != -1);
-                        if (down && !evTouchDown_) sawDown = true;
-                        if (!down && evTouchDown_) sawUp = true;
-                        evTouchDown_ = down;
+                } else if (ev.code == ABS_MT_TRACKING_ID) {
+                    if (ev.value != -1 && evActiveSlot_ < 0) {
+                        evActiveSlot_ = evSlot_;
+                        if (!evTouchDown_) sawDown = true;
+                        evTouchDown_ = true;
                         changed = true;
-                    } else if (ev.code == ABS_MT_POSITION_X) {
+                    } else if (ev.value == -1 && evSlot_ == evActiveSlot_) {
+                        evActiveSlot_ = -1;
+                        if (evTouchDown_) sawUp = true;
+                        evTouchDown_ = false;
+                        changed = true;
+                    }
+                } else if (evSlot_ == evActiveSlot_ || (evActiveSlot_ < 0 && evSlot_ == 0)) {
+                    if (ev.code == ABS_MT_POSITION_X) {
                         evRawX_ = ev.value;
                         evHasPos_ = true;
                         changed = true;

@@ -30,6 +30,8 @@ struct LearnedSkillInfo {
     uint16_t actId = 0;
     int16_t iconAtlasIdx = -1;
     uint8_t level = 0;
+    uint8_t maxLevel = 1;
+    bool isPassive = false;
     std::string name;
 };
 
@@ -105,6 +107,7 @@ struct LiveMenuCharStats {
     std::string className;
     int level = 0;
     int statPoints = 0;
+    int skillPoints = 0;
     std::array<int, 5> baseStat{};
     std::array<int, 5> bonusStat{};
     std::array<int, 5> totalStat{};
@@ -173,6 +176,68 @@ struct LivePartyMember {
     int worldY = 0;
 };
 
+struct LiveSaveSlotMeta {
+    bool exists = false;
+    int level = 1;
+    int gold = 0;
+    std::string heroName;
+    std::string className;
+    std::string mapName;
+};
+
+struct LiveClassPreview {
+    int classId = 0;
+    int portraitIdx = 0;
+    int starterIconIdx = -1;
+    int str = 0, dex = 0, vit = 0, intel = 0, men = 0;
+    std::string name;
+    std::string starterSkill;
+};
+
+struct LiveCompanionState {
+    bool shopIsStorage = false;
+    int shopTab = 0;
+    int shopCursor = 0;
+    int shopCount = 0;
+    int bagCount = 0;
+    int storageCount = 0;
+    std::string shopTitle;
+    LiveItemSummary shopSelectedItem{};
+    int shopSelectedPrice = 0;
+    int shopCompareSlot = -1;
+    LiveItemSummary shopCompareEquipped{};
+
+    int mixCursor = 0;
+    int mixCount = 0;
+    bool mixCanCraft = false;
+    std::string mixResultName;
+    int16_t mixResultIcon = -1;
+    struct MixIng {
+        std::string name;
+        int16_t icon = -1;
+        int have = 0;
+        int need = 0;
+    };
+    std::array<MixIng, 5> mixIngredients{};
+    int mixIngCount = 0;
+
+    struct WorldRegionRow {
+        int nodeId = 0;
+        int mapId = -1;
+        bool visited = false;
+        bool isCurrent = false;
+        std::string name;
+    };
+    std::vector<WorldRegionRow> worldRegions;
+    int worldFocusNode = 0;
+    bool worldCanWarp = false;
+    std::string worldFocusName;
+
+    int wipeOutCursor = 0;
+    int resurrectionScrolls = 0;
+    uint64_t companionHash = 0;
+};
+
 struct LivePartyState {
     int partySize = 0;
     int activeIndex = 0;
@@ -186,6 +251,11 @@ struct LivePartyState {
     std::array<LivePartyMember, 3> members{};
     std::array<LiveShortcutSlot, 6> slots{};
     std::array<LearnedSkillInfo, 8> learnedSkills{};
+    std::array<LearnedSkillInfo, 8> passiveSkills{};
+    std::array<LiveSaveSlotMeta, 4> saveSlots{};
+    std::array<LiveClassPreview, 6> classPreviews{};
+    int selectedClassId = 0;
+    LiveCompanionState companion{};
     std::vector<LiveQuestEntry> quests;
     uint64_t questStateHash = 0;
     std::vector<LiveMapMarker> mapMarkers;

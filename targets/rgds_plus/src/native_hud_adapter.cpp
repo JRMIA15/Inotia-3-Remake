@@ -37,10 +37,13 @@ void buildNativeHudState(const native::GameApp& app,
         outUi.inSkillEquip = (app.pauseTab() == 2);
     } else if (app.mode() == native::AppMode::Shop) {
         outUi.gameState = 4;
-        outUi.uiViewState = app.shop().isSellMode() ? 2 : 1;
+        outUi.uiViewState = app.shop().tabMode() + 1;
     } else if (app.mode() == native::AppMode::Mixture) {
         outUi.gameState = 5;
         outUi.uiViewState = app.mixture().cursor() + 1;
+    } else if (app.mode() == native::AppMode::WorldMap) {
+        outUi.gameState = 6;
+        outUi.uiViewState = app.worldMapFocusNode() + 1;
     } else if (app.mode() == native::AppMode::Cutscene) {
         outUi.inStoryCutscene = (app.eventVm().activeEventId != 0);
         outUi.cutsceneSkipAvailable = app.eventVm().skippable;
@@ -112,13 +115,44 @@ void buildNativeHudState(const native::GameApp& app,
         outParty.slots[static_cast<size_t>(i)] = std::move(sl);
     }
 
-    // Learned skills for the currently selected menu party member (independent of field leader)
+    // Learned Active & Passive skills for the currently selected menu party member (independent of field leader)
     const auto& menuChar = party[static_cast<size_t>(menuIdx)];
     const auto& cskills = db.activeSkillsForClass(static_cast<uint8_t>(menuChar.classId));
     for (size_t i = 0; i < 8 && i < cskills.size(); ++i) {
         int slv = menuChar.skillLevel(cskills[i].actId);
         outParty.learnedSkills[i] = {slv > 0, cskills[i].actId, static_cast<int16_t>(cskills[i].iconId),
-                                     static_cast<uint8_t>(slv), cskills[i].name};
+                                     static_cast<uint8_t>(slv), std::max<uint8_t>(1, cskills[i].maxLevel),
+                                     false, cskills[i].name};
+    }
+    const auto& pskills = db.passiveSkillsForClass(static_cast<uint8_t>(menuChar.classId));
+    for (size_t i = 0; i < 8 && i < pskills.size(); ++i) {
+        int slv = menuChar.skillLevel(pskills[i].actId);
+        outParty.passiveSkills[i] = {slv > 0, pskills[i].actId, static_cast<int16_t>(pskills[i].iconId),
+                                     static_cast<uint8_t>(slv), std::max<uint8_t>(1, pskills[i].maxLevel),
+                                     true, pskills[i].name};
+    }
+
+    // Cached save slot summaries (no disk I/O per frame)
+    for (int s = 0; s < 4; ++s) {
+        const auto& sum = app.saveSlotSummary(s);
+        outParty.saveSlots[static_cast<size_t>(s)] = {
+            sum.exists, sum.heroLevel, sum.gold, sum.heroName,
+            db.className(sum.heroClassId),
+            db.mapName(static_cast<uint16_t>(sum.mapId))
+        };
+    }
+
+    // Class Select previews when on ClassSelect screen
+    outParty.selectedClassId = app.selectedClassId();
+    if (app.mode() == native::AppMode::ClassSelect) {
+        for (int i = 0; i < 6; ++i) {
+            const auto ci = db.classStarterInfo(i);
+            outParty.classPreviews[static_cast<size_t>(i)] = {
+                i, ci.portraitIdx, db.skillAtlasIndexForAct(ci.starterActId),
+                ci.str, ci.dex, ci.vit, ci.intel, ci.men,
+                ci.name, db.actName(ci.starterActId)
+            };
+        }
     }
 
     // Active buffs: ONLY timed buffs (remainingSec > 0), no passive clutter
@@ -263,6 +297,15 @@ void buildNativeHudState(const native::GameApp& app,
     outParty.menuStats.valid = true;
     outParty.menuStats.className = db.className(me.classId);
     outParty.menuStats.level = me.level;
+    outParty.menuStats.statPoints = me.statPoints;
+    outParty.menuStats.skillPoints = me.skillPoints;
+    outParty.menuCharEffects.clear();
+    for (const auto& b : me.buffs) {
+        if (b.remainingSec <= 0.0f) continue;
+        int remSec = static_cast<int>(std::ceil(b.remainingSec));
+        float ratio = (b.durationSec > 0.0f) ? std::clamp(b.remainingSec / b.durationSec, 0.0f, 1.0f) : 0.0f;
+        outParty.menuCharEffects.push_back({b.name, b.isDebuff, true, remSec, ratio});
+    }
     outParty.menuStats.baseStat = {me.baseStats.str, me.baseStats.dex, me.baseStats.vit, me.baseStats.intel, me.baseStats.men};
     outParty.menuStats.bonusStat = {me.bonusStats.str, me.bonusStats.dex, me.bonusStats.vit, me.bonusStats.intel, me.bonusStats.men};
     for (int k = 0; k < 5; ++k) {
@@ -286,6 +329,13 @@ void buildNativeHudState(const native::GameApp& app,
     hashMix(sh, static_cast<uint64_t>(me.skillPoints));
     for (const auto& ls : outParty.learnedSkills) {
         hashMix(sh, static_cast<uint64_t>(ls.learned ? ls.level : 0));
+    }
+    for (const auto& ls : outParty.passiveSkills) {
+        hashMix(sh, static_cast<uint64_t>(ls.learned ? ls.level : 0));
+    }
+    for (const auto& ef : outParty.menuCharEffects) {
+        hashStr(sh, ef.name);
+        hashMix(sh, static_cast<uint64_t>(ef.remainingSec));
     }
     outParty.menuStatsHash = sh;
 
@@ -348,7 +398,137 @@ void buildNativeHudState(const native::GameApp& app,
         if (!present[static_cast<size_t>(i)]) continue;
         hashMix(ph, static_cast<uint64_t>(party[static_cast<size_t>(i)].aiMode));
     }
+    outParty.reserveMercs.clear();
+    const auto& rslots = app.mercenaries().reserveSlots();
+    for (int ri = 0; ri < static_cast<int>(native::MercenaryManager::kMaxReserveSlots); ++ri) {
+        const auto& rm = rslots[static_cast<size_t>(ri)];
+        if (!rm.occupied) continue;
+        outParty.reserveMercs.push_back({ri, rm.entity.classId, rm.entity.level, rm.entity.portraitIdx,
+                                         false, -1, rm.entity.name, db.className(rm.entity.classId)});
+        hashMix(ph, static_cast<uint64_t>(ri));
+        hashMix(ph, static_cast<uint64_t>(rm.entity.level));
+    }
     outParty.menuPartyHash = ph;
+
+    // Companion deck state (populated only for the currently active non-field mode)
+    auto& comp = outParty.companion;
+    uint64_t ch = 14695981039346656037ULL;
+    if (app.mode() == native::AppMode::Shop) {
+        const auto& shObj = app.shop();
+        comp.shopIsStorage = shObj.isStorageMode();
+        comp.shopTab = shObj.tabMode();
+        comp.shopCursor = shObj.cursor();
+        comp.bagCount = static_cast<int>(inv.bag.size());
+        comp.storageCount = static_cast<int>(inv.storage.size());
+        comp.shopTitle = comp.shopIsStorage ? "Storage Box" : db.npcName(shObj.npcId());
+        comp.shopCount = comp.shopIsStorage
+            ? (comp.shopTab == 0 ? comp.bagCount : comp.storageCount)
+            : (comp.shopTab == 0 ? static_cast<int>(shObj.catalogCount()) : comp.bagCount);
+        if (comp.shopCursor >= 0 && comp.shopCursor < comp.shopCount) {
+            uint16_t itemId = 0;
+            uint8_t optCnt = 0, ench = 0;
+            if (comp.shopIsStorage) {
+                const auto& st = (comp.shopTab == 0) ? inv.bag[static_cast<size_t>(comp.shopCursor)]
+                                                     : inv.storage[static_cast<size_t>(comp.shopCursor)];
+                itemId = st.itemId; optCnt = st.optionCount; ench = st.enchantLevel;
+            } else if (comp.shopTab == 0) {
+                const auto& slot = shObj.catalogSlot(static_cast<size_t>(comp.shopCursor));
+                itemId = slot.itemId;
+                comp.shopSelectedPrice = slot.buyPrice;
+            } else {
+                const auto& st = inv.bag[static_cast<size_t>(comp.shopCursor)];
+                itemId = st.itemId; optCnt = st.optionCount; ench = st.enchantLevel;
+                comp.shopSelectedPrice = (comp.shopTab == 1)
+                    ? db.itemSellPrice(itemId, optCnt, ench)
+                    : (itemId == 34u ? native::ShopSession::kRepairFlatPrice : 0);
+            }
+            if (itemId > 0) {
+                int d = 0, md = 0;
+                int pwr = db.itemBasePower(itemId, d, md);
+                comp.shopSelectedItem.present = true;
+                comp.shopSelectedItem.itemId = itemId;
+                comp.shopSelectedItem.iconAtlasIdx = static_cast<int16_t>(db.itemIconId(itemId));
+                comp.shopSelectedItem.equipSlot = db.itemEquipSlot(itemId);
+                comp.shopSelectedItem.equipLevel = db.itemReqLevel(itemId);
+                comp.shopSelectedItem.minDmg = pwr;
+                comp.shopSelectedItem.maxDmg = pwr;
+                comp.shopSelectedItem.def = d;
+                comp.shopSelectedItem.magDef = md;
+                comp.shopSelectedItem.name = db.itemName(itemId);
+                if (ench > 0) comp.shopSelectedItem.name += " +" + std::to_string(ench);
+                const int eqSlot = comp.shopSelectedItem.equipSlot;
+                if (eqSlot >= 0 && eqSlot < 8) {
+                    comp.shopCompareSlot = eqSlot;
+                    uint16_t eid = inv.equipped[static_cast<size_t>(activeIdx)][static_cast<size_t>(eqSlot)];
+                    if (eid > 0) {
+                        int ed = 0, emd = 0;
+                        int ep = db.itemBasePower(eid, ed, emd);
+                        comp.shopCompareEquipped.present = true;
+                        comp.shopCompareEquipped.itemId = eid;
+                        comp.shopCompareEquipped.minDmg = ep;
+                        comp.shopCompareEquipped.maxDmg = ep;
+                        comp.shopCompareEquipped.def = ed;
+                        comp.shopCompareEquipped.magDef = emd;
+                        comp.shopCompareEquipped.name = db.itemName(eid);
+                    }
+                }
+            }
+        }
+        hashMix(ch, static_cast<uint64_t>(comp.shopIsStorage));
+        hashMix(ch, static_cast<uint64_t>(comp.shopTab));
+        hashMix(ch, static_cast<uint64_t>(comp.shopCursor));
+        hashMix(ch, static_cast<uint64_t>(comp.shopCount));
+        hashMix(ch, static_cast<uint64_t>(inv.gold));
+    } else if (app.mode() == native::AppMode::Mixture) {
+        const auto& mx = app.mixture();
+        comp.mixCursor = mx.cursor();
+        comp.mixCount = static_cast<int>(mx.recipeCount());
+        if (comp.mixCount > 0 && comp.mixCursor >= 0 && comp.mixCursor < comp.mixCount) {
+            const auto rec = db.mixtureRecipe(mx.recipeIdAt(static_cast<size_t>(comp.mixCursor)));
+            comp.mixCanCraft = mx.canCraft(comp.mixCursor, inv, db);
+            comp.mixResultName = db.itemName(rec.resultItemId);
+            comp.mixResultIcon = static_cast<int16_t>(db.itemIconId(rec.resultItemId));
+            comp.mixIngCount = 0;
+            for (int s = 0; s < 5; ++s) {
+                const auto& ing = rec.ingredients[static_cast<size_t>(s)];
+                if (ing.itemId <= 0 || ing.count == 0) continue;
+                comp.mixIngredients[static_cast<size_t>(comp.mixIngCount++)] = {
+                    db.itemName(static_cast<uint16_t>(ing.itemId)),
+                    static_cast<int16_t>(db.itemIconId(static_cast<uint16_t>(ing.itemId))),
+                    inv.itemCount(static_cast<uint16_t>(ing.itemId)),
+                    static_cast<int>(ing.count)
+                };
+            }
+        }
+        hashMix(ch, static_cast<uint64_t>(comp.mixCursor));
+        hashMix(ch, static_cast<uint64_t>(comp.mixCount));
+        hashMix(ch, comp.mixCanCraft ? 1ULL : 0ULL);
+    } else if (app.mode() == native::AppMode::WorldMap) {
+        comp.worldFocusNode = app.worldMapFocusNode();
+        const auto foc = db.worldMapNode(static_cast<uint8_t>(comp.worldFocusNode));
+        comp.worldFocusName = foc.name.empty() ? ("Region " + std::to_string(comp.worldFocusNode)) : foc.name;
+        comp.worldCanWarp = app.isMapVisited(foc.targetMapId);
+        const size_t nCnt = db.worldMapNodeCount();
+        for (size_t i = 0; i < nCnt; ++i) {
+            const auto node = db.worldMapNode(static_cast<uint8_t>(i));
+            const bool vis = app.isMapVisited(node.targetMapId);
+            const bool here = (node.targetMapId == outParty.mapId);
+            if (vis || here || static_cast<int>(i) == comp.worldFocusNode) {
+                comp.worldRegions.push_back({
+                    static_cast<int>(i), node.targetMapId, vis, here,
+                    node.name.empty() ? ("Region " + std::to_string(i)) : node.name
+                });
+            }
+        }
+        hashMix(ch, static_cast<uint64_t>(comp.worldFocusNode));
+        hashMix(ch, static_cast<uint64_t>(comp.worldRegions.size()));
+    } else if (app.mode() == native::AppMode::GameOver) {
+        comp.wipeOutCursor = app.wipeOutCursor();
+        comp.resurrectionScrolls = inv.itemCount(native::GameApp::kResurrectionScrollItemId);
+        hashMix(ch, static_cast<uint64_t>(comp.wipeOutCursor));
+        hashMix(ch, static_cast<uint64_t>(comp.resurrectionScrolls));
+    }
+    comp.companionHash = ch;
 }
 
 } // namespace inotia3

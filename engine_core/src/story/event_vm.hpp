@@ -29,6 +29,9 @@ struct EventCallbacks {
     std::function<void(uint8_t bgmId)> onPlayBgm;
     std::function<void()> onStopBgm;
     std::function<void(uint16_t sfxId)> onPlaySfx;
+    std::function<void(int weatherKind)> onWeatherOp;
+    std::function<void(int goldDelta)> onGoldOp;
+    std::function<void()> onPartyFullHeal;
     std::function<void(int tileX, int tileY)> onMoveHero;
     std::function<void(int tileX, int tileY)> onSetCameraTile;
     std::function<void(uint8_t actorType, uint16_t actorId)> onFocusActor;
@@ -62,6 +65,8 @@ struct EventCallbacks {
     std::function<void(uint8_t actorType, uint16_t actorId, int level)> onActorSetLevel;
     std::function<void(const std::string& tipText)> onShowTip;
     std::function<void(uint8_t actorType, uint16_t actorId, uint16_t effectId)> onAddEffect;
+    std::function<void(int frames)> onWaitFrames;
+    std::function<bool()> isPrologueActive;
     std::function<bool(uint16_t questId)> isQuestActive;
     std::function<bool(uint16_t questId)> isQuestCompleted;
     std::function<uint8_t(uint16_t questId)> getQuestState;
@@ -76,6 +81,7 @@ public:
     bool active = false;
     bool skippable = true;
     bool isCenterNarration = false;
+    bool waitingForTimer = false;
     int activePortraitIdx = 0;
     uint8_t activeSpeakerType = 255; // 0=Hero, 1=Monster, 2=NPC, 255=none
     uint16_t activeSpeakerId = 0;
@@ -95,6 +101,7 @@ public:
     void startCutscene(const std::string& who, const std::string& text, bool canSkip = true,
                        uint8_t spkType = 255, uint16_t spkId = 0);
     void advanceDialog(const GameDatabase& db, const EventCallbacks& cb);
+    void resumeAfterWait(const GameDatabase& db, const EventCallbacks& cb);
     void selectChoice(int choiceIdx, const GameDatabase& db, const EventCallbacks& cb);
     void skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb);
     void setFlag(uint16_t flagId) { flags.insert(flagId); }

@@ -54,21 +54,6 @@ private:
     int nextSfx_ = 10;
 };
 
-void fillRect(SDL_Renderer* r, int x, int y, int w, int h, uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca = 255) {
-    SDL_SetRenderDrawColor(r, cr, cg, cb, ca);
-    SDL_Rect rc{x, y, w, h};
-    SDL_RenderFillRect(r, &rc);
-}
-
-void drawBox(SDL_Renderer* r, int x, int y, int w, int h,
-             uint8_t br, uint8_t bg, uint8_t bb,
-             uint8_t fr, uint8_t fg, uint8_t fb) {
-    fillRect(r, x, y, w, h, br, bg, bb);
-    SDL_SetRenderDrawColor(r, fr, fg, fb, 255);
-    SDL_Rect rc{x, y, w, h};
-    SDL_RenderDrawRect(r, &rc);
-}
-
 void loadBindings(const std::string& path, inotia3::ButtonSkillBindings& b) {
     std::ifstream ifs(path);
     if (!ifs) return;
@@ -143,7 +128,10 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
                               int mapListScroll,
                               int pauseTabIdx,
                               int selEquipSlot,
-                              int languageId) {
+                              int languageId,
+                              int skillPane = 0,
+                              int worldListScroll = 0,
+                              int mercSwapTargetSlot = 1) {
     uint64_t h = 14695981039346656037ULL;
     auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ULL; };
     mix(static_cast<uint64_t>(appMode));
@@ -163,11 +151,22 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
     mix(static_cast<uint64_t>(selSkill));
     mix(static_cast<uint64_t>(pressedId));
     mix(static_cast<uint64_t>(delConfirmSlot));
+    mix(static_cast<uint64_t>(skillPane));
+    mix(static_cast<uint64_t>(worldListScroll));
+    mix(static_cast<uint64_t>(mercSwapTargetSlot));
+    mix(p.companion.companionHash);
     mix(critBlinkOn ? 1ULL : 0ULL);
     mix(static_cast<uint64_t>(b.slotForX | (b.slotForY << 4) | (b.slotForR2 << 8)));
     for (bool ex : slotExists) mix(ex ? 1ULL : 0ULL);
+    for (const auto& sm : p.saveSlots) {
+        mix(sm.exists ? 1ULL : 0ULL);
+        mix(static_cast<uint64_t>(sm.level));
+        mix(static_cast<uint64_t>(sm.gold));
+    }
     for (unsigned char c : toast) mix(c);
-    if (appMode == inotia3::native::AppMode::Title || appMode == inotia3::native::AppMode::ClassSelect) {
+    if (appMode == inotia3::native::AppMode::Title || appMode == inotia3::native::AppMode::ClassSelect ||
+        mode == inotia3::BottomScreenMode::ShopDeck || mode == inotia3::BottomScreenMode::MixtureDeck ||
+        mode == inotia3::BottomScreenMode::WorldMapDeck || mode == inotia3::BottomScreenMode::GameOverDeck) {
         return h;
     }
     if (overlayView == static_cast<int>(inotia3::BottomOverlayView::QuestLogPanel)) {
@@ -353,40 +352,55 @@ int main(int argc, char** argv) {
 
         BottomScreenMode botMode = BottomScreenMode::CommandDeck;
         bool inPause = (app.mode() == native::AppMode::PauseMenu);
-        if (app.mode() == native::AppMode::Cutscene) botMode = BottomScreenMode::CutsceneDeck;
+        if (app.mode() == native::AppMode::Title) botMode = BottomScreenMode::TitleDeck;
+        else if (app.mode() == native::AppMode::ClassSelect) botMode = BottomScreenMode::ClassSelectDeck;
+        else if (app.mode() == native::AppMode::Cutscene) botMode = BottomScreenMode::CutsceneDeck;
         else if (inPause) botMode = BottomScreenMode::MenuDeck;
+        else if (app.mode() == native::AppMode::Shop) botMode = BottomScreenMode::ShopDeck;
+        else if (app.mode() == native::AppMode::Mixture) botMode = BottomScreenMode::MixtureDeck;
+        else if (app.mode() == native::AppMode::WorldMap) botMode = BottomScreenMode::WorldMapDeck;
+        else if (app.mode() == native::AppMode::GameOver) botMode = BottomScreenMode::GameOverDeck;
 
-        // Handle 2nd-screen touch
-        if (app.mode() == native::AppMode::Title && st.touchJustPressed) {
-            int tx = st.touchX, ty = st.touchY;
-            if (tx >= 262 && tx <= 762 && ty >= 220 && ty <= 330) {
-                app.setMode(native::AppMode::ClassSelect);
-            } else if (ty >= 380 && ty <= 500 && tx >= 40 && tx <= 984) {
-                int sIdx = std::clamp((tx - 40) / 236, 0, 3);
-                if (app.slotExists(sIdx) && app.loadSlot(sIdx)) {
-                    showToast("Loaded Slot " + std::to_string(sIdx + 1));
-                }
-            } else if (tx >= 262 && tx <= 762 && ty >= 560 && ty <= 640) {
-                int next = (static_cast<int>(screen.graphicsScaleMode()) + 1) % 4;
-                screen.setGraphicsScaleMode(static_cast<GraphicsScaleMode>(next));
-                saveDisplayScale(displayCfgPath, next);
-            }
-        } else if (app.mode() == native::AppMode::ClassSelect && st.touchJustPressed) {
-            int tx = st.touchX, ty = st.touchY;
-            if (ty >= 100 && ty <= 510 && tx >= 40 && tx <= 988) {
-                int col = std::clamp((tx - 40) / 316, 0, 2);
-                int row = std::clamp((ty - 100) / 210, 0, 1);
-                app.selectClass(row * 3 + col);
-            } else if (ty >= 560 && ty <= 660) {
-                if (tx < 512) app.setMode(native::AppMode::Title);
-                else app.startNewGame(app.selectedClassId());
-            }
-        } else if (app.mode() != native::AppMode::Title && app.mode() != native::AppMode::ClassSelect) {
+        // Handle 2nd-screen touch via unified HudBottom (Carnia Grimoire)
+        {
             BottomHudAction act = hudBottom.handleTouch(
                 st, app.worldMap().data(), botMode,
                 app.mode() == native::AppMode::Gameplay, inPause,
                 activeSaveSlot, slotExists, &partyState, app.pauseTab());
 
+            if (act.titleNewGame) { app.setMode(native::AppMode::ClassSelect); hudMutated = true; }
+            if (act.titleLoadSlot >= 0 && app.slotExists(act.titleLoadSlot) && app.loadSlot(act.titleLoadSlot)) {
+                showToast("Loaded Slot " + std::to_string(act.titleLoadSlot + 1));
+                hudMutated = true;
+            }
+            if (act.selectClassId >= 0) { app.selectClass(act.selectClassId); hudMutated = true; }
+            if (act.confirmStartClass) { app.startNewGame(app.selectedClassId()); hudMutated = true; }
+            if (act.classSelectBack) { app.setMode(native::AppMode::Title); hudMutated = true; }
+            if (act.openFullMap) { app.openWorldMap(); hudMutated = true; }
+            if (act.openHelpGuide) { hudBottom.openHelpGuide(); hudMutated = true; }
+            if (act.menuConfirm) { in.attack = true; hudMutated = true; }
+            if (act.setShopTab >= 0) { app.setShopTab(act.setShopTab); hudMutated = true; }
+            if (act.shopConfirm) { app.triggerShopPrimaryAction(false); hudMutated = true; }
+            if (act.shopEnchant) { app.triggerShopPrimaryAction(true); hudMutated = true; }
+            if (act.mixCraft) { app.triggerMixtureCraft(); hudMutated = true; }
+            if (act.selectWorldNode >= 0) { app.setWorldMapFocus(act.selectWorldNode); hudMutated = true; }
+            if (act.worldWarp) { app.triggerWorldMapWarp(); hudMutated = true; }
+            if (act.gameOverTitle) { app.handleWipeOutAction(false); hudMutated = true; }
+            if (act.gameOverResurrect) { app.handleWipeOutAction(true); hudMutated = true; }
+            if (act.learnSkillActId >= 0) {
+                if (app.learnOrUpgradeSkill(app.menuCharIdx(), static_cast<uint16_t>(act.learnSkillActId))) {
+                    showToast("Skill upgraded");
+                } else {
+                    showToast("Req level or SP not met");
+                }
+                hudMutated = true;
+            }
+            if (act.swapReserveSlot >= 0) {
+                if (app.swapReserveMercenary(act.swapReserveSlot, hudBottom.mercSwapTargetSlot())) {
+                    showToast("Mercenary swapped");
+                }
+                hudMutated = true;
+            }
             if (act.switchPartyIndex >= 0) app.switchPartyMember(act.switchPartyIndex);
             if (act.selectMenuChar >= 0) app.setMenuCharIdx(act.selectMenuChar);
             if (act.castSlotIndex >= 0) app.castShortcutSlot(act.castSlotIndex);
@@ -412,7 +426,8 @@ int main(int argc, char** argv) {
             }
             if (act.safeBack) {
                 if (hudBottom.overlayView() != BottomOverlayView::None) hudBottom.closeOverlay();
-                else if (app.mode() == native::AppMode::PauseMenu) app.setMode(native::AppMode::Gameplay);
+                else app.closeActiveOverlayMode();
+                hudMutated = true;
             }
             if (act.togglePage) app.toggleShortcutPage();
             if (act.toggleFastForward) {
@@ -483,8 +498,15 @@ int main(int argc, char** argv) {
             buildNativeHudState(app, partyState, uiSnap);
         }
         inPause = (app.mode() == native::AppMode::PauseMenu);
-        botMode = (app.mode() == native::AppMode::Cutscene) ? BottomScreenMode::CutsceneDeck
-                : (inPause ? BottomScreenMode::MenuDeck : BottomScreenMode::CommandDeck);
+        botMode = BottomScreenMode::CommandDeck;
+        if (app.mode() == native::AppMode::Title) botMode = BottomScreenMode::TitleDeck;
+        else if (app.mode() == native::AppMode::ClassSelect) botMode = BottomScreenMode::ClassSelectDeck;
+        else if (app.mode() == native::AppMode::Cutscene) botMode = BottomScreenMode::CutsceneDeck;
+        else if (inPause) botMode = BottomScreenMode::MenuDeck;
+        else if (app.mode() == native::AppMode::Shop) botMode = BottomScreenMode::ShopDeck;
+        else if (app.mode() == native::AppMode::Mixture) botMode = BottomScreenMode::MixtureDeck;
+        else if (app.mode() == native::AppMode::WorldMap) botMode = BottomScreenMode::WorldMapDeck;
+        else if (app.mode() == native::AppMode::GameOver) botMode = BottomScreenMode::GameOverDeck;
 
         const bool visualTick = hudBottom.tickVisualState(frameStart, partyState);
         const uint64_t curHash = computeBottomHudHash(
@@ -495,64 +517,17 @@ int main(int argc, char** argv) {
             static_cast<int>(hudBottom.overlayView()), static_cast<int>(screen.graphicsScaleMode()),
             hudBottom.selectedQuestIdx(), hudBottom.questScrollLine(), hudBottom.questListScroll(),
             hudBottom.selectedMapMarker(), hudBottom.mapListScroll(), app.pauseTab(),
-            hudBottom.selectedEquipSlot(), app.languageId());
+            hudBottom.selectedEquipSlot(), app.languageId(),
+            hudBottom.skillPane(), hudBottom.worldListScroll(), hudBottom.mercSwapTargetSlot());
 
         if ((firstBotDraw || curHash != lastBotHash || visualTick) && screen.canPresentBottom()) {
             SDL_Renderer* br = screen.bottomRenderer();
             if (br) {
-                if (app.mode() == native::AppMode::Title) {
-                    fillRect(br, 0, 0, 1024, 768, 20, 17, 15);
-                    drawBox(br, 24, 24, 976, 720, 26, 22, 19, 148, 131, 107);
-                    BitmapText::drawCentered(br, 512, 86, 4, "INOTIA 3", 229, 169, 60);
-                    BitmapText::drawCentered(br, 512, 134, 2, "Children of Carnia", 245, 236, 216);
-                    drawBox(br, 262, 220, 500, 110, 229, 169, 60, 245, 236, 216);
-                    BitmapText::drawCentered(br, 512, 260, 3, "NEW GAME", 20, 17, 15);
-                    for (int i = 0; i < 4; ++i) {
-                        bool exists = slotExists[static_cast<size_t>(i)];
-                        int bx = 40 + i * 236;
-                        drawBox(br, bx, 380, 224, 120, exists ? 45 : 30, exists ? 38 : 26, exists ? 32 : 22,
-                                exists ? 229 : 110, exists ? 169 : 98, exists ? 60 : 84);
-                        char sbuf[32];
-                        std::snprintf(sbuf, sizeof(sbuf), "Slot %d", i + 1);
-                        BitmapText::drawCentered(br, bx + 112, 412, 2, sbuf, 245, 236, 216);
-                        BitmapText::drawCentered(br, bx + 112, 452, 2, exists ? "Load" : "Empty",
-                                                 exists ? 110 : 140, exists ? 230 : 130, exists ? 130 : 120);
-                    }
-                    int scIdx = std::clamp(static_cast<int>(screen.graphicsScaleMode()), 0, 3);
-                    drawBox(br, 262, 560, 500, 80, 45, 38, 32, 148, 131, 107);
-                    BitmapText::drawCentered(br, 512, 590, 2, std::string("Display: ") + kScaleLabels[scIdx], 245, 236, 216);
-                } else if (app.mode() == native::AppMode::ClassSelect) {
-                    fillRect(br, 0, 0, 1024, 768, 20, 17, 15);
-                    BitmapText::drawCentered(br, 512, 34, 3, "Choose Your Class", 229, 169, 60);
-                    for (int i = 0; i < 6; ++i) {
-                        int col = i % 3, row = i / 3;
-                        int bx = 40 + col * 316, by = 100 + row * 210;
-                        bool sel = (i == app.selectedClassId());
-                        auto ci = app.database().classStarterInfo(i);
-                        drawBox(br, bx, by, 300, 192, sel ? 62 : 33, sel ? 48 : 28, sel ? 34 : 24,
-                                sel ? 229 : 148, sel ? 169 : 131, sel ? 60 : 107);
-                        uiAssets.drawMiniPortrait(br, ci.portraitIdx, true, SDL_Rect{bx + 12, by + 26, 96, 112});
-                        BitmapText::draw(br, bx + 118, by + 22, 2, ci.name.substr(0, 11), sel ? 229 : 245, sel ? 169 : 236, sel ? 60 : 216);
-                        char sbuf[48];
-                        std::snprintf(sbuf, sizeof(sbuf), "STR:%d DEX:%d", ci.str, ci.dex);
-                        BitmapText::draw(br, bx + 118, by + 58, 1, sbuf, 220, 210, 195);
-                        std::snprintf(sbuf, sizeof(sbuf), "VIT:%d INT:%d", ci.vit, ci.intel);
-                        BitmapText::draw(br, bx + 118, by + 76, 1, sbuf, 220, 210, 195);
-                        std::snprintf(sbuf, sizeof(sbuf), "MEN:%d", ci.men);
-                        BitmapText::draw(br, bx + 118, by + 94, 1, sbuf, 220, 210, 195);
-                        BitmapText::draw(br, bx + 14, by + 156, 1, app.database().actName(ci.starterActId).substr(0, 22), 110, 210, 235);
-                    }
-                    drawBox(br, 40, 560, 440, 100, 45, 38, 32, 148, 131, 107);
-                    BitmapText::drawCentered(br, 260, 598, 3, "Back (B)", 245, 236, 216);
-                    drawBox(br, 544, 560, 440, 100, 229, 169, 60, 245, 236, 216);
-                    BitmapText::drawCentered(br, 764, 598, 3, "Start Story (A)", 20, 17, 15);
-                } else {
-                    hudBottom.render(br, minimap, app.worldMap().data(), partyState, uiSnap, bindings,
-                                     botMode, ffSpeed, screen.isDualWindow(), statusToast, &uiAssets,
-                                     activeSaveSlot, slotExists, app.pauseTab() == 2, inPause,
-                                     screen.isSwapped(), static_cast<int>(screen.graphicsScaleMode()),
-                                     app.languageId());
-                }
+                hudBottom.render(br, minimap, app.worldMap().data(), partyState, uiSnap, bindings,
+                                 botMode, ffSpeed, screen.isDualWindow(), statusToast, &uiAssets,
+                                 activeSaveSlot, slotExists, app.pauseTab() == 2, inPause,
+                                 screen.isSwapped(), static_cast<int>(screen.graphicsScaleMode()),
+                                 app.languageId());
             }
             screen.presentBottom();
             lastBotHash = curHash;

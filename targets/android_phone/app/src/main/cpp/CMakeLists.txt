@@ -15,6 +15,7 @@ add_library(inotia3_android SHARED
     gpu_2d_renderer.cpp
     gpu_ui_assets.cpp
     android_render2d.cpp
+    android_hud.cpp
     android_engine.cpp
     jni_bridge.cpp
 )

@@ -139,8 +139,11 @@ void GameDatabase::rebuildTextCaches() {
         }
     }
 
-    // Tables 32 (SKILLTRAINBASE) + 25 (ACTDATABASE) -> active skills per class (0..5)
+    // Tables 32 (SKILLTRAINBASE) + 25 (ACTDATABASE) -> active + passive skills per class (0..5)
+    // 1:1 with SKILLUI_MakeInfoEx @0x0b0540 (tr[2]: 0=active, 1=passive)
     for (auto& vec : classSkills_) vec.clear();
+    for (auto& vec : classPassiveSkills_) vec.clear();
+    for (auto& vec : classAllSkills_) vec.clear();
     skillAtlasByActId_.clear();
     const GameTable* tTrain = table(TableId::SKILLTRAINBASE);
     const GameTable* tAct = table(TableId::ACTDATABASE);
@@ -149,6 +152,7 @@ void GameDatabase::rebuildTextCaches() {
             const uint8_t* tr = &tTrain->data[static_cast<size_t>(r) * tTrain->rowSize];
             uint8_t cls = tr[0];
             uint8_t actId = tr[1];
+            uint8_t trainCategory = tr[2];
             uint8_t unlockLvl = tr[4];
             uint8_t slotInClass = tr[8];
             if (cls < 6 && slotInClass < 16) {
@@ -164,14 +168,17 @@ void GameDatabase::rebuildTextCaches() {
             sk.maxLevel = tr[5] > 0 ? tr[5] : 15;
             sk.stepLevel = tr[7] > 0 ? tr[7] : 3;
             sk.trainId = static_cast<int8_t>(r);
-            sk.isPassive = (actType == 0);
+            sk.isPassive = (trainCategory != 0 || actType == 0);
             sk.iconId = (slotInClass < 16) ? static_cast<uint16_t>((cls << 4) | (slotInClass & 0x0Fu)) : 0u;
             sk.name = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(ar)));
             uint16_t rawCd = (tAct->rowSize >= 16) ? readU16LE(ar + 14) : 0;
-            sk.cooldownSec = rawCd > 0 ? std::max(0.5f, static_cast<float>(rawCd)) : 3.0f;
-            if (actType != 0) {
-                sk.mpCost = evalActManaCost(actId, 1);
-                if (!sk.name.empty()) {
+            sk.cooldownSec = sk.isPassive ? 0.0f : (rawCd > 0 ? std::max(0.5f, static_cast<float>(rawCd)) : 3.0f);
+            sk.mpCost = sk.isPassive ? 0 : evalActManaCost(actId, 1);
+            if (!sk.name.empty()) {
+                classAllSkills_[cls].push_back(sk);
+                if (sk.isPassive) {
+                    classPassiveSkills_[cls].push_back(std::move(sk));
+                } else {
                     classSkills_[cls].push_back(std::move(sk));
                 }
             }
@@ -252,6 +259,48 @@ const GameTable* GameDatabase::table(TableId id) const {
 const std::vector<SkillInfo>& GameDatabase::activeSkillsForClass(uint8_t classId) const {
     static const std::vector<SkillInfo> kEmpty;
     return classId < classSkills_.size() ? classSkills_[classId] : kEmpty;
+}
+
+const std::vector<SkillInfo>& GameDatabase::passiveSkillsForClass(uint8_t classId) const {
+    static const std::vector<SkillInfo> kEmpty;
+    return classId < classPassiveSkills_.size() ? classPassiveSkills_[classId] : kEmpty;
+}
+
+const std::vector<SkillInfo>& GameDatabase::allSkillsForClass(uint8_t classId) const {
+    static const std::vector<SkillInfo> kEmpty;
+    return classId < classAllSkills_.size() ? classAllSkills_[classId] : kEmpty;
+}
+
+BuffEffectSummary GameDatabase::evalPassiveSkillBonus(uint16_t actId, int skillLevel) const {
+    BuffEffectSummary out{};
+    if (skillLevel <= 0) return out;
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    const GameTable* tActUnit = table(TableId::ACTUNITBASE);
+    if (!tAct || !tActUnit || actId >= tAct->rowCount || tAct->rowSize < 19 || tActUnit->rowSize < 4) {
+        return out;
+    }
+    const uint8_t* ar = &tAct->data[static_cast<size_t>(actId) * tAct->rowSize];
+    const uint16_t uStart = readU16LE(ar + 16);
+    const uint8_t uCnt = ar[18];
+    for (uint8_t j = 0; j < uCnt; ++j) {
+        const uint32_t uidx = static_cast<uint32_t>(uStart) + j;
+        if (uidx >= tActUnit->rowCount) break;
+        const uint8_t* ur = &tActUnit->data[static_cast<size_t>(uidx) * tActUnit->rowSize];
+        if (ur[0] == 2u || ur[0] == 10u || ur[0] == 11u) {
+            const uint8_t buffId = ur[3];
+            if (buffId > 0u) {
+                BuffEffectSummary be = evalBuffEffect(buffId, skillLevel);
+                out.atkPct += be.atkPct;
+                out.defPct += be.defPct;
+                out.critBonus += be.critBonus;
+                out.evadeBonus += be.evadeBonus;
+                out.flatHp += be.flatHp;
+                out.flatMp += be.flatMp;
+            }
+        }
+        // UNVERIFIED: non-buff passive ACTUNITBASE opcodes are left as 0 rather than guessed.
+    }
+    return out;
 }
 
 std::string GameDatabase::className(int classId) const {
@@ -977,17 +1026,25 @@ QuestRewardInfo GameDatabase::questRewards(uint16_t questId) const {
             }
         }
     }
-    const GameTable* tL = table(TableId::QUESTLINKBASE);
-    if (tL && tL->rowSize >= 5) {
-        for (uint32_t i = 0; i < tL->rowCount; ++i) {
-            const uint8_t* r = tL->data.data() + static_cast<size_t>(i) * tL->rowSize;
-            if (readU16LE(r + 0) == questId) {
-                info.nextQuestId = readU16LE(r + 2);
-                break;
-            }
+    // 1:1 with QUESTSYSTEM_IsReadyToBegin @0x09a7c8: QUESTLINKBASE[+2] is prerequisite quest ID,
+    // NOT a next quest to auto-accept.
+    info.nextQuestId = 0;
+    return info;
+}
+
+std::string GameDatabase::npcGreetingText(uint16_t npcId) const {
+    // 1:1 with NPCSYSTEM_CheckFunctionDisplay @0x09869c & NPCSYSTEM_MakeFunctionList @0x0988cc
+    // NPCDESCBASE (Table 49): u16[+0] npcId, u16[+2] textId
+    const GameTable* t = table(TableId::NPCDESCBASE);
+    if (!t || t->rowSize < 4) return {};
+    for (uint32_t i = 0; i < t->rowCount; ++i) {
+        const uint8_t* r = t->data.data() + static_cast<size_t>(i) * t->rowSize;
+        if (readU16LE(r + 0) == npcId) {
+            const uint16_t tid = readU16LE(r + 2);
+            return textString(tid);
         }
     }
-    return info;
+    return {};
 }
 
 NpcDataInfo GameDatabase::npcInfo(uint16_t npcId) const {
@@ -1355,14 +1412,14 @@ std::vector<MonsterDropEntry> GameDatabase::monsterDropTable(uint16_t monId) con
 }
 
 std::vector<MonsterSkillEntry> GameDatabase::monsterSkillsFor(uint16_t monId) const {
-    // MONDATABASE[monId][+0x1c] -> MONSKILLTYPEBASE[+0/+2] -> MONSKILLBASE[+0] actId
-    // UNVERIFIED: MONSKILLBASE[+1..+8] cooldown/chance sub-columns not individually disassembled
+    // 1:1 CHARBOSS_ProcessAIOnCombat @ 0x08149c..0x081614:
+    // MONDATABASE[monId][+0x1c] -> MONSKILLTYPEBASE[+0/+2] -> MONSKILLBASE (+0 actId, +2 delayTicks, +6 shoutTextId, +8 shoutFlag)
     std::vector<MonsterSkillEntry> out;
     const GameTable* tMon = table(TableId::MONDATABASE);
     const GameTable* tType = table(TableId::MONSKILLTYPEBASE);
     const GameTable* tSkill = table(TableId::MONSKILLBASE);
     if (!tMon || !tType || !tSkill || monId >= tMon->rowCount || tMon->rowSize < 0x1d ||
-        tType->rowSize < 3 || tSkill->rowSize < 1) {
+        tType->rowSize < 3 || tSkill->rowSize < 9) {
         return out;
     }
     const int8_t skillTypeId = static_cast<int8_t>(
@@ -1378,8 +1435,9 @@ std::vector<MonsterSkillEntry> GameDatabase::monsterSkillsFor(uint16_t monId) co
         if (sr[0] == 0) continue;
         MonsterSkillEntry entry;
         entry.actId = sr[0];
-        entry.cooldownSec = 4;
-        entry.chancePct = 50;
+        entry.delayTicks = sr[2];
+        entry.shoutTextId = readU16LE(sr + 6);
+        entry.shoutFlag = sr[8];
         out.push_back(entry);
     }
     return out;
@@ -1512,6 +1570,31 @@ std::vector<uint16_t> GameDatabase::dealItemsForNpc(uint16_t npcId) const {
     return out;
 }
 
+std::vector<uint8_t> GameDatabase::npcFuncIds(uint16_t npcId) const {
+    // 1:1 NPCSYSTEM_MakeFunctionList @ 0x098ac2: NPCFUNCLINKBASE (Table 48: u16[+0] npcId, u8[+2] funcId)
+    std::vector<uint8_t> out;
+    const GameTable* tLink = table(TableId::NPCFUNCLINKBASE);
+    if (!tLink || tLink->rowSize < 3) return out;
+    for (uint32_t i = 0; i < tLink->rowCount; ++i) {
+        const uint8_t* r = tLink->data.data() + static_cast<size_t>(i) * tLink->rowSize;
+        if (readU16LE(r) == npcId) out.push_back(r[2]);
+    }
+    return out;
+}
+
+uint8_t GameDatabase::npcFuncType(uint8_t funcId) const {
+    const GameTable* tFunc = table(TableId::NPCFUNCBASE);
+    if (!tFunc || funcId >= tFunc->rowCount || tFunc->rowSize < 1) return 255;
+    return tFunc->data[static_cast<size_t>(funcId) * tFunc->rowSize];
+}
+
+std::string GameDatabase::npcFuncLabel(uint8_t funcId) const {
+    const GameTable* tFunc = table(TableId::NPCFUNCBASE);
+    if (!tFunc || funcId >= tFunc->rowCount || tFunc->rowSize < 3) return {};
+    const uint16_t textId = readU16LE(tFunc->data.data() + static_cast<size_t>(funcId) * tFunc->rowSize + 1);
+    return textString(textId);
+}
+
 bool GameDatabase::isShopNpc(uint16_t npcId) const {
     const GameTable* tDeal = table(TableId::DEALINFOBASE);
     if (!tDeal || tDeal->rowSize < 8) return false;
@@ -1523,13 +1606,60 @@ bool GameDatabase::isShopNpc(uint16_t npcId) const {
 }
 
 bool GameDatabase::isMixtureNpc(uint16_t npcId) const {
-    // UNVERIFIED: exact NPCFUNCBASE enum ID for Fusion Machine not disassembled yet; match by NPC name
+    const auto funcs = npcFuncIds(npcId);
+    for (uint8_t fid : funcs) {
+        const std::string lbl = npcFuncLabel(fid);
+        if (lbl.find("Fusion") != std::string::npos ||
+            lbl.find("Mix") != std::string::npos ||
+            lbl.find("Craft") != std::string::npos ||
+            lbl.find("Combin") != std::string::npos ||
+            lbl.find("Alchem") != std::string::npos ||
+            lbl.find("Forg") != std::string::npos) {
+            return true;
+        }
+    }
     const std::string& nm = npcName(npcId);
     if (nm.empty()) return false;
     return nm.find("Fusion") != std::string::npos ||
            nm.find("Mixture") != std::string::npos ||
            nm.find("Blacksmith") != std::string::npos ||
            nm.find("Alchemy") != std::string::npos;
+}
+
+bool GameDatabase::isInnNpc(uint16_t npcId) const {
+    const auto funcs = npcFuncIds(npcId);
+    for (uint8_t fid : funcs) {
+        const std::string lbl = npcFuncLabel(fid);
+        if (lbl.find("Rest") != std::string::npos ||
+            lbl.find("Inn") != std::string::npos ||
+            lbl.find("Repos") != std::string::npos ||
+            lbl.find("Auberge") != std::string::npos) {
+            return true;
+        }
+    }
+    const std::string& nm = npcName(npcId);
+    return nm.find("Inn") != std::string::npos ||
+           nm.find("Auberge") != std::string::npos;
+}
+
+bool GameDatabase::isStorageNpc(uint16_t npcId) const {
+    const auto funcs = npcFuncIds(npcId);
+    for (uint8_t fid : funcs) {
+        const std::string lbl = npcFuncLabel(fid);
+        if (lbl.find("Bank") != std::string::npos ||
+            lbl.find("Storage") != std::string::npos ||
+            lbl.find("Warehouse") != std::string::npos ||
+            lbl.find("Vault") != std::string::npos ||
+            lbl.find("Banque") != std::string::npos ||
+            lbl.find("Coffre") != std::string::npos) {
+            return true;
+        }
+    }
+    const std::string& nm = npcName(npcId);
+    return nm.find("Storage") != std::string::npos ||
+           nm.find("Bank") != std::string::npos ||
+           nm.find("Warehouse") != std::string::npos ||
+           nm.find("Banque") != std::string::npos;
 }
 
 size_t GameDatabase::mixtureRecipeCount() const {
@@ -1556,12 +1686,65 @@ MixtureRecipeInfo GameDatabase::mixtureRecipe(uint16_t idx) const {
 }
 
 bool GameDatabase::isMercenarySoulItem(uint16_t itemId) const {
-    // UNVERIFIED: exact ITEMCLASSBASE ID for mercenary soul/seal items not disassembled yet; match by name
-    const std::string& nm = itemName(itemId);
-    if (nm.empty()) return false;
-    return nm.find("Mercenary") != std::string::npos ||
-           nm.find("Soul") != std::string::npos ||
-           nm.find("Seal") != std::string::npos;
+    // 1:1 ITEMSYSTEM_IsMercenarySeal @ 0x08ed10: 30, 31, 857 (0x359), 980..985 (0x3d4..0x3d9)
+    return itemId == 30u || itemId == 31u || itemId == 857u ||
+           (itemId >= 980u && itemId <= 985u);
+}
+
+bool GameDatabase::isBlessedMercenarySeal(uint16_t itemId) const {
+    // 1:1 ITEMSYSTEM_IsBlessedMercenarySeal @ 0x08fbc4: 857 (0x359), 980..985 (0x3d4..0x3d9)
+    return itemId == 857u || (itemId >= 980u && itemId <= 985u);
+}
+
+bool GameDatabase::isRecipeBookItem(uint16_t itemId) const {
+    // 1:1 ITEMSYSTEM_IsRecipeBook @ 0x08ed38
+    return itemId == 32u;
+}
+
+bool GameDatabase::isSkillBookItem(uint16_t itemId) const {
+    // 1:1 ITEMSYSTEM_IsSkillBook @ 0x08ed70
+    return itemId == 366u;
+}
+
+size_t GameDatabase::worldMapNodeCount() const {
+    const GameTable* t = table(TableId::WORLDMAPBASE);
+    return t ? t->rowCount : 0u;
+}
+
+WorldMapNodeInfo GameDatabase::worldMapNode(uint8_t nodeId) const {
+    // 1:1 WORLDMAP_GetNextFocusID @ 0x066b34: neighbors i8[+1..+4]
+    // Verified 1:1 with worldmap_focus.pngi.jpg (52 rects): WORLDMAPBASE[+5..+8] == (anchorX, anchorY) on 480x320 worldmap.png
+    WorldMapNodeInfo info;
+    const GameTable* t = table(TableId::WORLDMAPBASE);
+    if (!t || nodeId >= t->rowCount || t->rowSize < 9) return info;
+    const uint8_t* r = t->data.data() + static_cast<size_t>(nodeId) * t->rowSize;
+    info.nodeId = nodeId;
+    info.flags = r[0];
+    for (int d = 0; d < 4; ++d) {
+        info.neighbors[static_cast<size_t>(d)] = static_cast<int8_t>(r[1 + d]);
+    }
+    info.x = static_cast<int16_t>(r[5]);
+    info.y = static_cast<int16_t>(r[6]);
+    info.targetMapId = static_cast<int16_t>(readU16LE(r + 7));
+    if (info.targetMapId >= 0 && static_cast<size_t>(info.targetMapId) < mapInfos_.size()) {
+        info.name = mapInfos_[static_cast<size_t>(info.targetMapId)].name;
+    }
+    return info;
+}
+
+int GameDatabase::worldMapNodeForMap(int mapId) const {
+    if (mapId < 0 || static_cast<size_t>(mapId) >= mapInfos_.size()) return 0;
+    const uint8_t wn = mapInfos_[static_cast<size_t>(mapId)].worldNodeId;
+    return (wn != 255 && wn < worldMapNodeCount()) ? static_cast<int>(wn) : 0;
+}
+
+int GameDatabase::worldMapNextNode(int nodeId, int dir0to3) const {
+    if (nodeId < 0 || static_cast<size_t>(nodeId) >= worldMapNodeCount() || dir0to3 < 0 || dir0to3 > 3) {
+        return nodeId;
+    }
+    const WorldMapNodeInfo n = worldMapNode(static_cast<uint8_t>(nodeId));
+    const int8_t next = n.neighbors[static_cast<size_t>(dir0to3)];
+    return (next >= 0 && static_cast<size_t>(next) < worldMapNodeCount()) ? static_cast<int>(next) : nodeId;
 }
 
 } // namespace inotia3

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "android_hud.hpp"
 #include "android_render2d.hpp"
 #include "game_app.hpp"
 #include "gpu_2d_renderer.hpp"
@@ -83,23 +84,34 @@ private:
     native::GameApp app_;
     Gpu2dRenderer uiRenderer_;
     GpuUiAssets uiAssets_;
+    AndroidHud hud_;
     std::unique_ptr<AndroidRender2D> render2d_;
 
     int screenW_ = 1280, screenH_ = 720;
     int safeL_ = 0, safeT_ = 0, safeR_ = 0, safeB_ = 0;
-    bool menuOpen_ = false;
+    int viewportMode_ = 0; // 0=Wide Fill, 1=Classic 3:2 Fit
+    int ffSpeed_ = 1;
+    int activeSaveSlot_ = 0;
+    std::array<bool, 4> slotExists_{};
+    std::array<native::SaveSlotSummary, 4> saveSummaries_{};
     std::string toastText_;
     float toastTimer_ = 0.0f;
 
-    int joyPointerId_ = -1;
-    float joyX_ = 0.0f, joyY_ = 0.0f;
-    float joyCx_ = 140.0f, joyCy_ = 580.0f, joyR_ = 90.0f;
+    float dpadX_ = 0.0f, dpadY_ = 0.0f;
+    float analogX_ = 0.0f, analogY_ = 0.0f;
     bool atkQueued_ = false;
     bool backQueued_ = false;
+    bool menuQueued_ = false;
+    bool prevTabQueued_ = false;
+    bool autoBattleQueued_ = false;
+    bool cyclePartyQueued_ = false;
     std::array<bool, 6> slotQueued_{};
     bool pageQueued_ = false;
 
     double lastFrameMs_ = 0.0;
+    void refreshSaveSlots();
+    void syncViewportTransform();
+    void showToast(const std::string& msg, float sec = 1.8f);
     static double nowMs();
 };
 

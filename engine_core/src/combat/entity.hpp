@@ -62,6 +62,9 @@ struct Entity {
     Vec2 spawnPos{};
     float wanderTimer = 0.0f;
     Vec2 wanderDir{};
+    bool hasCutsceneMove = false;
+    Vec2 cutsceneTarget{};
+    float cutsceneMoveSpeed = 72.0f;
     int facing = 0; // 1:1 libgame.so UTIL_GetDirectionFrame: 0=DOWN, 1=LEFT, 2=UP, 3=RIGHT
     float moveSpeed = 90.0f;
 

@@ -37,27 +37,27 @@ void AndroidRender2D::drawTexture(native::TextureHandle tex, const native::Rect&
     if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
     r_.drawTextureRegion(tex, it->second.w, it->second.h,
                          sx, static_cast<int>(src.y), sw, static_cast<int>(src.h),
-                         dst.x * sx_, dst.y * sy_, dst.w * sx_, dst.h * sy_,
+                         ox_ + dst.x * sx_, oy_ + dst.y * sy_, dst.w * sx_, dst.h * sy_,
                          {tint.r, tint.g, tint.b, tint.a});
     if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void AndroidRender2D::drawRect(const native::Rect& dst, native::Color c) {
-    r_.drawRect(dst.x * sx_, dst.y * sy_, dst.w * sx_, dst.h * sy_, {c.r, c.g, c.b, c.a});
+    r_.drawRect(ox_ + dst.x * sx_, oy_ + dst.y * sy_, dst.w * sx_, dst.h * sy_, {c.r, c.g, c.b, c.a});
 }
 
 void AndroidRender2D::drawBorder(const native::Rect& dst, float t, native::Color c) {
-    r_.drawBorder(dst.x * sx_, dst.y * sy_, dst.w * sx_, dst.h * sy_, t * std::max(1.0f, sx_ * 0.5f),
+    r_.drawBorder(ox_ + dst.x * sx_, oy_ + dst.y * sy_, dst.w * sx_, dst.h * sy_, t * std::max(1.0f, sx_ * 0.5f),
                   {c.r, c.g, c.b, c.a});
 }
 
 void AndroidRender2D::drawText(float x, float y, int scale, const std::string& text, native::Color c) {
     int s = std::max(1, static_cast<int>(scale * std::max(1.0f, sy_ * 0.6f)));
-    r_.drawText(x * sx_, y * sy_, s, text, {c.r, c.g, c.b, c.a});
+    r_.drawText(ox_ + x * sx_, oy_ + y * sy_, s, text, {c.r, c.g, c.b, c.a});
 }
 
 void AndroidRender2D::setClip(const native::Rect& clip) {
-    r_.setScissor(static_cast<int>(clip.x * sx_), static_cast<int>(clip.y * sy_),
+    r_.setScissor(static_cast<int>(ox_ + clip.x * sx_), static_cast<int>(oy_ + clip.y * sy_),
                   static_cast<int>(clip.w * sx_), static_cast<int>(clip.h * sy_));
 }
 

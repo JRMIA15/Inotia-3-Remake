@@ -121,13 +121,25 @@ int main(int argc, char** argv) {
               << " portals=" << app.worldMap().data().portals.size() << "\n";
 
     // [3/5] Story & EventVm Check (ev[0] -> persistent NPCs -> event monsters -> ev[1] past op=15)
+    auto drainWait = [&]() {
+        InputSnapshot idle;
+        for (int t = 0; t < 200 && app.eventVm().waitingForTimer; ++t) {
+            app.tick(0.05f, idle);
+        }
+    };
     app.startNewGame(1);
     CHECK(app.mode() == AppMode::Cutscene, "Prolog ev[0] must start in Cutscene mode");
+    drainWait();
     auto narrSnap = app.exportHudSnapshot();
     CHECK(narrSnap.dialogSpeaker.empty(), "Prolog ev[0] op=45 must start with center narration");
     CHECK(!narrSnap.dialogText.empty(), "Prolog narration text must not be empty");
-    for (int i = 0; i < 5; ++i) app.advanceCutsceneDialog();
-    auto introSnap = app.exportHudSnapshot();
+    HudSnapshot introSnap = narrSnap;
+    for (int i = 0; i < 12; ++i) {
+        app.advanceCutsceneDialog();
+        drainWait();
+        introSnap = app.exportHudSnapshot();
+        if (introSnap.dialogSpeaker == "Lasiel") break;
+    }
     CHECK(introSnap.dialogSpeaker == "Lasiel", "Prolog actorId=283 must be Lasiel");
     CHECK(!introSnap.dialogText.empty(), "Prolog dialog text must not be empty");
 
@@ -140,6 +152,7 @@ int main(int argc, char** argv) {
     InputSnapshot idleIn;
     app.tick(0.016f, idleIn);
     CHECK(app.mode() == AppMode::Cutscene, "Killing ev[0] monsters must trigger ev[1]");
+    drainWait();
     auto ev1Snap = app.exportHudSnapshot();
     CHECK(!ev1Snap.dialogText.empty(), "ev[1] must run past op=15 and show real dialog");
     app.skipCutscene();
@@ -329,6 +342,127 @@ int main(int argc, char** argv) {
     spdEnt.buffs.clear();
     spdEnt.buffs.push_back({2, 1, "Haste", false, 5.0f, 5.0f});
     CHECK(computeMoveSpeedPct(spdEnt, app.database()) == 1.25f, "Haste buff must boost move speed (+0.25x)");
+
+    // Phase RE-5A/B/C assertions: verified IDs, Repair/Storage, WorldMap, IRE5 tail & Block 6 ETC
+    CHECK(app.database().isMercenarySoulItem(30) && app.database().isMercenarySoulItem(31) &&
+          app.database().isMercenarySoulItem(857) && app.database().isMercenarySoulItem(985) &&
+          !app.database().isMercenarySoulItem(1), "ITEMSYSTEM_IsMercenarySeal mismatch");
+    CHECK(app.database().isBlessedMercenarySeal(857) && !app.database().isBlessedMercenarySeal(30),
+          "ITEMSYSTEM_IsBlessedMercenarySeal mismatch");
+    CHECK(app.database().isRecipeBookItem(32) && app.database().isSkillBookItem(366),
+          "RecipeBook/SkillBook ID mismatch");
+    CHECK(app.database().worldMapNodeCount() > 0, "WORLDMAPBASE empty");
+    const int wn0 = app.database().worldMapNextNode(0, 0);
+    CHECK(wn0 >= 0 && static_cast<size_t>(wn0) < app.database().worldMapNodeCount(), "worldMapNextNode OOB");
+
+    Inventory repInv;
+    repInv.gold = 100;
+    repInv.addItem(34, 1);
+    ShopSession repShop;
+    repShop.openStorage(0);
+    CHECK(repShop.repairBagIndex(0, repInv, app.database()), "Repair item 34 failed");
+    CHECK(repInv.gold == 50 && repInv.itemCount(35) == 1 && repInv.itemCount(34) == 0,
+          "Repair must deduct 50G and upgrade 34->35");
+    CHECK(repInv.depositToStorage(0) && repInv.bag.empty() && repInv.storage.size() == 1,
+          "depositToStorage failed");
+    CHECK(repInv.withdrawFromStorage(0) && repInv.storage.empty() && repInv.bag.size() == 1,
+          "withdrawFromStorage failed");
+
+    NativeSaveState re5Save{};
+    re5Save.mapId = 10;
+    re5Save.gold = 250;
+    re5Save.inventory.bag.push_back(richItem);
+    re5Save.inventory.storage.push_back(richItem);
+    re5Save.recipeBookBits[0] = 0x5Au;
+    re5Save.worldMapVisited[10] = 1u;
+    re5Save.reserveMercenaries[0].occupied = true;
+    re5Save.reserveMercenaries[0].entity.name = "MercTest";
+    re5Save.reserveMercenaries[0].entity.level = 7;
+    re5Save.reserveMercenaries[0].entity.hp = 120;
+    const std::string re5Path = saveDir + "/re5_test.i3ns";
+    CHECK(NativeSave::saveAtomic(re5Path, re5Save), "RE-5 saveAtomic failed");
+    NativeSaveState re5Load{};
+    CHECK(NativeSave::load(re5Path, re5Load), "RE-5 load failed");
+    CHECK(re5Load.recipeBookBits[0] == 0x5Au && re5Load.worldMapVisited[10] == 1u &&
+          re5Load.reserveMercenaries[0].occupied && re5Load.reserveMercenaries[0].entity.name == "MercTest" &&
+          re5Load.inventory.storage.size() == 1 && re5Load.inventory.bag[0].enchantLevel == 7,
+          "RE-5 IRE5 tail round-trip mismatch");
+
+    const std::string re5DatPath = saveDir + "/re5_save0.dat";
+    CHECK(NativeSave::saveOriginalSaveDat(re5DatPath, re5Save, 0), "saveOriginalSaveDat Block 6 failed");
+    NativeSaveState re5DatLoad{};
+    CHECK(NativeSave::loadOriginalSaveDat(re5DatPath, re5DatLoad), "loadOriginalSaveDat Block 6 failed");
+    CHECK(re5DatLoad.recipeBookBits[0] == 0x5Au && re5DatLoad.worldMapVisited[10] == 1u,
+          "Block 6 SAVE_SaveETC/SAVE_LoadETC round-trip mismatch");
+
+    // Bugfix 1..8 regression assertions
+    for (uint8_t c = 0; c < 6; ++c) {
+        CHECK(!app.database().passiveSkillsForClass(c).empty(), "Passive skills missing for class");
+    }
+    CHECK(app.database().questRewards(0).nextQuestId == 0,
+          "QUESTLINKBASE[+2] must not auto-accept nextQuestId");
+    CHECK(app.database().npcGreetingText(0xFFFE).empty(),
+          "Invalid NPC ID must return empty greeting");
+    if (const auto* tNpcDesc = app.database().table(inotia3::TableId::NPCDESCBASE);
+        tNpcDesc && tNpcDesc->rowCount > 0 && tNpcDesc->rowSize >= 4) {
+        bool foundGreeting = false;
+        for (uint32_t i = 0; i < tNpcDesc->rowCount; ++i) {
+            const uint8_t* nr = tNpcDesc->data.data() + static_cast<size_t>(i) * tNpcDesc->rowSize;
+            const uint16_t nid = static_cast<uint16_t>(nr[0] | (nr[1] << 8));
+            if (!app.database().npcGreetingText(nid).empty()) {
+                foundGreeting = true;
+                break;
+            }
+        }
+        CHECK(foundGreeting, "NPCDESCBASE must resolve at least one greeting text");
+    }
+    CHECK(app.monsters().empty(), "Safe map 10 must not spawn synthetic fallback monsters");
+
+    // CodeRabbit + Mode C audit regression assertions
+    {
+        Inventory ovInv;
+        ovInv.addItem(5, 200);
+        ItemStack st900{};
+        st900.itemId = 5;
+        st900.count = 900;
+        ovInv.storage.push_back(st900);
+        CHECK(ovInv.depositToStorage(0), "depositToStorage must transfer available space");
+        int totalPot = ovInv.itemCount(5);
+        for (const auto& s : ovInv.storage) if (s.itemId == 5) totalPot += s.count;
+        CHECK(totalPot == 1100 && ovInv.storage[0].count == 999 &&
+              ovInv.storage.size() == 2 && ovInv.storage[1].count == 101 && ovInv.itemCount(5) == 0,
+              "depositToStorage must preserve items above 999 cap");
+        CHECK(ovInv.withdrawFromStorage(0), "withdrawFromStorage must move items back");
+        int totalAfter = ovInv.itemCount(5);
+        for (const auto& s : ovInv.storage) if (s.itemId == 5) totalAfter += s.count;
+        CHECK(totalAfter == 1100, "withdrawFromStorage must preserve items above 999 cap");
+    }
+    {
+        Inventory noRepInv;
+        noRepInv.gold = 100;
+        noRepInv.addItem(35, 1);
+        ShopSession noRepShop;
+        noRepShop.openStorage(0);
+        CHECK(!noRepShop.repairBagIndex(0, noRepInv, app.database()) && noRepInv.gold == 100,
+              "repairBagIndex must reject non-broken item without charging 50G");
+    }
+    {
+        NativeSaveState rmSave{};
+        rmSave.mapId = 10;
+        rmSave.reserveMercenaries[0].occupied = true;
+        rmSave.reserveMercenaries[0].entity.name = "MercRef";
+        rmSave.reserveMercenaries[0].entity.refId = 283;
+        rmSave.reserveMercenaries[0].entity.level = 9;
+        rmSave.reserveMercenaries[0].entity.hp = 150;
+        rmSave.reserveMercenaries[0].entity.skillLevels[12] = 3;
+        const std::string rmPath = saveDir + "/rm_ref_test.i3ns";
+        CHECK(NativeSave::saveAtomic(rmPath, rmSave), "rm_ref_test saveAtomic failed");
+        NativeSaveState rmLoad{};
+        CHECK(NativeSave::load(rmPath, rmLoad) &&
+              rmLoad.reserveMercenaries[0].entity.refId == 283 &&
+              rmLoad.reserveMercenaries[0].entity.skillLevel(12) == 3,
+              "IRE5 reserve merc refId & skillLevels round-trip failed");
+    }
 
     std::cout << "ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!\n";
     return 0;

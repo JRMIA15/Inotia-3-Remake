@@ -310,8 +310,19 @@ struct MonsterDropEntry {
 
 struct MonsterSkillEntry {
     uint8_t actId = 0;
-    uint8_t cooldownSec = 4;
-    uint8_t chancePct = 50;
+    uint8_t delayTicks = 0;
+    uint16_t shoutTextId = 0;
+    uint8_t shoutFlag = 0;
+};
+
+struct WorldMapNodeInfo {
+    uint8_t nodeId = 0;
+    uint8_t flags = 0;
+    std::array<int8_t, 4> neighbors{-1, -1, -1, -1}; // 0=Up, 1=Down, 2=Left, 3=Right
+    int16_t x = 0;
+    int16_t y = 0;
+    int16_t targetMapId = -1;
+    std::string name;
 };
 
 struct MixtureIngredient {
@@ -349,6 +360,9 @@ public:
 
     const std::vector<CharClassInfo>& charClasses() const { return classes_; }
     const std::vector<SkillInfo>& activeSkillsForClass(uint8_t classId) const;
+    const std::vector<SkillInfo>& passiveSkillsForClass(uint8_t classId) const;
+    const std::vector<SkillInfo>& allSkillsForClass(uint8_t classId) const;
+    BuffEffectSummary evalPassiveSkillBonus(uint16_t actId, int skillLevel = 1) const;
     std::string className(int classId) const;
     const MapColorSet& mapColorSet(uint8_t colorSetId) const;
     const MapInfo& mapInfo(uint16_t mapId) const;
@@ -372,11 +386,23 @@ public:
     bool isItemSellable(uint16_t itemId) const;
     int16_t constBaseValue(uint16_t idx, int16_t fallback) const;
     std::vector<uint16_t> dealItemsForNpc(uint16_t npcId) const;
+    std::vector<uint8_t> npcFuncIds(uint16_t npcId) const;
+    uint8_t npcFuncType(uint8_t funcId) const;
+    std::string npcFuncLabel(uint8_t funcId) const;
     bool isShopNpc(uint16_t npcId) const;
     bool isMixtureNpc(uint16_t npcId) const;
+    bool isInnNpc(uint16_t npcId) const;
+    bool isStorageNpc(uint16_t npcId) const;
     size_t mixtureRecipeCount() const;
     MixtureRecipeInfo mixtureRecipe(uint16_t idx) const;
     bool isMercenarySoulItem(uint16_t itemId) const;
+    bool isBlessedMercenarySeal(uint16_t itemId) const;
+    bool isRecipeBookItem(uint16_t itemId) const;
+    bool isSkillBookItem(uint16_t itemId) const;
+    size_t worldMapNodeCount() const;
+    WorldMapNodeInfo worldMapNode(uint8_t nodeId) const;
+    int worldMapNodeForMap(int mapId) const;
+    int worldMapNextNode(int nodeId, int dir0to3) const;
     ItemRecoverInfo itemRecoverInfo(uint16_t itemId) const;
     const std::string& itemOptionName(uint8_t optId) const;
     static const char* equipSlotLabel(int slot0to7);
@@ -384,6 +410,7 @@ public:
     int skillAtlasIndexForAct(uint16_t actId) const;
     const std::string& monsterName(uint16_t monId) const;
     const std::string& npcName(uint16_t npcId) const;
+    std::string npcGreetingText(uint16_t npcId) const;
     int portraitIconForChar(uint8_t ctype, uint16_t charId, int fallbackClassId = -1) const;
     PortraitDrawSpec portraitSpecForChar(uint8_t ctype, uint16_t charId, int emotion = 0) const;
     const std::string& questName(uint16_t questId) const;
@@ -441,6 +468,8 @@ private:
     MemoryText textEng_;
     std::vector<CharClassInfo> classes_;
     std::array<std::vector<SkillInfo>, 6> classSkills_;
+    std::array<std::vector<SkillInfo>, 6> classPassiveSkills_;
+    std::array<std::vector<SkillInfo>, 6> classAllSkills_;
     std::unordered_map<uint16_t, uint16_t> skillAtlasByActId_;
     std::unordered_map<uint32_t, int8_t> portraitIconByKey_;
     std::unordered_map<uint16_t, std::vector<uint16_t>> questDropMonstersByItem_;

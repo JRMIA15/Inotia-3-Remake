@@ -56,17 +56,21 @@ struct ShortcutEntry {
 class Inventory {
 public:
     static constexpr int kMaxBagSlots = 40;
+    static constexpr int kMaxStorageSlots = 40;
     static constexpr int kEquipSlots = 8;
     static constexpr int kShortcutSlots = 12; // Page A (0..5) + Page B (6..11)
 
     int gold = 100;
     std::vector<ItemStack> bag;
+    std::vector<ItemStack> storage;
     std::array<std::array<uint16_t, kEquipSlots>, 3> equipped{};
     std::array<std::array<ItemStack, kEquipSlots>, 3> equippedItems{};
     std::array<ShortcutEntry, kShortcutSlots> shortcuts{};
 
     bool addItem(uint16_t itemId, int count = 1);
     bool addItemStack(const ItemStack& st);
+    bool depositToStorage(int bagIdx);
+    bool withdrawFromStorage(int storageIdx);
     bool removeItem(uint16_t itemId, int count = 1);
     int itemCount(uint16_t itemId) const;
     bool equipItem(int partyIdx, uint16_t itemId, const GameDatabase& db);

@@ -87,6 +87,14 @@ bool GroundLootSystem::removeDeadMercenary(int mapId, int8_t mercSlot) {
     return false;
 }
 
+void GroundLootSystem::removeDeadMercenaryAnyMap(int8_t mercSlot) {
+    for (auto& t : tombstones_) {
+        if (t.active && t.mercSlot == mercSlot) {
+            t = DeadMercTombstone{};
+        }
+    }
+}
+
 bool GroundLootSystem::tryPickupNearest(Vec2 heroPos, float radiusPx, GroundDrop& outDrop) {
     const float rSq = radiusPx * radiusPx;
     int bestIdx = -1;

@@ -17,6 +17,12 @@ enum class BottomScreenMode {
     CommandDeck,
     CutsceneDeck,
     MenuDeck,
+    TitleDeck,
+    ClassSelectDeck,
+    ShopDeck,
+    MixtureDeck,
+    WorldMapDeck,
+    GameOverDeck,
 };
 
 enum class BottomOverlayView {
@@ -56,6 +62,25 @@ struct BottomHudAction {
     bool cycleLanguage = false;
     bool overlayChanged = false;
     bool uiInteraction = false;
+
+    // Companion decks & Pause deep controls (Phase UI-2)
+    bool titleNewGame = false;
+    int titleLoadSlot = -1;
+    int selectClassId = -1;
+    bool confirmStartClass = false;
+    bool classSelectBack = false;
+    int setShopTab = -1;
+    bool shopConfirm = false;
+    bool shopEnchant = false;
+    bool mixCraft = false;
+    int selectWorldNode = -1;
+    bool worldWarp = false;
+    bool gameOverTitle = false;
+    bool gameOverResurrect = false;
+    bool menuConfirm = false;
+    int learnSkillActId = -1;
+    int toggleSkillPane = -1;
+    int swapReserveSlot = -1;
 };
 
 /// 1024x768 Bottom Touchscreen: Command Deck, Cutscene Deck, and Pause/Menu Deck (zero mirroring).
@@ -98,6 +123,9 @@ public:
     int selectedMapMarker() const { return selectedMapMarker_; }
     int mapListScroll() const { return mapListScroll_; }
     int selectedEquipSlot() const { return selectedEquipSlot_; }
+    int skillPane() const { return skillPane_; }
+    int worldListScroll() const { return worldListScroll_; }
+    int mercSwapTargetSlot() const { return mercSwapTargetSlot_; }
     int pressedId() const { return pressedId_; }
     int deleteConfirmSlot() const { return deleteConfirmSlot_; }
     bool critBlinkOn() const { return critBlinkOn_; }
@@ -128,6 +156,9 @@ private:
     int selectedMapMarker_ = -1;
     int mapListScroll_ = 0;
     int selectedEquipSlot_ = 6;
+    int skillPane_ = 0; // 0=Active, 1=Passive
+    int worldListScroll_ = 0;
+    int mercSwapTargetSlot_ = 1; // 1=Slot 2, 2=Slot 3
     mutable int cachedQuestMaxScroll_ = 0;
     int deleteConfirmSlot_ = -1;
     uint32_t deleteConfirmUntilMs_ = 0;
@@ -148,7 +179,18 @@ private:
     void renderPausePartyTab(SDL_Renderer* ren, const LivePartyState& party, int oy, const UiAssets* uiAssets) const;
     void renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int activeSaveSlot,
                               const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                              int languageId = 0) const;
+                              int languageId = 0, const LivePartyState* party = nullptr) const;
+    void renderTitleDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
+                         const std::array<bool, 4>& slotExists, int graphicsScaleMode,
+                         int languageId) const;
+    void renderClassSelectDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
+                               const UiAssets* uiAssets) const;
+    void renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
+                        const UiAssets* uiAssets) const;
+    void renderMixtureDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
+                           const UiAssets* uiAssets) const;
+    void renderWorldMapDeck(SDL_Renderer* ren, int oy, const LivePartyState& party) const;
+    void renderGameOverDeck(SDL_Renderer* ren, int oy, const LivePartyState& party) const;
 };
 
 } // namespace inotia3

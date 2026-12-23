@@ -32,6 +32,7 @@ void EventVm::reset() {
     active = false;
     skippable = true;
     isCenterNarration = false;
+    waitingForTimer = false;
     activePortraitIdx = 0;
     activeSpeakerType = 255;
     activeSpeakerId = 0;
@@ -99,6 +100,7 @@ void EventVm::startEvent(uint16_t evId, uint32_t startCmd0Based, uint32_t cmdCou
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     isCenterNarration = false;
+    waitingForTimer = false;
     activeSpeakerType = 255;
     activeSpeakerId = 0;
     activeDialogEmotion = 0;
@@ -268,7 +270,11 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             activeDialogEmotion = static_cast<int>(param32 & 0x03u);
             if (opHi == 0) {
                 speaker = cb.getHeroName ? cb.getHeroName() : "Lucio";
-                activePortraitIdx = db.portraitIconForChar(0, 0, cb.getHeroClassId ? cb.getHeroClassId() : 1);
+                if (cb.isPrologueActive && cb.isPrologueActive()) {
+                    activePortraitIdx = db.portraitIconForChar(2, 283, 0);
+                } else {
+                    activePortraitIdx = db.portraitIconForChar(0, 0, cb.getHeroClassId ? cb.getHeroClassId() : 1);
+                }
             } else if (opHi == 2 && a == 283) {
                 speaker = (activeEventId <= 6) ? "Lasiel" : (cb.getHeroName ? cb.getHeroName() : "Lucio");
                 activePortraitIdx = db.portraitIconForChar(2, 283, 0);
@@ -305,7 +311,12 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
         } else if (op == 11 || op == 12 || op == 13 || op == 46) {
             if (cb.onFade) cb.onFade(op == 11 || op == 13 || op == 46);
         } else if (op == 14) {
-            // Frame wait — instant in step-based VM
+            if (!skipDialogs && param32 > 0 && cb.onWaitFrames) {
+                cb.onWaitFrames(static_cast<int>(param32));
+                waitingForTimer = true;
+                active = true;
+                return;
+            }
         } else if (op == 15) {
             if (cb.onShowTip && tTip && param32 < tTip->rowCount && tTip->rowSize >= 2) {
                 uint16_t tid = readU16LE(tTip->data.data() + static_cast<size_t>(param32) * tTip->rowSize);
@@ -424,6 +435,20 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             if (cb.onActorSetLevel) cb.onActorSetLevel(opHi, a, static_cast<int>(param32));
         } else if (op == 68) {
             if (cb.onRemoveItemOrGold) cb.onRemoveItemOrGold(a, static_cast<int>(param32));
+        } else if (op == 19) {
+            if (cb.onGoldOp) cb.onGoldOp(static_cast<int>(param32));
+        } else if (op == 22) {
+            if (cb.onPlaySfx) cb.onPlaySfx(a);
+        } else if (op == 47) {
+            if (cb.onFade) cb.onFade(false);
+        } else if (op == 53) {
+            flags.insert(a);
+        } else if (op == 63 || op == 64) {
+            if (cb.onPartyFullHeal) cb.onPartyFullHeal();
+        } else if (op == 70 || op == 71) {
+            if (cb.onWeatherOp) cb.onWeatherOp(op == 70 ? static_cast<int>(a) : 0);
+        } else if (op == 20 || op == 29 || op == 39 || op == 59 || op == 60 || op == 74 || op == 75) {
+            // Explicitly accounted safe no-op / legacy mobile-only opcodes
         }
     }
 
@@ -460,6 +485,7 @@ void EventVm::startCutscene(const std::string& who, const std::string& text, boo
     activeEventFlags_ = 0;
     skippable = canSkip;
     isCenterNarration = who.empty();
+    waitingForTimer = false;
     activeSpeakerType = spkType;
     activeSpeakerId = spkId;
     activeDialogEmotion = 0;
@@ -476,6 +502,12 @@ void EventVm::startCutscene(const std::string& who, const std::string& text, boo
 void EventVm::advanceDialog(const GameDatabase& db, const EventCallbacks& cb) {
     if (!active) return;
     if (!choices.empty()) return;
+    if (waitingForTimer) {
+        waitingForTimer = false;
+        stepUntilPause(db, cb, false);
+        dispatchPendingChoiceIfIdle(db, cb);
+        return;
+    }
     if (!pendingPages_.empty()) {
         dialogText = pendingPages_.front();
         pendingPages_.erase(pendingPages_.begin());
@@ -494,6 +526,13 @@ void EventVm::advanceDialog(const GameDatabase& db, const EventCallbacks& cb) {
         choiceSlotIndices_.clear();
         activeChoiceId = -1;
     }
+    dispatchPendingChoiceIfIdle(db, cb);
+}
+
+void EventVm::resumeAfterWait(const GameDatabase& db, const EventCallbacks& cb) {
+    if (!active || !waitingForTimer) return;
+    waitingForTimer = false;
+    stepUntilPause(db, cb, false);
     dispatchPendingChoiceIfIdle(db, cb);
 }
 
@@ -530,6 +569,7 @@ void EventVm::skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb) {
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     isCenterNarration = false;
+    waitingForTimer = false;
     activeSpeakerType = 255;
     activeSpeakerId = 0;
     activeDialogEmotion = 0;

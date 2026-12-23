@@ -529,6 +529,7 @@ bool SpritePack::loadAll(const std::string& resDir) {
     loadPngImage(resDir, "Item1.png.jpg", itemIcons1_);
     loadPngImage(resDir, "Item2.png.jpg", itemIcons2_);
     loadPngImage(resDir, "worldmap.png.jpg", worldMap_);
+    loadPngImage(resDir, "worldmap_focus.png.jpg", worldMapFocusSheet_);
 
     std::vector<uint8_t> ui3Bytes;
     if (loadAssetFile(resDir + "/UI3.pngi.jpg", ui3Bytes)) {

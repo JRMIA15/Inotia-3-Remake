@@ -121,7 +121,33 @@ public:
     const RgbaImage& itemIcons1() const { return itemIcons1_; }
     const RgbaImage& itemIcons2() const { return itemIcons2_; }
     const RgbaImage& worldMap() const { return worldMap_; }
+    const RgbaImage& worldMapFocusSheet() const { return worldMapFocusSheet_; }
     const std::vector<PngiRecord>& worldMapFocusRects() const { return worldMapFocus_; }
+    const PngiRecord* worldMapFocusRect(size_t nodeId) const {
+        return (nodeId < worldMapFocus_.size()) ? &worldMapFocus_[nodeId] : nullptr;
+    }
+
+    /// Single Source of Truth atlas grid slicing (matches original PNG sheets).
+    static bool skillIconRect(int iconIdx, float& outX, float& outY, float& outW, float& outH) {
+        if (iconIdx < 0 || iconIdx >= 96) return false;
+        const int col = iconIdx & 7;
+        const int row = iconIdx >> 3;
+        outX = static_cast<float>(col * 39 + 1);
+        outY = static_cast<float>(row * 39);
+        outW = 38.0f;
+        outH = 38.0f;
+        return true;
+    }
+    static bool itemIconRect(int itemIconId, int& outSheetIdx, float& outX, float& outY, float& outW, float& outH) {
+        if (itemIconId < 0 || itemIconId >= 450) return false;
+        outSheetIdx = (itemIconId >= 225) ? 1 : 0;
+        const int local = (itemIconId >= 225) ? (itemIconId - 225) : itemIconId;
+        outX = static_cast<float>((local % 15) * 33);
+        outY = static_cast<float>((local / 15) * 33);
+        outW = 33.0f;
+        outH = 33.0f;
+        return true;
+    }
 
     /// Decodes a 16x16 tile RGBA using a palette chunk index from MAPCOLORBASE.
     bool decodeTile(uint32_t tileChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
@@ -165,6 +191,7 @@ private:
     RgbaImage itemIcons1_;
     RgbaImage itemIcons2_;
     RgbaImage worldMap_;
+    RgbaImage worldMapFocusSheet_;
     std::array<PortraitAtlas, 9> portraits_{};
     std::vector<PngiRecord> worldMapFocus_;
     std::unordered_map<uint16_t, uint8_t> tileGroupOf_;

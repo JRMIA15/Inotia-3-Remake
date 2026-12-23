@@ -241,3 +241,167 @@ Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
 ### Unverified / Remaining Items
 - `MONSKILLBASE[+1..+8]` cooldown/chance sub-columns are `UNVERIFIED` (safe defaults `cooldownSec = 4`, `chancePct = 50`).
 - Exact `actId` constants for `ArrowRain` / `CrazyRush` are matched by name heuristic (`UNVERIFIED`); `MultiShot` uses verified `actId = 62` (`0x3e`).
+
+
+## 23. Sprint 5 / Phase RE-5A, RE-5B & RE-5C Pre-Compile
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **RE-5A (Verified Tables & Persistence Prep):**
+  - Replaced `isMercenarySoulItem()` heuristic with exact `ITEMSYSTEM_IsMercenarySeal @ 0x08ed10` (`30, 31, 857, 980..985`).
+  - Added `isBlessedMercenarySeal @ 0x08fbc4` (`857, 980..985`), `isRecipeBookItem @ 0x08ed38` (`32`), `isSkillBookItem @ 0x08ed70` (`366`).
+  - Added `npcFuncIds()` / `npcFuncType()` / `npcFuncLabel()` using `NPCFUNCLINKBASE` (Table 48) + `NPCFUNCBASE` (Table 46) per `NPCSYSTEM_MakeFunctionList @ 0x098ac2`, and wired `isMixtureNpc()`, `isInnNpc()`, `isStorageNpc()`.
+  - Updated `MonsterSkillEntry` / `monsterSkillsFor()` to verified `MONSKILLBASE` offsets (`+0` actId, `+2` delayTicks, `+6` shoutTextId, `+8` shoutFlag).
+  - Added `Inventory::storage` (`kMaxStorageSlots = 40`), `depositToStorage()`, `withdrawFromStorage()`.
+- **RE-5B (Repair, Enchant, Storage, Inn, WorldMap & Remaining `EventVm` Opcodes):**
+  - Extended `ShopSession` with 3 tabs (`Buy`, `Sell`, `Repair/Enchant`) and `openStorage()` (`Deposit`/`Withdraw`): `ITEM_GetRepairPrice @ 0x08d342` (`50G` flat), `ITEMSYSTEM_Repair @ 0x08da04` (`34 -> 35`).
+  - Added `AppMode::WorldMap` backed by `WORLDMAPBASE` (Table 54, `WORLDMAP_GetNextFocusID @ 0x066b34`) and original `sprites_.worldMap()`.
+  - Added `EventVm` handlers for opcodes `19, 22, 47, 53, 63, 64, 70, 71` plus explicit safe handlers for `20, 29, 39, 59, 60, 74, 75`.
+  - Updated `targets/rgds_plus/src/native_hud_adapter.cpp` (`gameState = 6` for `WorldMap`, `uiViewState = shop().tabMode() + 1`).
+- **RE-5C (Full Save Persistence):**
+  - Added backward-compatible `IRE5` (`0x35455249u`) tail to `I3NS` v2 saving extended `ItemStack` options/enchant/grade, `storage`, all 15 `reserveMercenaries`, `recipeBookBits[7]`, and `worldMapVisited[256]`.
+  - Implemented Block 6 (`ETC`) 1:1 with `SAVE_SaveETC @ 0x09da10` / `SAVE_LoadETC @ 0x09da88`.
+- **Tests:** Added RE-5A/B/C assertions to `engine_core/tests/native_check.cpp`.
+
+### Unverified / Remaining Items
+- `WORLDMAPBASE[+5..+8]` exact pixel coordinate scaling is `UNVERIFIED` (clamped to `worldMap()` image bounds on render).
+
+## 24. Live Hardware Bugfix Pass (Bugs 1–8) Pre-Compile
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **Bug 1 (Story locking & quest gating):**
+  - Removed backwards `QUESTLINKBASE[+2]` `nextQuestId` auto-accept in `GameDatabase::questRewards()` (1:1 `QUESTSYSTEM_IsReadyToBegin @ 0x09a7c8`).
+  - Restricted quest turn-in in `GameApp::interactNearestNpc()` to strict `meta.endNpcId == n.refId` (removed `endNpcId < 0` wildcard).
+  - Blocked `openWorldMap()` and World Map warps during `prologueBlockActive_` / `eventCombatActive_`, and tracked `worldMapVisited_` on legitimate map loads.
+  - Added hero pushback (`hero.pos = hero.prevPos`) when story-gate events trigger at portals, plus `displayType == 0` barrier proximity check (`<= 16 px`).
+- **Bug 2 (Light-blue rectangles & World Map UI):**
+  - Removed the `{90, 175, 230, 255}` debug rectangle fallback in `GameApp::render()` NPC loop.
+  - Matched `CHAR_DrawEx @ 0x077be0`: `displayType < 0` draws nothing (invisible trigger/blocker), `displayType == 0` uses `i_npc.dat` (pack `7`, `isGlobalChunkIdx = true`), and `displayType == 1..4` uses `NpcAbilityData` class/weapon/offhand.
+  - Polished `AppMode::WorldMap` with framed header/footer bars, pulsing selection ring, current-map indicator, and clear visited/locked markers.
+- **Bug 3 (Monsters in wrong places):**
+  - Deleted the synthetic 4-monster fallback loop in `GameApp::populateMapEntities()` so maps without `m*.dat` monster spawners stay empty.
+  - Kept exact `m*.dat` spawn tile coordinates when walkable (falling back to `findNearestWalkable` only if blocked).
+- **Bug 4 & Bug 5 (Pause Menu, Class Select, & Passive Skills):**
+  - Loaded BOTH Active and Passive skills per class in `GameDatabase::rebuildTextCaches()` (1:1 `SKILLUI_MakeInfoEx @ 0x0b0540`, `tr[2]`: `0=active, 1=passive`), added `passiveSkillsForClass()`, `allSkillsForClass()`, and `evalPassiveSkillBonus()`.
+  - Wired passive skill bonuses into `GameApp::recomputePartyStats()` and refreshed stats immediately inside `learnOrUpgradeSkill()`.
+  - Redesigned Pause Tab 2 (`Skill`) into side-by-side `ACTIVE` and `PASSIVE` 2×4 panes (1:1 `SKILLUI_Draw @ 0xb0208`) with full D-pad cross-pane navigation and synchronized `getTopCursorOverlay()`.
+  - Polished `renderPauseMenu()` (`drawRoundRect` warm dark fill inset 12 px, un-squashed bottom 6-tab bar) and `AppMode::ClassSelect` corner inset.
+- **Bug 6 (Skill & attack animations):**
+  - Added `GameApp::resolvePartyAnimParams()` handling hero, Lasiel (`refId == 283`), and mercenaries with `basicAttackActId` -> `2` -> `0` fallback.
+  - Guarded `pe.animTimer = 0.0f` during `isMoving` transitions so moving/stopping never resets active attack/skill animations.
+  - Stepped attack/skill animations at `14 fps` and returned cleanly to idle (`actKind = 0, step = 0`) upon completion (1:1 `CHAR_Draw @ 0x7bc8c`).
+- **Bug 7 (Smooth cutscene motion, speech bubbles, & character sprites):**
+  - Added fixed-size `hasCutsceneMove`, `cutsceneTarget`, `cutsceneMoveSpeed` fields to `Entity` (zero hot-path allocations).
+  - Wired `EventVm` `op == 14` (`onWaitFrames` / `waitingForTimer` / `resumeAfterWait`) and `isPrologueActive` (Lasiel portrait when `opHi == 0` during prologue).
+  - Converted `cb.onMoveActor` from teleport to smooth interpolated walk, with `snapCutsceneActorsToTargets()` on `A`/skip/cutscene-end.
+  - Guarded `drawStoryDialog()` against empty bubbles during timer waits.
+  - Polished `drawBubbleFrame()` / `drawSpeechBubble()` with pixel-snapped `UI1` 9-slice corners, non-distorted horizontal bars, 2 px side borders, seamless tail cover, padded text, and framed 24×24 portrait.
+- **Bug 8 (Non-talkable NPCs):**
+  - Added `GameDatabase::npcGreetingText()` reading `NPCDESCBASE` (Table 49: `u16[+0] npcId`, `u16[+2] textId`).
+  - Added `GameApp::hasNpcInteraction()` and removed the hardcoded `"Stay vigilant, traveler..."` fallback in `interactNearestNpc()`.
+- **Tests:** Added regression assertions for Bugs 1–8 in `engine_core/tests/native_check.cpp`.
+- **CodeRabbit + Mode C Audit Fixes:** Qualified `inotia3::TableId::NPCDESCBASE` in `native_check.cpp`; prevented `npcs_` reference invalidation on `n.facing` in `interactNearestNpc()`; cleared `eventCombatActive_` when all scripted monsters die even without a follow-up event; relocated all present party members and fired `onEnterMap` + `triggerReason = 5` on World Map fast travel; reset `recipeBookBits_` on `startNewGame()` and `pauseSkillPane_` on `setPauseTab()`; added `GroundLootSystem::removeDeadMercenaryAnyMap()` for Inn revives; made `depositToStorage()` / `withdrawFromStorage()` lossless past 999; restricted `repairBagIndex()` 50G fee to broken item `34`; persisted reserve merc `refId` & `skillLevels` and rejected truncated `IRE5` tails atomically; preserved NPC-name fallback (EN/FR) in `isMixtureNpc()`/`isInnNpc()`/`isStorageNpc()`; changed `waitingForTimer` `if (attackJust)` to `else if`; bounds-checked `displayType == 0` `animTypeId` against `sprites_.npcs()`.
+
+### Unverified / Remaining Items
+- `WORLDMAPBASE[+5..+8]` exact pixel coordinate scaling vs `GRPI` piece coordinates is `UNVERIFIED` (clamped to image bounds on render).
+- Non-buff passive `ACTUNITBASE` opcodes in `GameDatabase::evalPassiveSkillBonus()` are `UNVERIFIED` (left at `0` rather than guessed).
+
+## 25. Phase UI-1 — Shared 1st-Screen Original Parity, Atlas Fix & Unified Touch Core (Pre-Compile)
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **Atlas Slicing Single Source of Truth (`sprite_pack.hpp/.cpp`, `game_app.cpp`):**
+  - Added `SpritePack::skillIconRect()` (`8` cols × `39 px` stride, `38×38 px`, `x = col*39+1`) and `SpritePack::itemIconRect()` (`15×15` grid × `33 px`, `225` icons/sheet).
+  - Replaced all wrong `16×16 × 32 px` / `256`-per-sheet icon slices in `GameApp::render()` (ClassSelect, Ground Loot, Shop/Storage, Mixture, Pause Tab 1 & Tab 2) with `drawItemIconScaled()` / `drawSkillIconScaled()`.
+- **WorldMap 1:1 Parity (`sprite_pack.hpp/.cpp`, `game_database.cpp`, `game_app.cpp`):**
+  - Loaded `worldmap_focus.png.jpg` alongside the 52 rects in `worldmap_focus.pngi.jpg`.
+  - Verified `WORLDMAPBASE[+5..+8]` == `(anchorX, anchorY)` on 480×320 `worldmap.png` (removed previous `UNVERIFIED` note).
+  - Rendered pulsing `worldmap_focus.png` region highlight slice and centered visited/current/locked markers inside each region rect, plus clickable `A: WARP` / `B: CLOSE` footer buttons.
+- **Shop, Storage, Repair/Enchant & Mixture Overhaul (`game_app.cpp`):**
+  - Added explicit visual tabs (`BUY` / `SELL` / `REPAIR/ENCH` and `DEPOSIT` / `WITHDRAW` with Bag/Box counts), `UI1` item sockets, grade/`+N` enchant display, empty-state messages, and bottom stat-comparison strip (`UI_DrawValueCompareEx @0x64da9`).
+  - Upgraded `AppMode::Mixture` with `UI1` recipe result sockets, `READY`/`NEED` badges, 5-slot ingredient sockets with `have/need` status, empty state, and clickable `A: CRAFT` / `B: CLOSE` buttons.
+- **Save Slot Summaries & Pause Menu Polish (`native_save.hpp/.cpp`, `game_app.hpp/.cpp`):**
+  - Added `SaveSlotSummary` and `NativeSave::readSlotSummary()` (zero save-format changes; cached on `init()`, `saveSlot()`, `deleteSlot()`).
+  - Upgraded Title Save Picker to show Hero Name, Level, Class, Map Name, and Gold per slot.
+  - Upgraded Pause Tab 1 inspection with item grade (`Magic`/`Rare`/`Epic`/`Unique`), `+N` enchant level, and rolled option count from `inventory_.equippedItems`.
+  - Upgraded Pause Tab 3 (`Party`) with explicit `< AI: ... >` cycling hint and interactive Reserve Mercenary Wait Room picker (`GAMESTATE_DrawMercenaryManager @0x5f875`) with empty state and swap into Party Slot 2/3.
+- **Unified Touch Core & Complete `HudSnapshot` (`engine_types.hpp`, `game_app.hpp/.cpp`):**
+  - Added `GameApp::handleScreenTouch(float logicalX, float logicalY, int action)` for `Title`, `ClassSelect`, `Cutscene`, `WorldMap`, `Shop`/`Storage`, `Mixture`, `GameOver`, and all 6 `PauseMenu` tabs.
+  - Extended `HudBagItemView` (`grade`, `enchantLevel`, `optionCount`), added `HudReserveMercView`, and populated `autoBattle`, `gameSpeed`, `statPoints`, `skillPoints`, `activeBuffs`, `reserveMercs`, `dropSource`, `dmg/def/magDef`, and active mode cursor states inside `GameApp::exportHudSnapshot()`.
+  - Aligned `getTopCursorOverlay()` with the updated Shop, Mixture, and Pause Tab 3 layouts.
+
+### Remaining `UNVERIFIED` Items
+- Non-buff passive `ACTUNITBASE` opcodes in `GameDatabase::evalPassiveSkillBonus()`.
+- Phases UI-2 (`targets/rgds_plus/`) and UI-3 (`targets/android_phone/`).
+
+## 26. Phase UI-2 — Anbernic RG DS Plus 2nd-Screen *Carnia Grimoire* Overhaul (Pre-Compile)
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **Companion-Sync Helpers (`engine_core/src/core/game_app.hpp/.cpp`):**
+  - Added `setWorldMapFocus()`, `triggerWorldMapWarp()`, `setShopTab()`, `triggerShopPrimaryAction(bool enchantAction)`, `selectMixtureRecipe()`, `triggerMixtureCraft()`, and `closeActiveOverlayMode()`.
+- **Complete 2nd-Screen Data Adapter (`native_hud_types.hpp`, `native_hud_adapter.cpp`):**
+  - Fixed stale Pause data: populated `menuStats.statPoints`, `menuStats.skillPoints`, `menuCharEffects` (timed buffs only), and `reserveMercs` (all occupied reserve slots).
+  - Added `passiveSkills[8]`, `saveSlots[4]` (cached `SaveSlotSummary`), `classPreviews[6]`, and mode-scoped `LiveCompanionState` (`Shop`/`Storage`, `Mixture`, `WorldMap`, `GameOver`).
+- **6 New *Carnia Grimoire* Companion Decks (`hud_bottom.hpp/.cpp`, `main_rgds.cpp`):**
+  - Removed primitive `drawBox()` Title & ClassSelect blocks from `main_rgds.cpp`.
+  - Added `TitleDeck`, `ClassSelectDeck`, `ShopDeck` (Buy/Sell/Repair+Enchant or Deposit/Withdraw + stat compare), `MixtureDeck` (result + 5 ingredient sockets), `WorldMapDeck` (visited region list + warp), and `GameOverDeck` (Resurrection Scroll / Title).
+- **Bug Fixes & Dead-Control Removal (`hud_bottom.cpp`, `main_rgds.cpp`, `input_rgds.hpp/.cpp`):**
+  - Fixed language label bug (`languageId == 1 || languageId == 3` for French).
+  - Wired previously dead touch actions: `openFullMap`, `openHelpGuide`, `menuConfirm` (`OK (A)` in Pause dock), `learnSkillActId`, `toggleSkillPane` (`Active`/`Passive` in Tab 2), and `swapReserveSlot` (with `Slot 2/3` target toggle in Tab 3).
+  - Extended `computeBottomHudHash()` for `companionHash`, `skillPane`, `worldListScroll`, `mercSwapTargetSlot`, and `saveSlots`.
+  - Fixed `evdev` multi-touch active-slot tracking (`evActiveSlot_`) so non-zero `ABS_MT_SLOT` touches are no longer dropped.
+
+### Remaining `UNVERIFIED` Items
+- Non-buff passive `ACTUNITBASE` opcodes in `GameDatabase::evalPassiveSkillBonus()`.
+- Phase UI-3 (`targets/android_phone/`).
+
+## 27. Phase UI-3 — Android Single-Screen Adaptive Touch & Gamepad Overhaul (Pre-Compile)
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **Activated Modular `AndroidHud` (`CMakeLists.txt`, `android_render2d.hpp/.cpp`):**
+  - Added `android_hud.cpp` to `targets/android_phone/app/src/main/cpp/CMakeLists.txt`.
+  - Added `setTransform(ox, oy, sx, sy)` to `AndroidRender2D` supporting both **Dynamic Widescreen Fill** (zero black bars) and **Classic 3:2 Fit**.
+- **Cleanroom Native `AndroidHud` (`android_hud.hpp/.cpp`):**
+  - Removed deleted legacy HLE includes (`hle_game_hooks.hpp`, `party_system.hpp`); now uses `engine_types.hpp`, `native_save.hpp`, and `asset_formats.hpp`.
+  - Responsive height/unit-scaled layout enforcing `>= 48dp` minimum touch targets, `>= 8px` gaps, and full cutout safe-area insets.
+  - Field HUD: 3-member interactive Party Strip, timed Active Buff/Debuff chips (hidden when empty), live Minimap, quick cluster (`AUTO`, `1x/2x/3x`, `SYS`, `QUEST`, `MENU` opening real 6-tab `AppMode::PauseMenu`), virtual analog stick, `ATK`/`B`, `PG A/B`, and 3×2 skill/item quick-slots with cooldown countdown & stack badges.
+  - Non-gameplay modes (`Title`, `ClassSelect`, `PauseMenu`, `Shop`, `Mixture`, `WorldMap`, `GameOver`, `Cutscene`): hides field chrome, exposes discreet non-overlapping corner triggers, and routes all other touches through `screenToLogical()` directly to `GameApp::handleScreenTouch()`.
+  - Modals: System (real `SaveSlotSummary` metadata, 2-tap Delete, Wide Fill / 3:2 Fit toggle, Speed, Language EN/FR, HUD Opacity 60/80/100%, Re-import), Quest Journal (with empty state & drop source), and Map Overview (`WORLD MAP`).
+- **Full Gamepad & Touch-Cancel Safety (`android_engine.hpp/.cpp`, `GameGLSurfaceView.kt`):**
+  - Replaced prototype inline HUD and 2-button menu in `android_engine.cpp`.
+  - Added physical gamepad auto-fade (`35%` opacity when active, restored on touch) and full keycode handling (D-Pad `19..22`, `A`, `B`/`BACK`, `X`, `Y`, `L1`, `R1`, `L2`, `R2`, `START`, `SELECT`).
+  - Split `MotionEvent.ACTION_CANCEL` in `GameGLSurfaceView.kt` to send `action = 3` and call `hud_.resetPointers()` so virtual joystick never gets stuck.
+- **Asset Importer Polish (`activity_importer.xml`, `MainActivity.kt`):**
+  - Wrapped in `ScrollView` with centered forged-iron card (`#211C18` on `#14110F`), cutout safe-area padding, `>= 52dp` CTA, and explicit `RETRY IMPORT` error recovery state.
+
+### Remaining `UNVERIFIED` Items
+- Non-buff passive `ACTUNITBASE` opcodes in `GameDatabase::evalPassiveSkillBonus()`.
+
+## 28. Phase UI-4 — Cross-Platform Verification Gate, `antislop` Audit & Mode C Pre-Compile Fixes
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Audit Defects Caught & Fixed
+1. **Compile Error — Out-of-scope `drawButton` lambda (`targets/rgds_plus/src/hud_bottom.cpp`):**
+   - Promoted button rendering to free helper `drawGrimoireButton()` placed immediately after `drawBevelFrame()`.
+   - Updated `HudBottom::render()` lambda to delegate to `drawGrimoireButton()`, and fixed calls in `renderPausePartyTab()` (button `552`) and `renderWorldMapDeck()` (buttons `508`, `509`).
+2. **Invalid Android XML Attribute (`targets/android_phone/app/src/main/res/layout/activity_importer.xml`):**
+   - Removed invalid `android:maxWidth="480dp"` from `LinearLayout` to prevent AAPT2 errors/warnings.
+3. **Unused Dead Helpers/Variables (`main_rgds.cpp`, `game_app.cpp`):**
+   - Deleted unused `fillRect()` and `drawBox()` from `targets/rgds_plus/src/main_rgds.cpp`.
+   - Deleted unused `tItem1` and `tItem2` from `GameApp::renderPauseMenu()` (kept `tSkill`, still used in Tab 2).
+4. **WCAG 2.x AA Contrast Fixes (`game_app.cpp`, `hud_bottom.cpp`):**
+   - Title Save Picker empty slot text on parchment: `{130, 116, 102, 220}` -> `{92, 74, 58, 255}` (**6.32:1**).
+   - Mixture `READY` on parchment: `{28, 128, 60, 255}` -> `{18, 96, 44, 255}` (**5.76:1**).
+   - Mixture empty socket text: `{134, 118, 96, 200}` -> `{162, 146, 124, 255}` (**6.13:1**).
+   - `hud_bottom.cpp` `kColDimText`: `{134, 118, 96, 255}` -> `{166, 150, 128, 255}` (**5.53:1** on `kColSurface`, **6.71:1** on `kColSocket`, **4.67:1** on `kColElevated`).
+5. **Layout Overlap Fix (`targets/rgds_plus/src/hud_bottom.cpp` Pause Tab 2):**
+   - Adjusted `menuSkillSlotRect(i, oy)` from `{..., 144 + row * 244, 122, 232}` to `{..., 144 + row * 228, 122, 218}` (row 2 ends at `y = 590`, leaving a 26px gap above `[Active]/[Passive]` at `y = 616`), and nudged `bindTag` y from `+178` to `+172`.
+
+### Verification Evidence (Read-Only, Pre-Compile)
+- **Android HUD 5-Viewport Geometry:** `1280x720`, `2400x1080 (sl=88)`, `2560x1600`, `1600x720 (sl=64)`, `960x540` -> **0 overlaps, 0 out-of-bounds, 0 sub-44px targets**.
+- **WCAG AA Contrast:** All 13 text/non-text pairs PASS (`>= 4.5:1` text, `>= 3.0:1` non-text).
+- **`antislop` Copy & Cleanroom Scan:** 0 em/en-dashes in UI strings, 0 legacy `hle_`/`party_system` includes.
+- **Verdict:** **Proceed to Compile** (awaiting explicit user approval before running builds).

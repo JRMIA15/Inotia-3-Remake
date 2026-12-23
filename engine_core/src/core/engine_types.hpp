@@ -148,6 +148,19 @@ struct HudBagItemView {
     int def = 0;
     int magDef = 0;
     std::string name;
+    uint8_t grade = 0;
+    uint8_t enchantLevel = 0;
+    uint8_t optionCount = 0;
+};
+
+struct HudReserveMercView {
+    int slotIdx = 0;
+    int classId = 0;
+    int portraitIdx = 0;
+    int level = 1;
+    bool blessed = false;
+    std::string name;
+    std::string className;
 };
 
 struct HudSkillView {
@@ -170,6 +183,17 @@ struct HudSnapshot {
     int gold = 0;
     int languageId = 0;
     int gameSpeed = 1;
+    bool autoBattle = false;
+    int statPoints = 0;
+    int skillPoints = 0;
+    int pauseTab = 0;
+    int pauseCursor = 0;
+    bool pauseDetailOpen = false;
+    int shopTabMode = 0;
+    bool shopIsStorage = false;
+    int worldMapFocusNode = 0;
+    int wipeOutCursor = 0;
+    int resurrectionScrolls = 0;
 
     std::array<HudMemberView, 3> party{};
     std::array<HudSlotView, 6> slots{};
@@ -179,6 +203,7 @@ struct HudSnapshot {
     std::vector<HudBagItemView> bagItems;
     std::array<HudBagItemView, 8> equipped{};
     std::vector<HudSkillView> skills;
+    std::vector<HudReserveMercView> reserveMercs;
 
     bool cutsceneSkippable = false;
     int dialogPortraitIdx = 0;

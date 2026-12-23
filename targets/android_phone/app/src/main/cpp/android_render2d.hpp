@@ -12,7 +12,10 @@ class AndroidRender2D final : public native::IRender2D {
 public:
     explicit AndroidRender2D(Gpu2dRenderer& r) : r_(r) {}
 
-    void setScale(float scaleX, float scaleY) { sx_ = scaleX; sy_ = scaleY; }
+    void setScale(float scaleX, float scaleY) { setTransform(0.0f, 0.0f, scaleX, scaleY); }
+    void setTransform(float offsetX, float offsetY, float scaleX, float scaleY) {
+        ox_ = offsetX; oy_ = offsetY; sx_ = scaleX; sy_ = scaleY;
+    }
     void onContextLost() { texDims_.clear(); }
 
     native::TextureHandle createTexture(int w, int h, const uint8_t* rgba, bool linearFilter = false) override;
@@ -29,6 +32,8 @@ public:
 private:
     struct Dim { int w = 1, h = 1; };
     Gpu2dRenderer& r_;
+    float ox_ = 0.0f;
+    float oy_ = 0.0f;
     float sx_ = 1.0f;
     float sy_ = 1.0f;
     std::unordered_map<native::TextureHandle, Dim> texDims_;

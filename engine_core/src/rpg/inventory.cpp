@@ -41,6 +41,56 @@ bool Inventory::addItemStack(const ItemStack& st) {
     return true;
 }
 
+bool Inventory::depositToStorage(int bagIdx) {
+    if (bagIdx < 0 || static_cast<size_t>(bagIdx) >= bag.size()) return false;
+    ItemStack& src = bag[static_cast<size_t>(bagIdx)];
+    if (src.itemId == 0 || src.count <= 0) return false;
+    bool movedAny = false;
+    if (!src.hasCustomRoll()) {
+        for (auto& s : storage) {
+            if (s.itemId == src.itemId && !s.hasCustomRoll() && s.count < 999) {
+                const int canAdd = std::min(src.count, 999 - s.count);
+                s.count += canAdd;
+                src.count -= canAdd;
+                movedAny = true;
+                if (src.count == 0) {
+                    bag.erase(bag.begin() + static_cast<long>(bagIdx));
+                    return true;
+                }
+            }
+        }
+    }
+    if (static_cast<int>(storage.size()) >= kMaxStorageSlots) return movedAny;
+    storage.push_back(src);
+    bag.erase(bag.begin() + static_cast<long>(bagIdx));
+    return true;
+}
+
+bool Inventory::withdrawFromStorage(int storageIdx) {
+    if (storageIdx < 0 || static_cast<size_t>(storageIdx) >= storage.size()) return false;
+    ItemStack& src = storage[static_cast<size_t>(storageIdx)];
+    if (src.itemId == 0 || src.count <= 0) return false;
+    bool movedAny = false;
+    if (!src.hasCustomRoll()) {
+        for (auto& s : bag) {
+            if (s.itemId == src.itemId && !s.hasCustomRoll() && s.count < 999) {
+                const int canAdd = std::min(src.count, 999 - s.count);
+                s.count += canAdd;
+                src.count -= canAdd;
+                movedAny = true;
+                if (src.count == 0) {
+                    storage.erase(storage.begin() + static_cast<long>(storageIdx));
+                    return true;
+                }
+            }
+        }
+    }
+    if (static_cast<int>(bag.size()) >= kMaxBagSlots) return movedAny;
+    bag.push_back(src);
+    storage.erase(storage.begin() + static_cast<long>(storageIdx));
+    return true;
+}
+
 bool Inventory::removeItem(uint16_t itemId, int count) {
     if (count <= 0) return true;
     for (size_t i = 0; i < bag.size(); ++i) {

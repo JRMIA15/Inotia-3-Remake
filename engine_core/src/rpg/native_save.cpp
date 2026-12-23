@@ -190,6 +190,64 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
         writeVal(payload, state.party[i].refId);
     }
 
+    // RE-5 backward-compatible tail ("IRE5"): extended ItemStack, storage, reserve mercenaries, recipeBook, worldMapVisited
+    const uint32_t kRe5TailMagic = 0x35455249u;
+    writeVal(payload, kRe5TailMagic);
+    auto writeItemExt = [&](const ItemStack& st) {
+        writeVal(payload, st.uid);
+        writeVal(payload, st.itemId);
+        writeVal(payload, st.count);
+        writeVal(payload, st.grade);
+        writeVal(payload, st.enchantLevel);
+        writeVal(payload, st.metaBits);
+        const uint8_t oc = static_cast<uint8_t>(std::min<size_t>(st.optionCount, ItemStack::kMaxItemOptions));
+        writeVal(payload, oc);
+        for (uint8_t k = 0; k < oc; ++k) {
+            writeVal(payload, st.options[k].grade);
+            writeVal(payload, st.options[k].optType);
+            writeVal(payload, st.options[k].optValue);
+        }
+    };
+    const uint16_t extBagN = static_cast<uint16_t>(state.inventory.bag.size());
+    writeVal(payload, extBagN);
+    for (uint16_t i = 0; i < extBagN; ++i) writeItemExt(state.inventory.bag[i]);
+    for (int p = 0; p < 3; ++p) {
+        for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+            writeItemExt(state.inventory.equippedItems[p][s]);
+        }
+    }
+    const uint16_t stN = static_cast<uint16_t>(state.inventory.storage.size());
+    writeVal(payload, stN);
+    for (uint16_t i = 0; i < stN; ++i) writeItemExt(state.inventory.storage[i]);
+    for (size_t i = 0; i < MercenaryManager::kMaxReserveSlots; ++i) {
+        const auto& rm = state.reserveMercenaries[i];
+        const uint8_t occ = rm.occupied ? 1u : 0u;
+        const uint8_t bls = rm.blessed ? 1u : 0u;
+        writeVal(payload, occ);
+        writeVal(payload, bls);
+        if (!rm.occupied) continue;
+        writeVal(payload, rm.entity.classId);
+        writeVal(payload, rm.entity.portraitIdx);
+        writeVal(payload, rm.entity.level);
+        writeVal(payload, rm.entity.exp);
+        writeVal(payload, rm.entity.hp);
+        writeVal(payload, rm.entity.mp);
+        writeVal(payload, rm.entity.baseStats);
+        writeVal(payload, rm.entity.statPoints);
+        writeVal(payload, rm.entity.skillPoints);
+        writeStr(payload, rm.entity.name);
+        for (int s = 0; s < Inventory::kEquipSlots; ++s) writeVal(payload, rm.equipped[s]);
+        writeVal(payload, rm.entity.refId);
+        const uint16_t skN = static_cast<uint16_t>(rm.entity.skillLevels.size());
+        writeVal(payload, skN);
+        for (const auto& kv : rm.entity.skillLevels) {
+            writeVal(payload, kv.first);
+            writeVal(payload, kv.second);
+        }
+    }
+    payload.insert(payload.end(), state.recipeBookBits.begin(), state.recipeBookBits.end());
+    payload.insert(payload.end(), state.worldMapVisited.begin(), state.worldMapVisited.end());
+
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
@@ -324,6 +382,94 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
                     uint16_t rid = 0;
                     if (!readVal(p, len, po, rid)) break;
                     out.party[i].refId = rid;
+                }
+            }
+            // Optional RE-5 tail ("IRE5")
+            if (po + 4 <= len) {
+                size_t savePo = po;
+                uint32_t tailMagic = 0;
+                if (readVal(p, len, po, tailMagic) && tailMagic == 0x35455249u) {
+                    auto readItemExt = [&](ItemStack& st) -> bool {
+                        st = ItemStack{};
+                        uint8_t oc = 0;
+                        if (!readVal(p, len, po, st.uid) || !readVal(p, len, po, st.itemId) ||
+                            !readVal(p, len, po, st.count) || !readVal(p, len, po, st.grade) ||
+                            !readVal(p, len, po, st.enchantLevel) || !readVal(p, len, po, st.metaBits) ||
+                            !readVal(p, len, po, oc)) return false;
+                        st.optionCount = static_cast<uint8_t>(std::min<size_t>(oc, ItemStack::kMaxItemOptions));
+                        for (uint8_t k = 0; k < oc; ++k) {
+                            uint8_t g = 0, t = 0;
+                            uint16_t v = 0;
+                            if (!readVal(p, len, po, g) || !readVal(p, len, po, t) || !readVal(p, len, po, v)) return false;
+                            if (k < ItemStack::kMaxItemOptions) st.options[k] = {g, t, v};
+                        }
+                        return true;
+                    };
+                    std::vector<ItemStack> tmpBag;
+                    std::array<std::array<ItemStack, Inventory::kEquipSlots>, 3> tmpEquipItems{};
+                    std::vector<ItemStack> tmpStorage;
+                    std::array<MercenaryManager::ReserveMercenary, MercenaryManager::kMaxReserveSlots> tmpReserve{};
+                    std::array<uint8_t, 7> tmpRecipe{};
+                    std::array<uint8_t, 256> tmpVisited{};
+
+                    uint16_t extBagN = 0;
+                    if (!readVal(p, len, po, extBagN)) return false;
+                    tmpBag.resize(extBagN);
+                    for (uint16_t i = 0; i < extBagN; ++i) {
+                        if (!readItemExt(tmpBag[i])) return false;
+                    }
+                    for (int pr = 0; pr < 3; ++pr) {
+                        for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+                            if (!readItemExt(tmpEquipItems[pr][s])) return false;
+                        }
+                    }
+                    uint16_t stN = 0;
+                    if (!readVal(p, len, po, stN)) return false;
+                    tmpStorage.resize(stN);
+                    for (uint16_t i = 0; i < stN; ++i) {
+                        if (!readItemExt(tmpStorage[i])) return false;
+                    }
+                    for (size_t i = 0; i < MercenaryManager::kMaxReserveSlots; ++i) {
+                        uint8_t occ = 0, bls = 0;
+                        if (!readVal(p, len, po, occ) || !readVal(p, len, po, bls)) return false;
+                        auto& rm = tmpReserve[i];
+                        rm.occupied = (occ != 0);
+                        rm.blessed = (bls != 0);
+                        if (!rm.occupied) continue;
+                        if (!readVal(p, len, po, rm.entity.classId) || !readVal(p, len, po, rm.entity.portraitIdx) ||
+                            !readVal(p, len, po, rm.entity.level) || !readVal(p, len, po, rm.entity.exp) ||
+                            !readVal(p, len, po, rm.entity.hp) || !readVal(p, len, po, rm.entity.mp) ||
+                            !readVal(p, len, po, rm.entity.baseStats) || !readVal(p, len, po, rm.entity.statPoints) ||
+                            !readVal(p, len, po, rm.entity.skillPoints) || !readStr(p, len, po, rm.entity.name)) return false;
+                        rm.entity.alive = (rm.entity.hp > 0);
+                        for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+                            if (!readVal(p, len, po, rm.equipped[s])) return false;
+                        }
+                        if (!readVal(p, len, po, rm.entity.refId)) return false;
+                        uint16_t skN = 0;
+                        if (!readVal(p, len, po, skN)) return false;
+                        for (uint16_t k = 0; k < skN; ++k) {
+                            uint16_t aid = 0;
+                            uint8_t lv = 0;
+                            if (!readVal(p, len, po, aid) || !readVal(p, len, po, lv)) return false;
+                            if (lv > 0) rm.entity.skillLevels[aid] = lv;
+                        }
+                    }
+                    if (po + tmpRecipe.size() > len) return false;
+                    std::memcpy(tmpRecipe.data(), p + po, tmpRecipe.size());
+                    po += tmpRecipe.size();
+                    if (po + tmpVisited.size() > len) return false;
+                    std::memcpy(tmpVisited.data(), p + po, tmpVisited.size());
+                    po += tmpVisited.size();
+
+                    out.inventory.bag = std::move(tmpBag);
+                    out.inventory.equippedItems = std::move(tmpEquipItems);
+                    out.inventory.storage = std::move(tmpStorage);
+                    out.reserveMercenaries = std::move(tmpReserve);
+                    out.recipeBookBits = tmpRecipe;
+                    out.worldMapVisited = tmpVisited;
+                } else {
+                    po = savePo;
                 }
             }
         }
@@ -515,9 +661,14 @@ bool NativeSave::saveOriginalSaveDat(const std::string& path, const NativeSaveSt
     }
     setBlockDir(buf, 5, b5Start, static_cast<uint16_t>(buf.size() - b5Start));
 
-    // Block 6: ETC (empty placeholder)
+    // Block 6: ETC (1:1 SAVE_SaveETC @ 0x09da10: recipeBook + visited map + mapNotice)
     uint16_t b6Start = static_cast<uint16_t>(buf.size());
-    setBlockDir(buf, 6, b6Start, 0);
+    writeVal<uint16_t>(buf, static_cast<uint16_t>(state.recipeBookBits.size()));
+    buf.insert(buf.end(), state.recipeBookBits.begin(), state.recipeBookBits.end());
+    writeVal<uint16_t>(buf, 64u);
+    buf.insert(buf.end(), state.worldMapVisited.begin(), state.worldMapVisited.end());
+    writeVal<uint16_t>(buf, 0u);
+    setBlockDir(buf, 6, b6Start, static_cast<uint16_t>(buf.size() - b6Start));
 
     encryptInotia3Buffer(buf, key, 0x5Au);
     return writeBufferAtomicDurable(path, buf.data(), buf.size());
@@ -635,6 +786,29 @@ bool NativeSave::loadOriginalSaveDat(const std::string& path, NativeSaveState& o
             }
         }
     }
+
+    // Block 6: ETC (1:1 SAVE_LoadETC @ 0x09da88: recipeBook + visited map)
+    if (blockSpan(6, p, len) && len >= 4) {
+        size_t b6Off = 0;
+        uint16_t rbLen = readU16(p + b6Off);
+        b6Off += 2;
+        if (b6Off + rbLen <= len) {
+            out.recipeBookBits = {};
+            const size_t cp = std::min<size_t>(rbLen, out.recipeBookBits.size());
+            std::memcpy(out.recipeBookBits.data(), p + b6Off, cp);
+            b6Off += rbLen;
+        }
+        if (b6Off + 2 <= len) {
+            uint16_t wmUnits = readU16(p + b6Off);
+            b6Off += 2;
+            const size_t wmBytes = static_cast<size_t>(wmUnits) * 4u;
+            if (b6Off + wmBytes <= len) {
+                out.worldMapVisited = {};
+                const size_t cp = std::min<size_t>(wmBytes, out.worldMapVisited.size());
+                std::memcpy(out.worldMapVisited.data(), p + b6Off, cp);
+            }
+        }
+    }
     return true;
 }
 
@@ -656,6 +830,24 @@ void NativeSave::serializeLegacyItem(std::vector<uint8_t>& buf, const ItemStack&
         writeVal<uint8_t>(buf, header);
         writeVal<uint16_t>(buf, opt.optValue);
     }
+}
+
+bool NativeSave::readSlotSummary(const std::string& i3nsPath, const std::string& legacyPath, SaveSlotSummary& out) {
+    out = SaveSlotSummary{};
+    NativeSaveState st;
+    if (!load(i3nsPath, st) && !loadOriginalSaveDat(legacyPath, st)) {
+        return false;
+    }
+    int heroIdx = (st.activePartyIdx >= 0 && st.activePartyIdx < 3) ? st.activePartyIdx : 0;
+    if (!st.partyPresent[static_cast<size_t>(heroIdx)]) heroIdx = 0;
+    const Entity& hero = st.party[static_cast<size_t>(heroIdx)];
+    out.exists = true;
+    out.mapId = st.mapId;
+    out.gold = st.gold;
+    out.heroClassId = hero.classId;
+    out.heroLevel = (hero.level > 0) ? hero.level : 1;
+    out.heroName = hero.name;
+    return true;
 }
 
 bool NativeSave::deserializeLegacyItem(const uint8_t* data, size_t size, size_t& off, ItemStack& out) {

@@ -12,6 +12,31 @@ double AndroidEngine::nowMs() {
     return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
 }
 
+void AndroidEngine::showToast(const std::string& msg, float sec) {
+    toastText_ = msg;
+    toastTimer_ = sec;
+}
+
+void AndroidEngine::refreshSaveSlots() {
+    for (int i = 0; i < 4; ++i) {
+        slotExists_[static_cast<size_t>(i)] = app_.slotExists(i);
+        saveSummaries_[static_cast<size_t>(i)] = app_.saveSlotSummary(i);
+    }
+}
+
+void AndroidEngine::syncViewportTransform() {
+    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, viewportMode_);
+    const int lw = hud_.logicalW();
+    const int lh = hud_.logicalH();
+    app_.setViewport({lw, lh, false});
+    if (render2d_) {
+        const auto& vp = hud_.gameViewport();
+        render2d_->setTransform(static_cast<float>(vp.x), static_cast<float>(vp.y),
+                                static_cast<float>(vp.w) / static_cast<float>(std::max(1, lw)),
+                                static_cast<float>(vp.h) / static_cast<float>(std::max(1, lh)));
+    }
+}
+
 bool AndroidEngine::init(const std::string&, const std::string& resDir, const std::string& saveDir,
                          const AudioCallbacks& audioCbs, std::string* err) {
     std::lock_guard<std::mutex> lock(mtx_);
@@ -22,15 +47,16 @@ bool AndroidEngine::init(const std::string&, const std::string& resDir, const st
     audioCbs_ = audioCbs;
     audioSink_ = std::make_unique<AndroidAudioSink>(audioCbs_);
 
-    int logicalH = 320;
-    int logicalW = std::max(480, static_cast<int>(std::lround(320.0 * screenW_ / std::max(1, screenH_))));
-    if (!app_.init(resDir_, saveDir_, {logicalW, logicalH, false}, audioSink_.get())) {
+    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, viewportMode_);
+    if (!app_.init(resDir_, saveDir_, {hud_.logicalW(), hud_.logicalH(), false}, audioSink_.get())) {
         if (err) *err = "Failed to initialize native GameApp from " + resDir_;
         return false;
     }
 
     render2d_ = std::make_unique<AndroidRender2D>(uiRenderer_);
     uiAssets_.init(resDir_);
+    refreshSaveSlots();
+    syncViewportTransform();
     initialized_ = true;
     lastFrameMs_ = nowMs();
     return true;
@@ -51,18 +77,11 @@ void AndroidEngine::onSurfaceChanged(int w, int h, int safeL, int safeT, int saf
     std::lock_guard<std::mutex> lock(mtx_);
     screenW_ = std::max(1, w);
     screenH_ = std::max(1, h);
-    safeL_ = safeL; safeT_ = safeT; safeR_ = safeR; safeB_ = safeB;
-
-    int logicalH = 320;
-    int logicalW = std::max(480, static_cast<int>(std::lround(320.0 * screenW_ / static_cast<double>(screenH_))));
-    app_.setViewport({logicalW, logicalH, false});
-    if (render2d_) {
-        render2d_->setScale(static_cast<float>(screenW_) / logicalW, static_cast<float>(screenH_) / logicalH);
-    }
-
-    joyR_ = std::clamp(screenH_ * 0.145f, 64.0f, 130.0f);
-    joyCx_ = static_cast<float>(safeL_) + joyR_ + 28.0f;
-    joyCy_ = static_cast<float>(screenH_ - safeB_) - joyR_ - 24.0f;
+    safeL_ = safeL;
+    safeT_ = safeT;
+    safeR_ = safeR;
+    safeB_ = safeB;
+    syncViewportTransform();
 }
 
 void AndroidEngine::onContextLost() {
@@ -77,121 +96,55 @@ void AndroidEngine::onDrawFrame() {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_ || paused_) return;
 
-    double now = nowMs();
-    float dt = static_cast<float>(std::clamp((now - lastFrameMs_) / 1000.0, 0.0, 0.05));
+    const double now = nowMs();
+    const float dt = static_cast<float>(std::clamp((now - lastFrameMs_) / 1000.0, 0.0, 0.05));
     lastFrameMs_ = now;
-    if (toastTimer_ > 0.0f) toastTimer_ = std::max(0.0f, toastTimer_ - dt);
+    if (toastTimer_ > 0.0f) {
+        toastTimer_ = std::max(0.0f, toastTimer_ - dt);
+        if (toastTimer_ <= 0.0f) toastText_.clear();
+    }
 
-    native::InputSnapshot in;
-    in.moveX = joyX_;
-    in.moveY = joyY_;
+    native::InputSnapshot in{};
+    if (hud_.joyActive()) {
+        in.moveX = hud_.joyX();
+        in.moveY = hud_.joyY();
+    } else if (std::abs(analogX_) > 0.2f || std::abs(analogY_) > 0.2f) {
+        in.moveX = analogX_;
+        in.moveY = analogY_;
+    } else {
+        in.moveX = dpadX_;
+        in.moveY = dpadY_;
+    }
     in.attack = atkQueued_; atkQueued_ = false;
     in.back = backQueued_; backQueued_ = false;
+    in.menu = menuQueued_; menuQueued_ = false;
+    in.prevTab = prevTabQueued_; prevTabQueued_ = false;
+    in.autoBattleToggle = autoBattleQueued_; autoBattleQueued_ = false;
+    in.cycleParty = cyclePartyQueued_; cyclePartyQueued_ = false;
     in.pageToggle = pageQueued_; pageQueued_ = false;
     in.castSlot = slotQueued_; slotQueued_.fill(false);
 
-    if (!menuOpen_) app_.tick(dt, in);
+    if (hud_.modal() == AndroidModal::None) {
+        const float simDt = std::min(0.1f, dt * static_cast<float>(ffSpeed_));
+        app_.tick(simDt, in);
+    }
+
+    if (app_.consumeDisplayCycleRequest()) {
+        viewportMode_ = (viewportMode_ == 0) ? 1 : 0;
+        syncViewportTransform();
+        showToast(viewportMode_ == 0 ? "View: Wide Fill" : "View: 3:2 Fit");
+    }
+    if (app_.consumeHelpRequest()) {
+        showToast("Use MENU/SYS or Gamepad controls", 2.2f);
+    }
 
     uiRenderer_.beginFrame(screenW_, screenH_);
     if (render2d_) app_.render(*render2d_);
 
-    // Carnia Forged-Iron HUD with authentic icons, portrait, live minimap & quick menu
-    if (app_.mode() == native::AppMode::Gameplay) {
-        auto snap = app_.exportHudSnapshot();
-        const auto& hero = snap.party[0];
-        float px = static_cast<float>(safeL_) + 14.0f;
-        float py = static_cast<float>(safeT_) + 14.0f;
-
-        // Top-left Party Card
-        uiRenderer_.drawBevelPanel(px, py, 320.0f, 82.0f, {33, 28, 24, 220}, {229, 169, 60, 230}, 2.0f);
-        uiAssets_.drawMiniPortrait(uiRenderer_, hero.portraitIdx, true, px + 8.0f, py + 8.0f, 58.0f, 66.0f);
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "Lv.%d %s", hero.level, hero.name.c_str());
-        uiRenderer_.drawText(px + 76.0f, py + 10.0f, 2, buf, {245, 236, 216, 255});
-        float hpF = hero.maxHp > 0 ? std::clamp(static_cast<float>(hero.hp) / hero.maxHp, 0.0f, 1.0f) : 0.0f;
-        float mpF = hero.maxMp > 0 ? std::clamp(static_cast<float>(hero.mp) / hero.maxMp, 0.0f, 1.0f) : 0.0f;
-        uiRenderer_.drawRect(px + 76.0f, py + 34.0f, 228.0f, 12.0f, {20, 17, 15, 220});
-        uiRenderer_.drawRect(px + 76.0f, py + 34.0f, 228.0f * hpF, 12.0f, {205, 62, 52, 255});
-        uiRenderer_.drawRect(px + 76.0f, py + 50.0f, 228.0f, 10.0f, {20, 17, 15, 220});
-        uiRenderer_.drawRect(px + 76.0f, py + 50.0f, 228.0f * mpF, 10.0f, {56, 122, 220, 255});
-        std::snprintf(buf, sizeof(buf), "G:%d", snap.gold);
-        uiRenderer_.drawText(px + 76.0f, py + 63.0f, 1, buf, {229, 169, 60, 255});
-
-        // Top-right Live Minimap + MENU button
-        float mmW = 112.0f, mmH = 78.0f;
-        float mmX = static_cast<float>(screenW_ - safeR_) - mmW - 14.0f;
-        float mmY = py;
-        uiRenderer_.drawBevelPanel(mmX, mmY, mmW, mmH, {20, 17, 15, 210}, {148, 131, 107, 220}, 2.0f);
-        uiAssets_.drawMinimapTerrain(uiRenderer_, app_.worldMap().data(), mmX + 4.0f, mmY + 4.0f, mmW - 8.0f, mmH - 8.0f);
-        if (snap.mapWidth > 0 && snap.mapHeight > 0) {
-            float dotX = mmX + 4.0f + (static_cast<float>(hero.worldX) / (snap.mapWidth * 16.0f)) * (mmW - 8.0f);
-            float dotY = mmY + 4.0f + (static_cast<float>(hero.worldY) / (snap.mapHeight * 16.0f)) * (mmH - 8.0f);
-            uiRenderer_.drawCircle(dotX, dotY, 4.0f, {229, 169, 60, 255}, 12);
-        }
-        float menuX = mmX - 88.0f;
-        uiRenderer_.drawBevelPanel(menuX, py, 78.0f, 44.0f, {45, 38, 32, 220}, {229, 169, 60, 220}, 2.0f);
-        uiRenderer_.drawTextCentered(menuX + 39.0f, py + 15.0f, 2, "MENU", {245, 236, 216, 255});
-
-        // Virtual Joystick (bottom-left)
-        uiRenderer_.drawCircle(joyCx_, joyCy_, joyR_, {20, 17, 15, 110}, 28);
-        uiRenderer_.drawRing(joyCx_, joyCy_, joyR_ - 4.0f, joyR_, {148, 131, 107, 180}, 28);
-        uiRenderer_.drawCircle(joyCx_ + joyX_ * joyR_ * 0.5f, joyCy_ + joyY_ * joyR_ * 0.5f,
-                               joyR_ * 0.36f, {229, 169, 60, 200}, 20);
-
-        // Bottom-right ATK button + all 6 quick slots (3x2) + PG switch
-        float atkX = static_cast<float>(screenW_ - safeR_) - 92.0f;
-        float atkY = static_cast<float>(screenH_ - safeB_) - 92.0f;
-        uiRenderer_.drawCircle(atkX, atkY, 64.0f, {229, 169, 60, 200}, 24);
-        uiRenderer_.drawTextCentered(atkX, atkY - 8.0f, 2, "ATK", {20, 17, 15, 255});
-
-        float slotSz = 58.0f;
-        float slotGap = 8.0f;
-        float baseSX = atkX - 64.0f - 16.0f - slotSz;
-        float baseSY = static_cast<float>(screenH_ - safeB_) - slotSz - 24.0f;
-        for (int i = 0; i < 6; ++i) {
-            float sx = baseSX - (i % 3) * (slotSz + slotGap);
-            float sy = baseSY - (i / 3) * (slotSz + slotGap);
-            uiRenderer_.drawBevelPanel(sx, sy, slotSz, slotSz, {33, 28, 24, 215},
-                                       snap.slots[i].occupied ? Color4{229, 169, 60, 230} : Color4{148, 131, 107, 180}, 2.0f);
-            if (snap.slots[i].occupied) {
-                bool dim = snap.slots[i].cooldownSec > 0.0f;
-                if (snap.slots[i].kind == 1) {
-                    uiAssets_.drawSkillIcon(uiRenderer_, snap.slots[i].iconAtlasIdx, sx + 5.0f, sy + 5.0f, slotSz - 10.0f, slotSz - 10.0f, dim);
-                } else if (snap.slots[i].kind == 2) {
-                    uiAssets_.drawItemIcon(uiRenderer_, snap.slots[i].iconAtlasIdx, sx + 5.0f, sy + 5.0f, slotSz - 10.0f, slotSz - 10.0f, dim);
-                }
-            }
-        }
-        float pgX = atkX - 36.0f;
-        float pgY = atkY - 124.0f;
-        uiRenderer_.drawBevelPanel(pgX, pgY, 72.0f, 38.0f, {45, 38, 32, 220}, {148, 131, 107, 220}, 2.0f);
-        uiRenderer_.drawTextCentered(pgX + 36.0f, pgY + 12.0f, 2, snap.shortcutPage == 0 ? "PG A" : "PG B", {245, 236, 216, 255});
-
-        if (menuOpen_) {
-            float dw = 420.0f, dh = 260.0f;
-            float dx = (screenW_ - dw) * 0.5f;
-            float dy = (screenH_ - dh) * 0.5f;
-            uiRenderer_.drawRect(0.0f, 0.0f, static_cast<float>(screenW_), static_cast<float>(screenH_), {0, 0, 0, 140});
-            uiRenderer_.drawBevelPanel(dx, dy, dw, dh, {33, 28, 24, 245}, {229, 169, 60, 255}, 3.0f);
-            uiRenderer_.drawTextCentered(dx + dw * 0.5f, dy + 18.0f, 2, snap.mapName, {229, 169, 60, 255});
-            std::snprintf(buf, sizeof(buf), "Bag: %zu  Quests: %zu", snap.bagItems.size(), snap.quests.size());
-            uiRenderer_.drawTextCentered(dx + dw * 0.5f, dy + 54.0f, 2, buf, {245, 236, 216, 255});
-            if (!snap.quests.empty()) {
-                uiRenderer_.drawTextCentered(dx + dw * 0.5f, dy + 84.0f, 1, snap.quests[0].title.substr(0, 36), {180, 220, 170, 255});
-            }
-            uiRenderer_.drawBevelPanel(dx + 24.0f, dy + 126.0f, 178.0f, 54.0f, {45, 38, 32, 240}, {229, 169, 60, 240}, 2.0f);
-            uiRenderer_.drawTextCentered(dx + 113.0f, dy + 146.0f, 2, "SAVE S1", {245, 236, 216, 255});
-            uiRenderer_.drawBevelPanel(dx + 218.0f, dy + 126.0f, 178.0f, 54.0f, {45, 38, 32, 240}, {148, 131, 107, 240}, 2.0f);
-            uiRenderer_.drawTextCentered(dx + 307.0f, dy + 146.0f, 2, "LOAD S1", {245, 236, 216, 255});
-            uiRenderer_.drawBevelPanel(dx + 120.0f, dy + 194.0f, 180.0f, 48.0f, {60, 42, 34, 240}, {229, 169, 60, 240}, 2.0f);
-            uiRenderer_.drawTextCentered(dx + 210.0f, dy + 210.0f, 2, "CLOSE", {245, 236, 216, 255});
-        }
-        if (toastTimer_ > 0.0f && !toastText_.empty()) {
-            uiRenderer_.drawBevelPanel(screenW_ * 0.5f - 140.0f, static_cast<float>(safeT_) + 18.0f, 280.0f, 40.0f,
-                                       {20, 17, 15, 230}, {110, 240, 130, 255}, 2.0f);
-            uiRenderer_.drawTextCentered(screenW_ * 0.5f, static_cast<float>(safeT_) + 30.0f, 2, toastText_, {110, 240, 130, 255});
-        }
-    }
+    const auto snap = app_.exportHudSnapshot();
+    hud_.render(uiRenderer_, uiAssets_, app_.worldMap().data(), snap, saveSummaries_,
+                ffSpeed_, viewportMode_, activeSaveSlot_, slotExists_,
+                toastTimer_ > 0.0f ? toastText_ : std::string{});
 
     uiRenderer_.endFrame();
 }
@@ -199,120 +152,124 @@ void AndroidEngine::onDrawFrame() {
 void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_) return;
-    if (app_.mode() == native::AppMode::Title && action == 0) {
-        app_.setMode(native::AppMode::ClassSelect);
-        return;
-    }
-    if (app_.mode() == native::AppMode::ClassSelect && action == 0) {
-        if (x < screenW_ * 0.30f) app_.selectClass(app_.selectedClassId() - 1);
-        else if (x > screenW_ * 0.70f) app_.selectClass(app_.selectedClassId() + 1);
-        else atkQueued_ = true;
-        return;
-    }
-    if (app_.mode() == native::AppMode::Cutscene && action == 0) {
-        if (x > screenW_ * 0.75f && y < screenH_ * 0.25f) backQueued_ = true;
-        else atkQueued_ = true;
+    if (action == 3) {
+        hud_.resetPointers();
         return;
     }
 
-    if (menuOpen_ && action == 0) {
-        float dw = 420.0f, dh = 260.0f;
-        float dx = (screenW_ - dw) * 0.5f;
-        float dy = (screenH_ - dh) * 0.5f;
-        if (y >= dy + 126.0f && y <= dy + 180.0f) {
-            if (x >= dx + 24.0f && x <= dx + 202.0f) {
-                bool ok = app_.saveSlot(0);
-                toastText_ = ok ? "SAVED SLOT 1" : "SAVE FAILED";
-                toastTimer_ = 2.0f;
-            } else if (x >= dx + 218.0f && x <= dx + 396.0f) {
-                bool ok = app_.loadSlot(0);
-                toastText_ = ok ? "LOADED SLOT 1" : "NO SAVE IN S1";
-                toastTimer_ = 2.0f;
-            }
-            menuOpen_ = false;
-        } else if (y >= dy + 194.0f && y <= dy + 242.0f && x >= dx + 120.0f && x <= dx + 300.0f) {
-            menuOpen_ = false;
-        }
-        return;
-    }
+    const auto snap = app_.exportHudSnapshot();
+    const AndroidHudAction act = hud_.handleTouch(pointerId, action, x, y, snap, activeSaveSlot_, slotExists_);
 
-    if (action == 0) {
-        float mmW = 112.0f;
-        float mmX = static_cast<float>(screenW_ - safeR_) - mmW - 14.0f;
-        float menuX = mmX - 88.0f;
-        float py = static_cast<float>(safeT_) + 14.0f;
-        if (x >= menuX && x <= menuX + 78.0f && y >= py && y <= py + 44.0f) {
-            menuOpen_ = true;
-            return;
-        }
+    if (act.passTouchToGame) {
+        app_.handleScreenTouch(act.gameLogicalX, act.gameLogicalY, act.gameTouchAction);
     }
-
-    if (action == 0 && joyPointerId_ < 0 && x < screenW_ * 0.45f) {
-        joyPointerId_ = pointerId;
+    if (act.attackPressed) atkQueued_ = true;
+    if (act.backPressed) {
+        if (hud_.modal() != AndroidModal::None) hud_.closeModal();
+        else if (app_.mode() == native::AppMode::ClassSelect) app_.setMode(native::AppMode::Title);
+        else if (app_.mode() == native::AppMode::Cutscene) app_.cancelNpcChatIfAllowed();
+        else if (app_.mode() != native::AppMode::Gameplay) app_.closeActiveOverlayMode();
+        else backQueued_ = true;
     }
-    if (pointerId == joyPointerId_) {
-        if (action >= 2) {
-            joyPointerId_ = -1;
-            joyX_ = joyY_ = 0.0f;
-        } else {
-            float dx = x - joyCx_;
-            float dy = y - joyCy_;
-            float d = std::sqrt(dx * dx + dy * dy);
-            if (d > 8.0f) {
-                float s = std::min(d, joyR_) / joyR_;
-                joyX_ = (dx / d) * s;
-                joyY_ = (dy / d) * s;
-            } else {
-                joyX_ = joyY_ = 0.0f;
-            }
-        }
-        return;
+    if (act.menuPressed) {
+        if (app_.mode() == native::AppMode::PauseMenu) app_.setMode(native::AppMode::Gameplay);
+        else if (app_.mode() == native::AppMode::Gameplay) app_.setMode(native::AppMode::PauseMenu);
     }
-    if (action == 0 && x >= screenW_ * 0.50f) {
-        float atkX = static_cast<float>(screenW_ - safeR_) - 92.0f;
-        float atkY = static_cast<float>(screenH_ - safeB_) - 92.0f;
-        float pgX = atkX - 36.0f, pgY = atkY - 124.0f;
-        if (x >= pgX && x <= pgX + 72.0f && y >= pgY && y <= pgY + 38.0f) {
-            pageQueued_ = true;
-            return;
-        }
-        float slotSz = 58.0f, slotGap = 8.0f;
-        float baseSX = atkX - 64.0f - 16.0f - slotSz;
-        float baseSY = static_cast<float>(screenH_ - safeB_) - slotSz - 24.0f;
-        for (int i = 0; i < 6; ++i) {
-            float sx = baseSX - (i % 3) * (slotSz + slotGap);
-            float sy = baseSY - (i / 3) * (slotSz + slotGap);
-            if (x >= sx && x <= sx + slotSz && y >= sy && y <= sy + slotSz) {
-                slotQueued_[i] = true;
-                return;
-            }
-        }
-        atkQueued_ = true;
+    if (act.toggleAutoBattle) {
+        app_.setAutoBattleEnabled(!app_.autoBattleEnabled());
+        showToast(app_.autoBattleEnabled() ? "Auto-Battle: ON" : "Auto-Battle: OFF");
+    }
+    if (act.openWorldMap) app_.openWorldMap();
+    if (act.togglePage) pageQueued_ = true;
+    if (act.switchParty >= 0) app_.switchPartyMember(act.switchParty);
+    if (act.castSlot >= 0 && act.castSlot < 6) slotQueued_[static_cast<size_t>(act.castSlot)] = true;
+    if (act.advanceDialog) app_.advanceCutsceneDialog();
+    if (act.skipCutscene) app_.skipCutscene();
+    if (act.selectSlot >= 0) activeSaveSlot_ = std::clamp(act.selectSlot, 0, 3);
+    if (act.saveSlot >= 0) {
+        const bool ok = app_.saveSlot(act.saveSlot);
+        refreshSaveSlots();
+        showToast(ok ? ("Saved Slot " + std::to_string(act.saveSlot + 1)) : "Save failed");
+    }
+    if (act.loadSlot >= 0) {
+        const bool ok = app_.loadSlot(act.loadSlot);
+        if (ok) hud_.closeModal();
+        showToast(ok ? ("Loaded Slot " + std::to_string(act.loadSlot + 1)) : "No save in slot");
+    }
+    if (act.deleteSlot >= 0) {
+        const bool ok = app_.deleteSlot(act.deleteSlot);
+        refreshSaveSlots();
+        showToast(ok ? ("Deleted Slot " + std::to_string(act.deleteSlot + 1)) : "Delete failed");
+    }
+    if (act.cycleSpeed) {
+        ffSpeed_ = (ffSpeed_ >= 3) ? 1 : (ffSpeed_ + 1);
+        app_.setGameSpeed(ffSpeed_);
+        showToast("Speed " + std::to_string(ffSpeed_) + "x");
+    }
+    if (act.cycleLanguage) {
+        const int nextLang = (app_.languageId() + 1) % 2;
+        app_.setLanguage(nextLang);
+        showToast(nextLang == 0 ? "Language: English" : "Language: Francais");
+    }
+    if (act.setViewportMode >= 0) {
+        viewportMode_ = (act.setViewportMode == 1) ? 1 : 0;
+        syncViewportTransform();
+        showToast(viewportMode_ == 0 ? "View: Wide Fill" : "View: 3:2 Fit");
+    }
+    if (act.reimportAssets && audioCbs_.onReimportRequest) {
+        audioCbs_.onReimportRequest();
     }
 }
 
 void AndroidEngine::onKey(int keyCode, bool down) {
     std::lock_guard<std::mutex> lock(mtx_);
-    if (!initialized_ || !down) return;
-    if (keyCode == 96) atkQueued_ = true;
-    else if (keyCode == 99) slotQueued_[0] = true;
-    else if (keyCode == 100) slotQueued_[1] = true;
-    else if (keyCode == 103) pageQueued_ = true;
+    if (!initialized_) return;
+    hud_.setPhysicalGamepadActive(true);
+
+    // Held D-Pad directions
+    if (keyCode == 19) { dpadY_ = down ? -1.0f : (dpadY_ < 0.0f ? 0.0f : dpadY_); return; }
+    if (keyCode == 20) { dpadY_ = down ? 1.0f : (dpadY_ > 0.0f ? 0.0f : dpadY_); return; }
+    if (keyCode == 21) { dpadX_ = down ? -1.0f : (dpadX_ < 0.0f ? 0.0f : dpadX_); return; }
+    if (keyCode == 22) { dpadX_ = down ? 1.0f : (dpadX_ > 0.0f ? 0.0f : dpadX_); return; }
+
+    if (!down) return;
+    switch (keyCode) {
+        case 96: atkQueued_ = true; break;          // A
+        case 97:                                    // B
+        case 4:                                     // Android BACK
+            if (hud_.modal() != AndroidModal::None) hud_.closeModal();
+            else backQueued_ = true;
+            break;
+        case 99: slotQueued_[0] = true; break;      // X
+        case 100: slotQueued_[1] = true; break;     // Y
+        case 102: prevTabQueued_ = true; break;     // L1
+        case 103: pageQueued_ = true; break;        // R1
+        case 104: cyclePartyQueued_ = true; break;  // L2
+        case 105: slotQueued_[5] = true; break;     // R2
+        case 108: menuQueued_ = true; break;        // START
+        case 109: autoBattleQueued_ = true; break;  // SELECT
+        default: break;
+    }
 }
 
 void AndroidEngine::onAnalog(float lx, float ly) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_) return;
     if (std::abs(lx) > 0.2f || std::abs(ly) > 0.2f) {
-        joyX_ = lx; joyY_ = ly;
-    } else if (joyPointerId_ < 0) {
-        joyX_ = joyY_ = 0.0f;
+        hud_.setPhysicalGamepadActive(true);
+        analogX_ = lx;
+        analogY_ = ly;
+    } else {
+        analogX_ = 0.0f;
+        analogY_ = 0.0f;
     }
 }
 
 void AndroidEngine::onPause() {
     std::lock_guard<std::mutex> lock(mtx_);
     paused_ = true;
+    hud_.resetPointers();
+    dpadX_ = dpadY_ = analogX_ = analogY_ = 0.0f;
 }
 
 void AndroidEngine::onResume() {
