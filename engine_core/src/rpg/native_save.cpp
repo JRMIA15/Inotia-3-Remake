@@ -469,9 +469,14 @@ bool NativeSave::saveOriginalSaveDat(const std::string& path, const NativeSaveSt
     writeVal<int32_t>(buf, h.baseStats.men);
     setBlockDir(buf, 2, b2Start, static_cast<uint16_t>(buf.size() - b2Start));
 
-    // Block 3: Inventory (gold)
+    // Block 3: Inventory (gold + SAVE_SaveItem serialized bag)
     uint16_t b3Start = static_cast<uint16_t>(buf.size());
     writeVal<uint32_t>(buf, static_cast<uint32_t>(std::max(0, state.gold)));
+    const uint16_t bagN = static_cast<uint16_t>(std::min<size_t>(state.inventory.bag.size(), Inventory::kMaxBagSlots));
+    writeVal<uint16_t>(buf, bagN);
+    for (uint16_t i = 0; i < bagN; ++i) {
+        serializeLegacyItem(buf, state.inventory.bag[i]);
+    }
     setBlockDir(buf, 3, b3Start, static_cast<uint16_t>(buf.size() - b3Start));
 
     // Block 4: Quest (2-bit packed state bitfield)
@@ -569,10 +574,21 @@ bool NativeSave::loadOriginalSaveDat(const std::string& path, NativeSaveState& o
         out.partyPresent[0] = true;
     }
 
-    // Block 3: Inventory
+    // Block 3: Inventory (gold + optional SAVE_LoadItem bag)
     if (blockSpan(3, p, len) && len >= 4) {
         out.gold = static_cast<int32_t>(readU32(p));
         out.inventory.gold = out.gold;
+        if (len >= 6) {
+            size_t b3Off = 4;
+            uint16_t bagN = readU16(p + b3Off);
+            b3Off += 2;
+            out.inventory.bag.clear();
+            for (uint16_t i = 0; i < bagN && b3Off < len; ++i) {
+                ItemStack st{};
+                if (!deserializeLegacyItem(p, len, b3Off, st)) break;
+                if (st.itemId > 0 && st.count > 0) out.inventory.bag.push_back(st);
+            }
+        }
     }
 
     // Block 4: Quest
@@ -619,6 +635,58 @@ bool NativeSave::loadOriginalSaveDat(const std::string& path, NativeSaveState& o
             }
         }
     }
+    return true;
+}
+
+void NativeSave::serializeLegacyItem(std::vector<uint8_t>& buf, const ItemStack& item) {
+    // 1:1 SAVE_SaveItem @ 0x09d190
+    if (item.itemId == 0 || item.count <= 0) {
+        writeVal<uint8_t>(buf, 0u);
+        return;
+    }
+    const uint8_t optCnt = static_cast<uint8_t>(std::min<size_t>(item.optionCount, ItemStack::kMaxItemOptions));
+    const uint8_t payloadLen = static_cast<uint8_t>(14u + optCnt * 3u);
+    writeVal<uint8_t>(buf, payloadLen);
+    writeVal<uint64_t>(buf, item.uid);
+    writeVal<uint16_t>(buf, item.itemId);
+    writeVal<uint32_t>(buf, item.packLegacyFlags());
+    for (uint8_t i = 0; i < optCnt; ++i) {
+        const ItemOption& opt = item.options[i];
+        const uint8_t header = static_cast<uint8_t>(((opt.grade & 0x03u) << 6) | (opt.optType & 0x3Fu));
+        writeVal<uint8_t>(buf, header);
+        writeVal<uint16_t>(buf, opt.optValue);
+    }
+}
+
+bool NativeSave::deserializeLegacyItem(const uint8_t* data, size_t size, size_t& off, ItemStack& out) {
+    // 1:1 SAVE_LoadItem @ 0x09d380
+    out = ItemStack{};
+    uint8_t payloadLen = 0;
+    if (!readVal(data, size, off, payloadLen)) return false;
+    if (payloadLen == 0) return true;
+    if (payloadLen < 14u || off + payloadLen > size) return false;
+    uint32_t packedFlags = 0;
+    if (!readVal(data, size, off, out.uid) ||
+        !readVal(data, size, off, out.itemId) ||
+        !readVal(data, size, off, packedFlags)) {
+        return false;
+    }
+    out.unpackLegacyFlags(packedFlags);
+    const size_t optBytes = static_cast<size_t>(payloadLen - 14u);
+    const size_t optCount = optBytes / 3u;
+    out.optionCount = static_cast<uint8_t>(std::min<size_t>(optCount, ItemStack::kMaxItemOptions));
+    for (size_t i = 0; i < optCount; ++i) {
+        uint8_t header = 0;
+        uint16_t val = 0;
+        if (!readVal(data, size, off, header) || !readVal(data, size, off, val)) return false;
+        if (i < ItemStack::kMaxItemOptions) {
+            out.options[i].grade = static_cast<uint8_t>((header >> 6) & 0x03u);
+            out.options[i].optType = static_cast<uint8_t>(header & 0x3Fu);
+            out.options[i].optValue = val;
+        }
+    }
+    const size_t rem = optBytes % 3u;
+    off += rem;
     return true;
 }
 

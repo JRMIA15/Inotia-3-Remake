@@ -1,4 +1,5 @@
 #include "stats_formula.hpp"
+#include "entity.hpp"
 
 #include <algorithm>
 #include <array>
@@ -155,6 +156,38 @@ int computeDamage(int atk, int def, int critPct, int evadePct, bool& outCrit, bo
         base = base + (base * 500) / 1000;
     }
     return base;
+}
+
+float computeMoveSpeedPct(const Entity& e, const GameDatabase& db) {
+    (void)db;
+    float mult = 1.0f;
+    bool slowed = false;
+    bool hasted = false;
+    for (const auto& b : e.buffs) {
+        if (b.remainingSec <= 0.0f) continue;
+        if (b.isDebuff) {
+            if (b.name.find("Slow") != std::string::npos ||
+                b.name.find("Freeze") != std::string::npos ||
+                b.name.find("Chill") != std::string::npos ||
+                b.name.find("Snare") != std::string::npos ||
+                b.name.find("Ice") != std::string::npos) {
+                slowed = true;
+            }
+        } else {
+            if (b.name.find("Haste") != std::string::npos ||
+                b.name.find("Speed") != std::string::npos ||
+                b.name.find("Swift") != std::string::npos ||
+                b.name.find("Wind") != std::string::npos ||
+                b.name.find("Rush") != std::string::npos ||
+                b.name.find("Agility") != std::string::npos ||
+                b.name.find("Sprint") != std::string::npos) {
+                hasted = true;
+            }
+        }
+    }
+    if (slowed) mult *= 0.5f;   // 1:1 CHAR_GetAttr(0x25) @ 0x07807c: asrs r2, r2, #1
+    if (hasted) mult += 0.25f;
+    return std::clamp(mult, 0.35f, 1.85f);
 }
 
 } // namespace inotia3::native

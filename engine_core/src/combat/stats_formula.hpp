@@ -7,6 +7,8 @@
 
 namespace inotia3::native {
 
+struct Entity;
+
 struct BaseStats {
     int str = 10;
     int dex = 10;
@@ -38,5 +40,7 @@ ComputedStats computeStats(int classId, int level, const BaseStats& base, const 
 uint32_t nextExpForLevel(int level);
 int computeDamage(int atk, int def, int critPct, int evadePct, bool& outCrit, bool& outEvade,
                   uint32_t seed, int attackerLv = 1, int defenderLv = 1);
+/// 1:1 CHAR_GetAttr(0x25) @ 0x078068: slow/freeze halves move speed (0.5x), haste boosts (+0.25x).
+float computeMoveSpeedPct(const Entity& e, const GameDatabase& db);
 
 } // namespace inotia3::native

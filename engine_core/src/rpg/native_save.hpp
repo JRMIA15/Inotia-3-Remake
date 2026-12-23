@@ -61,6 +61,10 @@ public:
                                     uint8_t slotNumber, const char* key = "123");
     static bool loadOriginalSaveDat(const std::string& path, NativeSaveState& out,
                                     const char* key = "123");
+
+    /// 1:1 with SAVE_SaveItem @ 0x09d190 & SAVE_LoadItem @ 0x09d380.
+    static void serializeLegacyItem(std::vector<uint8_t>& buf, const ItemStack& item);
+    static bool deserializeLegacyItem(const uint8_t* data, size_t size, size_t& off, ItemStack& out);
 };
 
 } // namespace inotia3::native

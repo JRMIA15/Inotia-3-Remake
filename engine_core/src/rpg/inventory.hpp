@@ -8,9 +8,42 @@
 
 namespace inotia3::native {
 
+struct ItemOption {
+    uint8_t grade = 0;    // 0..3 (bits 6..7 of legacy header)
+    uint8_t optType = 0;  // 0..63 (bits 0..5 of legacy header)
+    uint16_t optValue = 0;
+};
+
 struct ItemStack {
+    static constexpr size_t kMaxItemOptions = 4;
+
     uint16_t itemId = 0;
     int count = 0;
+    uint64_t uid = 0;
+    uint8_t grade = 0;
+    uint8_t enchantLevel = 0;
+    uint8_t optionCount = 0;
+    std::array<ItemOption, kMaxItemOptions> options{};
+    uint32_t metaBits = 0; // lower 8 bits carry mercenary soul class / flags
+
+    bool hasCustomRoll() const {
+        return grade > 0 || enchantLevel > 0 || optionCount > 0 || metaBits != 0;
+    }
+
+    uint32_t packLegacyFlags() const {
+        const uint32_t clampedCount = static_cast<uint32_t>(count < 0 ? 0 : (count > 127 ? 127 : count));
+        return (metaBits & 0xFFu) |
+               ((static_cast<uint32_t>(grade) & 0x0Fu) << 16) |
+               ((static_cast<uint32_t>(enchantLevel) & 0x1Fu) << 20) |
+               (clampedCount << 25);
+    }
+
+    void unpackLegacyFlags(uint32_t packed) {
+        metaBits = packed & 0xFFu;
+        grade = static_cast<uint8_t>((packed >> 16) & 0x0Fu);
+        enchantLevel = static_cast<uint8_t>((packed >> 20) & 0x1Fu);
+        count = static_cast<int>((packed >> 25) & 0x7Fu);
+    }
 };
 
 struct ShortcutEntry {
@@ -29,9 +62,11 @@ public:
     int gold = 100;
     std::vector<ItemStack> bag;
     std::array<std::array<uint16_t, kEquipSlots>, 3> equipped{};
+    std::array<std::array<ItemStack, kEquipSlots>, 3> equippedItems{};
     std::array<ShortcutEntry, kShortcutSlots> shortcuts{};
 
     bool addItem(uint16_t itemId, int count = 1);
+    bool addItemStack(const ItemStack& st);
     bool removeItem(uint16_t itemId, int count = 1);
     int itemCount(uint16_t itemId) const;
     bool equipItem(int partyIdx, uint16_t itemId, const GameDatabase& db);
@@ -39,6 +74,11 @@ public:
     void computeGearBonuses(int partyIdx, const GameDatabase& db, int& outDmg, int& outDef, int& outMagDef) const;
     void bindShortcut(int slot0to11, uint8_t kind, uint16_t id);
     void tickCooldowns(float dt);
+
+    static uint64_t nextItemUid(uint32_t& rng);
+    static uint8_t rollItemGrade(uint16_t itemId, uint8_t dropTier, const GameDatabase& db, uint32_t& rng);
+    static void rollItemOptions(ItemStack& item, const GameDatabase& db, uint32_t& rng);
+    static bool enchantItem(ItemStack& item, const GameDatabase& db, uint32_t& rng, bool blessedScroll = false);
 };
 
 } // namespace inotia3::native

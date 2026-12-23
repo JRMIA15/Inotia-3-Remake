@@ -308,6 +308,24 @@ struct MonsterDropEntry {
     bool isQuestDrop = false;
 };
 
+struct MonsterSkillEntry {
+    uint8_t actId = 0;
+    uint8_t cooldownSec = 4;
+    uint8_t chancePct = 50;
+};
+
+struct MixtureIngredient {
+    int16_t itemId = -1;
+    uint8_t count = 0;
+};
+
+struct MixtureRecipeInfo {
+    uint16_t recipeId = 0;
+    uint16_t resultItemId = 0;
+    bool isSpecial = false;
+    std::array<MixtureIngredient, 5> ingredients{};
+};
+
 struct NpcDataInfo {
     uint16_t id = 0;
     std::string name;
@@ -343,8 +361,22 @@ public:
     int itemIconId(uint16_t itemId) const;
     int itemEquipSlot(uint16_t itemId) const;
     int itemReqLevel(uint16_t itemId) const;
+    uint8_t itemClassId(uint16_t itemId) const;
+    uint8_t itemClassFlags(uint16_t itemId) const;
+    uint8_t itemFlags(uint16_t itemId) const;
     uint8_t itemClassMask(uint16_t itemId) const;
     bool canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason = nullptr) const;
+    int itemBasePrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
+    int itemBuyPrice(uint16_t itemId, bool isStallNpc = false, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
+    int itemSellPrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
+    bool isItemSellable(uint16_t itemId) const;
+    int16_t constBaseValue(uint16_t idx, int16_t fallback) const;
+    std::vector<uint16_t> dealItemsForNpc(uint16_t npcId) const;
+    bool isShopNpc(uint16_t npcId) const;
+    bool isMixtureNpc(uint16_t npcId) const;
+    size_t mixtureRecipeCount() const;
+    MixtureRecipeInfo mixtureRecipe(uint16_t idx) const;
+    bool isMercenarySoulItem(uint16_t itemId) const;
     ItemRecoverInfo itemRecoverInfo(uint16_t itemId) const;
     const std::string& itemOptionName(uint8_t optId) const;
     static const char* equipSlotLabel(int slot0to7);
@@ -394,6 +426,7 @@ public:
                                                     uint16_t headItemId = 0) const;
     std::vector<std::pair<uint16_t, int>> monsterDropsFor(uint16_t monId) const;
     std::vector<MonsterDropEntry> monsterDropTable(uint16_t monId) const;
+    std::vector<MonsterSkillEntry> monsterSkillsFor(uint16_t monId) const;
     std::string formulaText(uint16_t formulaIdx) const;
     int itemBasePower(uint16_t itemId, int& outDef, int& outMagDef) const;
     std::string rawTextString(uint16_t id) const { return textEn_.get(id); }

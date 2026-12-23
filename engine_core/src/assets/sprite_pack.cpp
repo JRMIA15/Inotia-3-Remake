@@ -660,6 +660,23 @@ uint32_t SpritePack::effectFrameCount(uint16_t globalChunkIdx, uint8_t packId) c
     return pack.animationFrameCount(globalChunkIdx, isGlobal);
 }
 
+int SpritePack::infoStateSpriteId(uint8_t infoState) {
+    // 1:1 UI_GetInfoStateSpriteID @ 0x0a76c8 (.rodata table @ 0x11fd20)
+    static constexpr int8_t kTable[4] = {72, 70, 73, 71};
+    if (infoState < 2 || infoState > 5) return -1;
+    return static_cast<int>(kTable[infoState - 2]);
+}
+
+bool SpritePack::decodeUiSprite(uint16_t chunkIdx, RgbaImage& out) const {
+    std::vector<uint16_t> pal;
+    if (uiPack_.counts[5] > 0) uiPack_.decodePackPalette(0, pal);
+    if (chunkIdx < uiPack_.counts[0]) {
+        return uiPack_.decodeBitmapRgba(chunkIdx, pal.empty() ? nullptr : &pal, out);
+    }
+    return uiPack_.decodeAnimationFrame(chunkIdx, 0, out, pal.empty() ? nullptr : &pal,
+                                        48, 48, 24, 36, nullptr, false, true);
+}
+
 bool SpritePack::decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const {
     if (digit0to9 < 0 || digit0to9 > 9) return false;
     uint32_t base = crit ? 10u : 0u;

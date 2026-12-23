@@ -1,14 +1,18 @@
 #pragma once
 
+#include "boss_ai.hpp"
 #include "engine_types.hpp"
 #include "entity.hpp"
 #include "event_vm.hpp"
 #include "font_loader.hpp"
 #include "game_database.hpp"
+#include "ground_loot.hpp"
 #include "inventory.hpp"
+#include "mercenary_manager.hpp"
 #include "native_save.hpp"
 #include "platform_ifaces.hpp"
 #include "quest_manager.hpp"
+#include "shop_mixture.hpp"
 #include "sprite_pack.hpp"
 #include "world_map.hpp"
 
@@ -52,6 +56,15 @@ public:
     const EventVm& eventVm() const { return events_; }
     const QuestManager& questManager() const { return quests_; }
     const Inventory& inventory() const { return inventory_; }
+    const GroundLootSystem& groundLoot() const { return groundLoot_; }
+    const ShopSession& shop() const { return shop_; }
+    const MixtureSession& mixture() const { return mixture_; }
+    const MercenaryManager& mercenaries() const { return mercenaries_; }
+    bool openShop(uint16_t npcId, bool isStall = false);
+    bool openMixture();
+    bool recruitMercenaryFromBag(int bagIdx);
+    bool swapReserveMercenary(int reserveIdx, int partySlot1or2);
+    bool reviveNearestTombstone();
     const std::array<Entity, 3>& partyEntities() const { return party_; }
     const std::array<bool, 3>& partyPresentFlags() const { return partyPresent_; }
     int activePartyIndex() const { return activePartyIdx_; }
@@ -76,6 +89,10 @@ public:
     FocusOverlayRect getTopCursorOverlay() const;
     bool consumeHelpRequest() { bool r = pauseHelpRequested_; pauseHelpRequested_ = false; return r; }
     bool consumeDisplayCycleRequest() { bool r = pauseDisplayCycleRequested_; pauseDisplayCycleRequested_ = false; return r; }
+    bool isPartyWiped() const;
+    void handleWipeOutAction(bool useReviveItem);
+    int wipeOutCursor() const { return wipeOutCursor_; }
+    static constexpr uint16_t kResurrectionScrollItemId = 880u;
     int menuCharIdx() const { return menuCharIdx_; }
     void setMenuCharIdx(int idx) { if (idx >= 0 && idx < 3 && partyPresent_[idx]) menuCharIdx_ = idx; }
     void advanceCutsceneDialog();
@@ -142,6 +159,11 @@ private:
     WorldMap map_;
     mutable WorldMap classSelectMap_;
     Inventory inventory_;
+    GroundLootSystem groundLoot_;
+    ShopSession shop_;
+    MixtureSession mixture_;
+    MercenaryManager mercenaries_;
+    int pauseMercCursor_ = 0;
     QuestManager quests_;
     EventVm events_;
 
@@ -164,6 +186,7 @@ private:
     int titleCursor_ = 0;
     bool titleSavePickerOpen_ = false;
     int titleSaveSlot_ = 0;
+    int wipeOutCursor_ = 0;
     float pauseNavCooldown_ = 0.0f;
     int selectedClassId_ = 0;
     int shortcutPage_ = 0;
@@ -259,6 +282,8 @@ private:
     void recomputePartyStats();
     void populateMapEntities(int mapId);
     void dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill = nullptr, int skillLv = 1);
+    void executeBossSkill(Entity& boss, Entity& target, uint16_t actId, float dmgMult, bool isAoe, float aoeRadiusPx, bool stun);
+    void drawBossInternalDarkness(IRender2D& r, const Entity& boss, const WorldView& wv) const;
     void onCutsceneEnded(float portalGraceSec = 0.8f);
     void enterLasielPrologue();
     void exitLasielPrologue();

@@ -8,6 +8,14 @@
 
 namespace inotia3::native {
 
+// 1:1 GRP_FilterAlpha25 @ 0x06bce2 & GRP_FilterAlpha50 @ 0x06bcf0
+inline uint8_t grpFilterAlpha25(uint8_t dst, uint8_t src) {
+    return static_cast<uint8_t>((static_cast<uint32_t>(dst) * 192u + static_cast<uint32_t>(src) * 64u) >> 8);
+}
+inline uint8_t grpFilterAlpha50(uint8_t dst, uint8_t src) {
+    return static_cast<uint8_t>((static_cast<uint32_t>(dst) + static_cast<uint32_t>(src)) >> 1);
+}
+
 struct PngiRecord {
     uint16_t x = 0;
     uint16_t y = 0;
@@ -121,6 +129,8 @@ public:
     bool decodeEffectFrame(uint32_t effectAnimIdx, uint32_t stepIdx, RgbaImage& out) const;
     bool decodeEffectChunk(uint16_t globalChunkIdx, uint32_t stepIdx, RgbaImage& out, uint8_t packId = 1, bool flipH = false) const;
     uint32_t effectFrameCount(uint16_t globalChunkIdx, uint8_t packId = 1) const;
+    bool decodeUiSprite(uint16_t chunkIdx, RgbaImage& out) const;
+    static int infoStateSpriteId(uint8_t infoState);
     bool decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const;
     bool getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
     bool getPortraitPiece(int sheetIdx, int pieceIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;

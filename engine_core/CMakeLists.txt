@@ -18,7 +18,11 @@ add_library(inotia3_native_core STATIC
     src/world/collision.cpp
     src/world/world_map.cpp
     src/combat/stats_formula.cpp
+    src/combat/boss_ai.cpp
     src/rpg/inventory.cpp
+    src/rpg/ground_loot.cpp
+    src/rpg/shop_mixture.cpp
+    src/rpg/mercenary_manager.cpp
     src/rpg/native_save.cpp
     src/story/quest_manager.cpp
     src/story/event_vm.cpp

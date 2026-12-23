@@ -1354,6 +1354,37 @@ std::vector<MonsterDropEntry> GameDatabase::monsterDropTable(uint16_t monId) con
     return out;
 }
 
+std::vector<MonsterSkillEntry> GameDatabase::monsterSkillsFor(uint16_t monId) const {
+    // MONDATABASE[monId][+0x1c] -> MONSKILLTYPEBASE[+0/+2] -> MONSKILLBASE[+0] actId
+    // UNVERIFIED: MONSKILLBASE[+1..+8] cooldown/chance sub-columns not individually disassembled
+    std::vector<MonsterSkillEntry> out;
+    const GameTable* tMon = table(TableId::MONDATABASE);
+    const GameTable* tType = table(TableId::MONSKILLTYPEBASE);
+    const GameTable* tSkill = table(TableId::MONSKILLBASE);
+    if (!tMon || !tType || !tSkill || monId >= tMon->rowCount || tMon->rowSize < 0x1d ||
+        tType->rowSize < 3 || tSkill->rowSize < 1) {
+        return out;
+    }
+    const int8_t skillTypeId = static_cast<int8_t>(
+        tMon->data[static_cast<size_t>(monId) * tMon->rowSize + 0x1c]);
+    if (skillTypeId < 0 || static_cast<uint32_t>(skillTypeId) >= tType->rowCount) return out;
+    const uint8_t* tr = tType->data.data() + static_cast<size_t>(skillTypeId) * tType->rowSize;
+    const uint16_t startIdx = readU16LE(tr);
+    const uint8_t count = tr[2];
+    for (uint8_t k = 0; k < count; ++k) {
+        const uint32_t rowIdx = static_cast<uint32_t>(startIdx) + k;
+        if (rowIdx >= tSkill->rowCount) break;
+        const uint8_t* sr = tSkill->data.data() + static_cast<size_t>(rowIdx) * tSkill->rowSize;
+        if (sr[0] == 0) continue;
+        MonsterSkillEntry entry;
+        entry.actId = sr[0];
+        entry.cooldownSec = 4;
+        entry.chancePct = 50;
+        out.push_back(entry);
+    }
+    return out;
+}
+
 std::string GameDatabase::formulaText(uint16_t formulaIdx) const {
     const GameTable* t = table(static_cast<TableId>(9)); // Table 9: FORMULABASE (30x2B)
     if (!t || formulaIdx >= t->rowCount || t->rowSize < 2) return "";
@@ -1378,6 +1409,159 @@ int GameDatabase::itemBasePower(uint16_t itemId, int& outDef, int& outMagDef) co
         outMagDef = 2 + lv;
     }
     return 0;
+}
+
+uint8_t GameDatabase::itemClassId(uint16_t itemId) const {
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 3) return 0;
+    return t->data[static_cast<size_t>(itemId) * t->rowSize + 2];
+}
+
+uint8_t GameDatabase::itemClassFlags(uint16_t itemId) const {
+    const uint8_t clsId = itemClassId(itemId);
+    const GameTable* tCls = table(TableId::ITEMCLASSBASE);
+    if (!tCls || clsId >= tCls->rowCount || tCls->rowSize < 3) return 0;
+    return tCls->data[static_cast<size_t>(clsId) * tCls->rowSize + 2];
+}
+
+uint8_t GameDatabase::itemFlags(uint16_t itemId) const {
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 7) return 0;
+    return t->data[static_cast<size_t>(itemId) * t->rowSize + 6];
+}
+
+int16_t GameDatabase::constBaseValue(uint16_t idx, int16_t fallback) const {
+    const GameTable* t = table(TableId::CONSTBASE);
+    if (!t || idx >= t->rowCount || t->rowSize < 2) return fallback;
+    return readI16LE(t->data.data() + static_cast<size_t>(idx) * t->rowSize);
+}
+
+int GameDatabase::itemBasePrice(uint16_t itemId, uint8_t optionCount, uint8_t enchantLevel) const {
+    // 1:1 ITEM_GetPrice @ 0x08e258
+    if (itemId == 0) return 0;
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 13) return 0;
+    const uint8_t clsFlags = itemClassFlags(itemId);
+    const bool isWeapon = (clsFlags & 0x02u) != 0u;
+    const bool isArmor = (clsFlags & 0x04u) != 0u;
+    if (isWeapon || isArmor) {
+        int def = 0, magDef = 0;
+        const int atk = itemBasePower(itemId, def, magDef);
+        const int lv = std::max<int>(1, itemReqLevel(itemId));
+        const int power = isWeapon ? (atk * 10) : (def * 10);
+        const int base = std::max<int>(10, power + lv * 15);
+        const int optScale = 10 + static_cast<int>(optionCount) + static_cast<int>(enchantLevel);
+        return (base * optScale) / 10;
+    }
+    const uint8_t* r = t->data.data() + static_cast<size_t>(itemId) * t->rowSize;
+    const uint32_t rawPrice = static_cast<uint32_t>(r[9]) |
+                              (static_cast<uint32_t>(r[10]) << 8) |
+                              (static_cast<uint32_t>(r[11]) << 16) |
+                              (static_cast<uint32_t>(r[12]) << 24);
+    return static_cast<int>(rawPrice > 10000000u ? 0u : rawPrice);
+}
+
+int GameDatabase::itemBuyPrice(uint16_t itemId, bool isStallNpc, uint8_t optionCount, uint8_t enchantLevel) const {
+    // 1:1 ITEM_GetBuyPrice @ 0x08e398: stall NPC is 2.5x ((base * 25) / 10)
+    const int base = itemBasePrice(itemId, optionCount, enchantLevel);
+    if (base <= 0) return 0;
+    return isStallNpc ? ((base * 25) / 10) : base;
+}
+
+int GameDatabase::itemSellPrice(uint16_t itemId, uint8_t optionCount, uint8_t enchantLevel) const {
+    // 1:1 ITEM_GetSellPrice @ 0x08e388: (ITEM_GetPrice * 4) / 17 (~23.53%)
+    const int base = itemBasePrice(itemId, optionCount, enchantLevel);
+    if (base <= 0) return 0;
+    return (base * 4) / 17;
+}
+
+bool GameDatabase::isItemSellable(uint16_t itemId) const {
+    if (itemId == 0) return false;
+    // Bit 0x40 in ITEMDATABASE[+6] marks unsellable/non-deal items (DEALSYSTEM_MakeSale @ 0x085abe)
+    return (itemFlags(itemId) & 0x40u) == 0u;
+}
+
+std::vector<uint16_t> GameDatabase::dealItemsForNpc(uint16_t npcId) const {
+    // 1:1 DEALSYSTEM_MakeSaleList @ 0x085d60 & DEALSYSTEM_MakeSale @ 0x085a08
+    std::vector<uint16_t> out;
+    const GameTable* tDeal = table(TableId::DEALINFOBASE);
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    if (!tDeal || !tItem || tDeal->rowSize < 8 || tItem->rowSize < 7) return out;
+
+    constexpr size_t kMaxSaleSlots = 50u;
+    for (uint32_t i = 0; i < tDeal->rowCount && out.size() < kMaxSaleSlots; ++i) {
+        const uint8_t* r = tDeal->data.data() + static_cast<size_t>(i) * tDeal->rowSize;
+        if (readU16LE(r) != npcId) continue;
+        const uint8_t mode = r[3];
+        const uint16_t arg0 = readU16LE(r + 4);
+        const uint16_t arg1 = readU16LE(r + 6);
+        if (mode == 0) {
+            if (arg0 > 0 && arg0 < tItem->rowCount) out.push_back(arg0);
+        } else if (mode == 1 || mode == 2) {
+            const uint8_t needBit = (mode == 1) ? 0x02u : 0x04u;
+            for (uint32_t id = 1; id < tItem->rowCount && out.size() < kMaxSaleSlots; ++id) {
+                const uint8_t* ir = tItem->data.data() + static_cast<size_t>(id) * tItem->rowSize;
+                if ((ir[6] & 0x40u) != 0u) continue;
+                if (ir[4] < arg0 || ir[4] > arg1) continue;
+                if ((itemClassFlags(static_cast<uint16_t>(id)) & needBit) != 0u) {
+                    out.push_back(static_cast<uint16_t>(id));
+                }
+            }
+        }
+    }
+    return out;
+}
+
+bool GameDatabase::isShopNpc(uint16_t npcId) const {
+    const GameTable* tDeal = table(TableId::DEALINFOBASE);
+    if (!tDeal || tDeal->rowSize < 8) return false;
+    for (uint32_t i = 0; i < tDeal->rowCount; ++i) {
+        const uint8_t* r = tDeal->data.data() + static_cast<size_t>(i) * tDeal->rowSize;
+        if (readU16LE(r) == npcId) return true;
+    }
+    return false;
+}
+
+bool GameDatabase::isMixtureNpc(uint16_t npcId) const {
+    // UNVERIFIED: exact NPCFUNCBASE enum ID for Fusion Machine not disassembled yet; match by NPC name
+    const std::string& nm = npcName(npcId);
+    if (nm.empty()) return false;
+    return nm.find("Fusion") != std::string::npos ||
+           nm.find("Mixture") != std::string::npos ||
+           nm.find("Blacksmith") != std::string::npos ||
+           nm.find("Alchemy") != std::string::npos;
+}
+
+size_t GameDatabase::mixtureRecipeCount() const {
+    const GameTable* t = table(TableId::MIXTUREBASE);
+    return t ? t->rowCount : 0u;
+}
+
+MixtureRecipeInfo GameDatabase::mixtureRecipe(uint16_t idx) const {
+    // 1:1 MIXSYSTEM_MakeItem @ 0x095c70, GetStuffItem @ 0x095ae4, GetStuffCount @ 0x095b68
+    MixtureRecipeInfo info;
+    const GameTable* t = table(TableId::MIXTUREBASE);
+    if (!t || idx >= t->rowCount || t->rowSize < 25) return info;
+    const uint8_t* r = t->data.data() + static_cast<size_t>(idx) * t->rowSize;
+    info.recipeId = idx;
+    info.resultItemId = readU16LE(r + 0x04);
+    static constexpr size_t kItemOff[5] = {0x0a, 0x0d, 0x10, 0x13, 0x16};
+    static constexpr size_t kCountOff[5] = {0x0c, 0x0f, 0x12, 0x15, 0x18};
+    for (int s = 0; s < 5; ++s) {
+        info.ingredients[static_cast<size_t>(s)].itemId = readI16LE(r + kItemOff[s]);
+        info.ingredients[static_cast<size_t>(s)].count = r[kCountOff[s]];
+    }
+    info.isSpecial = (info.ingredients[4].itemId >= 0);
+    return info;
+}
+
+bool GameDatabase::isMercenarySoulItem(uint16_t itemId) const {
+    // UNVERIFIED: exact ITEMCLASSBASE ID for mercenary soul/seal items not disassembled yet; match by name
+    const std::string& nm = itemName(itemId);
+    if (nm.empty()) return false;
+    return nm.find("Mercenary") != std::string::npos ||
+           nm.find("Soul") != std::string::npos ||
+           nm.find("Seal") != std::string::npos;
 }
 
 } // namespace inotia3

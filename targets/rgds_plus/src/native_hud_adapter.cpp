@@ -35,6 +35,12 @@ void buildNativeHudState(const native::GameApp& app,
         outUi.gameState = 3;
         outUi.uiViewState = app.pauseTab() + 1;
         outUi.inSkillEquip = (app.pauseTab() == 2);
+    } else if (app.mode() == native::AppMode::Shop) {
+        outUi.gameState = 4;
+        outUi.uiViewState = app.shop().isSellMode() ? 2 : 1;
+    } else if (app.mode() == native::AppMode::Mixture) {
+        outUi.gameState = 5;
+        outUi.uiViewState = app.mixture().cursor() + 1;
     } else if (app.mode() == native::AppMode::Cutscene) {
         outUi.inStoryCutscene = (app.eventVm().activeEventId != 0);
         outUi.cutsceneSkipAvailable = app.eventVm().skippable;

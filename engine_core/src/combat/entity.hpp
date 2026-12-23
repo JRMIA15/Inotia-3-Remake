@@ -99,6 +99,11 @@ struct Entity {
     float hitFramePendingTimer = -1.0f;
     PartyAiMode aiMode = PartyAiMode::Assist;
     std::array<float, 8> allySkillCooldowns{};
+    uint8_t bossState = 0;
+    float bossAiCooldown = 0.0f;
+    std::array<float, 4> bossSkillCooldowns{};
+    uint32_t bossTetherTargetId = 0;
+    bool isBoss = false;
     bool alive = true;
     uint32_t targetId = 0;
     std::vector<ActiveBuff> buffs;

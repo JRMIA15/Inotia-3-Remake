@@ -32,6 +32,46 @@ bool GameApp::slotExists(int slot0to3) const {
     return std::filesystem::exists(slotPath(slot0to3), ec) || std::filesystem::exists(legacy, ec);
 }
 
+bool GameApp::isPartyWiped() const {
+    bool anyPresent = false;
+    for (int i = 0; i < 3; ++i) {
+        if (!partyPresent_[i]) continue;
+        anyPresent = true;
+        if (party_[i].alive && party_[i].hp > 0) return false;
+    }
+    return anyPresent;
+}
+
+void GameApp::handleWipeOutAction(bool useReviveItem) {
+    // 1:1 DrawWipeOutPopupResurrection @ 0x066480 / DrawWipeOutPopupGameOver @ 0x0663b0
+    if (useReviveItem) {
+        if (!inventory_.removeItem(kResurrectionScrollItemId, 1)) {
+            eventTipToast_ = "No Resurrection Scroll!";
+            eventTipTimer_ = 1.8f;
+            return;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if (!partyPresent_[i]) continue;
+            party_[i].alive = true;
+            party_[i].state = CharState::Idle;
+            party_[i].stateTimer = 0.0f;
+            party_[i].hitstunTimer = 0.0f;
+            party_[i].invulnTimer = 2.0f;
+            party_[i].hp = party_[i].stats.maxHp;
+            party_[i].mp = party_[i].stats.maxMp;
+        }
+        recomputePartyStats();
+        mode_ = AppMode::Gameplay;
+        eventTipToast_ = "Party resurrected!";
+        eventTipTimer_ = 2.0f;
+        return;
+    }
+    titleSavePickerOpen_ = false;
+    titleCursor_ = 0;
+    mode_ = AppMode::Title;
+    if (audio_ && !audioMuted_) audio_->playBgm("Title.ogg", true);
+}
+
 bool GameApp::anySaveExists() const {
     for (int i = 0; i < 4; ++i) {
         if (slotExists(i)) return true;
@@ -277,6 +317,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
         if (map_.loadMap(resDir_, mapId, db_, audioMuted_ ? nullptr : audio_)) {
             portalCooldownSec_ = 1.5f;
             pendingSpriteClear_ = true;
+            groundLoot_.clearMapDrops();
             npcs_.clear();
             monsters_.clear();
             populateMapEntities(mapId);
@@ -724,6 +765,7 @@ void GameApp::startNewGame(int classId) {
     npcs_.clear();
     monsters_.clear();
     clearCombatPools();
+    groundLoot_.clearAll();
     eventCombatActive_ = false;
     prologueBlockActive_ = false;
     hasSavedMainHero_ = false;
@@ -846,8 +888,9 @@ void GameApp::populateMapEntities(int mapId) {
             MonsterDataInfo ms = db_.monsterStats(sp.monsterId);
             Entity m;
             m.id = static_cast<uint32_t>(200 + idx);
-            m.kind = EntityKind::Monster;
             m.refId = sp.monsterId;
+            m.isBoss = (ms.grade >= 2 || ms.displayType == 5 || BossAi::isNamedBoss(sp.monsterId));
+            m.kind = m.isBoss ? EntityKind::Boss : EntityKind::Monster;
             m.name = ms.name;
             m.level = ms.level;
             m.exp = static_cast<uint32_t>(ms.exp);
@@ -953,8 +996,10 @@ void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillDat
             }
             rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
             if ((rngSeed_ % 100u) < dr.chancePct) {
-                inventory_.addItem(dr.itemId, 1);
-                if (quests_.onItemChanged(dr.itemId, inventory_.itemCount(dr.itemId), db_)) qReady = true;
+                const float ox = static_cast<float>(static_cast<int>(rngSeed_ & 15u) - 8);
+                const float oy = static_cast<float>(static_cast<int>((rngSeed_ >> 4) & 7u) - 4);
+                Vec2 dropPos = map_.collision().clampToMap({m.pos.x + ox, m.pos.y + oy});
+                groundLoot_.spawnDrop(dr.itemId, 1, dropPos, true);
             }
         }
         if (qReady) {
@@ -1067,7 +1112,88 @@ bool GameApp::triggerAttack() {
     return true;
 }
 
+bool GameApp::openShop(uint16_t npcId, bool isStall) {
+    if (!shop_.open(npcId, isStall, db_)) {
+        eventTipToast_ = shop_.statusMessage().empty() ? "Shop unavailable" : shop_.statusMessage();
+        eventTipTimer_ = 1.6f;
+        return false;
+    }
+    mode_ = AppMode::Shop;
+    return true;
+}
+
+bool GameApp::openMixture() {
+    if (!mixture_.open(db_)) {
+        eventTipToast_ = mixture_.statusMessage().empty() ? "Fusion unavailable" : mixture_.statusMessage();
+        eventTipTimer_ = 1.6f;
+        return false;
+    }
+    mode_ = AppMode::Mixture;
+    return true;
+}
+
+bool GameApp::recruitMercenaryFromBag(int bagIdx) {
+    if (bagIdx < 0 || static_cast<size_t>(bagIdx) >= inventory_.bag.size()) return false;
+    if (mercenaries_.isWaitRoomFull()) {
+        eventTipToast_ = "Mercenary wait room full (15/15)";
+        eventTipTimer_ = 2.0f;
+        return false;
+    }
+    const ItemStack soul = inventory_.bag[static_cast<size_t>(bagIdx)];
+    const int heroLv = party_[activePartyIdx_].level;
+    const int slotIdx = mercenaries_.recruitFromSoul(soul, heroLv, db_, rngSeed_);
+    if (slotIdx < 0) {
+        eventTipToast_ = "Failed to recruit mercenary";
+        eventTipTimer_ = 1.8f;
+        return false;
+    }
+    inventory_.removeItem(soul.itemId, 1);
+    const std::string mName = mercenaries_.reserveSlots()[static_cast<size_t>(slotIdx)].entity.name;
+    eventTipToast_ = "Recruited " + mName + "!";
+    eventTipTimer_ = 2.2f;
+    return true;
+}
+
+bool GameApp::swapReserveMercenary(int reserveIdx, int partySlot1or2) {
+    if (!mercenaries_.swapWithParty(reserveIdx, partySlot1or2, party_, partyPresent_, inventory_, db_)) {
+        return false;
+    }
+    recomputePartyStats();
+    eventTipToast_ = "Swapped " + party_[partySlot1or2].name + " into party";
+    eventTipTimer_ = 1.8f;
+    return true;
+}
+
+bool GameApp::reviveNearestTombstone() {
+    const Entity& hero = party_[activePartyIdx_];
+    for (int pi = 1; pi < 3; ++pi) {
+        if (!partyPresent_[pi] || party_[pi].alive) continue;
+        Vec2 tbPos{};
+        if (!groundLoot_.findDeadMercenary(map_.mapId(), static_cast<int8_t>(pi), tbPos)) continue;
+        const float dx = tbPos.x - hero.pos.x;
+        const float dy = tbPos.y - hero.pos.y;
+        if (dx * dx + dy * dy > 28.0f * 28.0f) continue;
+        if (!inventory_.removeItem(kResurrectionScrollItemId, 1)) {
+            eventTipToast_ = "Need Resurrection Scroll";
+            eventTipTimer_ = 1.8f;
+            return false;
+        }
+        party_[pi].alive = true;
+        party_[pi].state = CharState::Idle;
+        party_[pi].hp = std::max(1, party_[pi].stats.maxHp / 2);
+        party_[pi].mp = std::max(0, party_[pi].stats.maxMp / 2);
+        party_[pi].pos = tbPos;
+        groundLoot_.removeDeadMercenary(map_.mapId(), static_cast<int8_t>(pi));
+        spawnFloatNum({tbPos.x, tbPos.y - 18.0f}, party_[pi].hp, false, true, 1.0f, false);
+        eventTipToast_ = "Revived " + party_[pi].name + "!";
+        eventTipTimer_ = 2.0f;
+        return true;
+    }
+    return false;
+}
+
 bool GameApp::interactNearestNpc() {
+    if (reviveNearestTombstone()) return true;
     const Entity& hero = party_[activePartyIdx_];
     Entity* bestNpc = nullptr;
     float bestScore = 1e9f;
@@ -1144,6 +1270,13 @@ bool GameApp::interactNearestNpc() {
             events_.startCutscene(n.name, msg, true, 2, n.refId);
             mode_ = AppMode::Cutscene;
             return true;
+        }
+
+        if (db_.isShopNpc(n.refId)) {
+            if (openShop(n.refId, false)) return true;
+        }
+        if (db_.isMixtureNpc(n.refId)) {
+            if (openMixture()) return true;
         }
 
         events_.startCutscene(n.name, "Stay vigilant, traveler. Carnia needs brave heroes.", true, 2, n.refId);
@@ -1229,6 +1362,86 @@ bool GameApp::castShortcutSlot(int slot0to5) {
             return true;
         }
         bool hitAny = false;
+        // Task 13: special skill trajectories (MultiShot, ArrowRain, CrazyRush)
+        const bool isMultiShot = (sk.actId == 62 || sk.name.find("Multi") != std::string::npos);
+        const bool isArrowRain = (sk.name.find("Arrow Rain") != std::string::npos || sk.name.find("Rain") != std::string::npos);
+        const bool isCrazyRush = (sk.name.find("Crazy Rush") != std::string::npos || sk.name.find("Rush") != std::string::npos ||
+                                  sk.name.find("Charge") != std::string::npos);
+        if (isMultiShot) {
+            // 1:1 CHAR_ProcessMultiShot @ 0x07a758: collect up to 8 targets in range and fire cycling volley
+            std::vector<uint32_t> targets;
+            for (const auto& m : monsters_) {
+                if (!m.alive || targets.size() >= 8u) continue;
+                float dx = m.pos.x - hero.pos.x;
+                float dy = m.pos.y - hero.pos.y;
+                if (dx * dx + dy * dy <= 180.0f * 180.0f) targets.push_back(m.id);
+            }
+            const int shots = std::clamp(2 + slv / 3, 3, 6);
+            Vec2 baseDir = (hero.facing == 1) ? Vec2{-1.0f, 0.0f} : (hero.facing == 3 ? Vec2{1.0f, 0.0f} : (hero.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
+            for (int si = 0; si < shots; ++si) {
+                uint32_t tid = targets.empty() ? 0u : targets[static_cast<size_t>(si) % targets.size()];
+                const float angle = (shots > 1) ? (-0.30f + 0.60f * static_cast<float>(si) / static_cast<float>(shots - 1)) : 0.0f;
+                const float c = std::cos(angle), s = std::sin(angle);
+                Vec2 dir{baseDir.x * c - baseDir.y * s, baseDir.x * s + baseDir.y * c};
+                spawnProjectile({hero.pos.x, hero.pos.y - 10.0f}, tid, activePartyIdx_, sk.actId, slv, true, sk.hitEffectId, dir);
+            }
+            return true;
+        }
+        if (isArrowRain) {
+            // 1:1 CHAR_ProcessArrowRain @ 0x07ec1c: 3x3 volley grid (42px spacing) + AoE hit
+            Vec2 baseDir = (hero.facing == 1) ? Vec2{-1.0f, 0.0f} : (hero.facing == 3 ? Vec2{1.0f, 0.0f} : (hero.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
+            Vec2 center{hero.pos.x + baseDir.x * 64.0f, hero.pos.y + baseDir.y * 64.0f};
+            for (const auto& m : monsters_) {
+                if (!m.alive) continue;
+                float dx = m.pos.x - hero.pos.x;
+                float dy = m.pos.y - hero.pos.y;
+                if (dx * dx + dy * dy <= 160.0f * 160.0f) { center = m.pos; break; }
+            }
+            const int16_t fxId = (sk.hitEffectId >= 0) ? sk.hitEffectId : static_cast<int16_t>(sk.effectId);
+            for (int gx = -1; gx <= 1; ++gx) {
+                for (int gy = -1; gy <= 1; ++gy) {
+                    rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                    const float jx = static_cast<float>(static_cast<int>(rngSeed_ % 13u) - 6);
+                    const float jy = static_cast<float>(static_cast<int>((rngSeed_ >> 8) % 13u) - 6);
+                    spawnEffectById({center.x + gx * 42.0f + jx, center.y + gy * 42.0f + jy}, fxId, hFlip);
+                }
+            }
+            for (auto& m : monsters_) {
+                if (!m.alive) continue;
+                float dx = m.pos.x - center.x;
+                float dy = m.pos.y - center.y;
+                if (dx * dx + dy * dy <= 72.0f * 72.0f) {
+                    dealDamageToMonster(hero, m, &sk, slv);
+                }
+            }
+            return true;
+        }
+        if (isCrazyRush) {
+            // 1:1 CHAR_ProcessCrazyRush @ 0x07edac: dash up to 48px (3 tiles) toward target and strike
+            Entity* tgt = nullptr;
+            float bestD2 = 140.0f * 140.0f;
+            for (auto& m : monsters_) {
+                if (!m.alive) continue;
+                float dx = m.pos.x - hero.pos.x;
+                float dy = m.pos.y - hero.pos.y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) { bestD2 = d2; tgt = &m; }
+            }
+            if (tgt) {
+                float dx = tgt->pos.x - hero.pos.x;
+                float dy = tgt->pos.y - hero.pos.y;
+                float d = std::sqrt(bestD2);
+                if (d > 14.0f) {
+                    float step = std::min(48.0f, d - 12.0f);
+                    hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * step, (dy / d) * step});
+                }
+                if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
+                else hero.facing = (dy < 0.0f) ? 2 : 0;
+                if (sk.hitEffectId >= 0) spawnEffectById(tgt->pos, sk.hitEffectId, hFlip);
+                dealDamageToMonster(hero, *tgt, &sk, slv);
+                return true;
+            }
+        }
         float rSq = sk.rangePx * sk.rangePx;
         std::vector<uint32_t> targetIds;
         uint32_t nearestId = 0;
@@ -1338,6 +1551,9 @@ bool GameApp::useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx) {
     if (targetPartyIdx < 0 || targetPartyIdx >= 3 || !partyPresent_[targetPartyIdx]) return false;
     if (bagIdx < 0 || bagIdx >= static_cast<int>(inventory_.bag.size())) return false;
     uint16_t itemId = inventory_.bag[bagIdx].itemId;
+    if (db_.isMercenarySoulItem(itemId)) {
+        return recruitMercenaryFromBag(bagIdx);
+    }
     int slot = db_.itemEquipSlot(itemId);
     if (slot >= 0 && slot < Inventory::kEquipSlots) {
         std::string reason;
@@ -1406,6 +1622,88 @@ void GameApp::selectDialogChoice(int choiceIdx) {
         mode_ = AppMode::Gameplay;
         portalCooldownSec_ = 0.8f;
         populateMapEntities(map_.mapId());
+    }
+}
+
+void GameApp::executeBossSkill(Entity& boss, Entity& primaryTarget, uint16_t actId, float dmgMult,
+                               bool isAoe, float aoeRadiusPx, bool stun) {
+    (void)actId;
+    const float rSq = aoeRadiusPx * aoeRadiusPx;
+    for (int pi = 0; pi < 3; ++pi) {
+        if (!partyPresent_[pi] || !party_[pi].alive) continue;
+        Entity& tgt = party_[pi];
+        if (!isAoe && &tgt != &primaryTarget) continue;
+        if (isAoe) {
+            const float dx = tgt.pos.x - boss.pos.x;
+            const float dy = tgt.pos.y - boss.pos.y;
+            if (dx * dx + dy * dy > rSq) continue;
+        }
+        if (tgt.invulnTimer > 0.0f) continue;
+        tgt.invulnTimer = 0.25f;
+        bool crit = false, ev = false;
+        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+        const int atk = std::max(1, static_cast<int>(std::round(boss.stats.physDmg * dmgMult)));
+        const int dmg = computeDamage(atk, tgt.stats.physDef, 8, tgt.stats.evadePct, crit, ev, rngSeed_, boss.level, tgt.level);
+        if (ev) {
+            spawnFloatNum({tgt.pos.x, tgt.pos.y - 20.0f}, 0, false, false, 0.8f, true);
+        } else {
+            tgt.hp = std::max(0, tgt.hp - dmg);
+            spawnFloatNum({tgt.pos.x, tgt.pos.y - 20.0f}, dmg, crit, false, 0.85f, false);
+            if (stun && tgt.hp > 0) {
+                tgt.stunTimer = std::max(tgt.stunTimer, 1.0f);
+            }
+            if (tgt.hp == 0) {
+                tgt.alive = false;
+                tgt.state = CharState::Dead;
+                tgt.buffs.clear();
+                if (pi >= 1) {
+                    groundLoot_.addDeadMercenary(map_.mapId(), static_cast<int8_t>(pi), tgt.pos);
+                }
+                if (pi == activePartyIdx_) {
+                    for (int step = 1; step <= 3; ++step) {
+                        int next = (activePartyIdx_ + step) % 3;
+                        if (partyPresent_[next] && party_[next].alive && party_[next].hp > 0) {
+                            activePartyIdx_ = next;
+                            break;
+                        }
+                    }
+                }
+                if (isPartyWiped()) {
+                    clearCombatPools();
+                    wipeOutCursor_ = (inventory_.itemCount(kResurrectionScrollItemId) > 0) ? 1 : 0;
+                    mode_ = AppMode::GameOver;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+void GameApp::drawBossInternalDarkness(IRender2D& r, const Entity& boss, const WorldView& wv) const {
+    // 1:1 CHARBOSS_DrawInternalDarkness @ 0x08007c: 3 jittered RGB(64,64,64) energy tether lines
+    const Entity* tgt = nullptr;
+    for (int i = 0; i < 3; ++i) {
+        if (partyPresent_[i] && party_[i].alive && party_[i].id == boss.bossTetherTargetId) {
+            tgt = &party_[i];
+            break;
+        }
+    }
+    if (!tgt) return;
+    const float x0 = (boss.pos.x - wv.camX) * wv.scale;
+    const float y0 = (boss.pos.y - 16.0f - wv.camY) * wv.scale;
+    const float x1 = (tgt->pos.x - wv.camX) * wv.scale;
+    const float y1 = (tgt->pos.y - 10.0f - wv.camY) * wv.scale;
+    const Color col{64, 64, 64, 210};
+    for (int line = 0; line < 3; ++line) {
+        const float jx = static_cast<float>((line - 1) * 2);
+        const float jy = static_cast<float>(((line * 3) % 5) - 2);
+        const int segs = 8;
+        for (int s = 0; s < segs; ++s) {
+            const float t = static_cast<float>(s) / static_cast<float>(segs);
+            const float px = x0 + (x1 - x0) * t + jx;
+            const float py = y0 + (y1 - y0) * t + jy;
+            r.drawRect({px - 1.0f, py - 1.0f, 3.0f, 3.0f}, col);
+        }
     }
 }
 
@@ -1766,6 +2064,7 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         if (eventTipTimer_ <= 0.0f) eventTipToast_.clear();
     }
     if (mode_ == AppMode::Cutscene) {
+        map_.updateWeather(dt);
         for (int i = 0; i < 3; ++i) {
             if (!partyPresent_[i]) continue;
             if (party_[i].actorActionTimer > 0.0f) party_[i].actorActionTimer = std::max(0.0f, party_[i].actorActionTimer - dt);
@@ -1809,6 +2108,82 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         }
         return;
     }
+    if (mode_ == AppMode::Shop) {
+        if (pauseNavCooldown_ > 0.0f) pauseNavCooldown_ = std::max(0.0f, pauseNavCooldown_ - dt);
+        const int maxCount = shop_.isSellMode()
+            ? static_cast<int>(inventory_.bag.size())
+            : static_cast<int>(shop_.catalogCount());
+        if (pauseNavCooldown_ <= 0.0f) {
+            if (input.moveX < -0.5f || input.moveX > 0.5f) {
+                shop_.setSellMode(!shop_.isSellMode());
+                pauseNavCooldown_ = 0.18f;
+            } else if (input.moveY < -0.5f) {
+                shop_.setCursor(shop_.cursor() - 1, maxCount);
+                pauseNavCooldown_ = 0.14f;
+            } else if (input.moveY > 0.5f) {
+                shop_.setCursor(shop_.cursor() + 1, maxCount);
+                pauseNavCooldown_ = 0.14f;
+            }
+        }
+        if (attackJust) {
+            if (shop_.isSellMode()) {
+                if (shop_.sellBagIndex(shop_.cursor(), inventory_, db_)) {
+                    shop_.setCursor(shop_.cursor(), static_cast<int>(inventory_.bag.size()));
+                    quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+                }
+            } else {
+                if (shop_.buySelected(inventory_, db_, rngSeed_)) {
+                    quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+                }
+            }
+            if (!shop_.statusMessage().empty()) {
+                eventTipToast_ = shop_.statusMessage();
+                eventTipTimer_ = 1.6f;
+            }
+        } else if (backJust || menuJust) {
+            shop_.close();
+            mode_ = AppMode::Gameplay;
+        }
+        return;
+    }
+    if (mode_ == AppMode::Mixture) {
+        if (pauseNavCooldown_ > 0.0f) pauseNavCooldown_ = std::max(0.0f, pauseNavCooldown_ - dt);
+        if (pauseNavCooldown_ <= 0.0f) {
+            if (input.moveY < -0.5f) {
+                mixture_.selectRecipe(mixture_.cursor() - 1);
+                pauseNavCooldown_ = 0.14f;
+            } else if (input.moveY > 0.5f) {
+                mixture_.selectRecipe(mixture_.cursor() + 1);
+                pauseNavCooldown_ = 0.14f;
+            }
+        }
+        if (attackJust) {
+            if (mixture_.craft(mixture_.cursor(), inventory_, db_, rngSeed_)) {
+                quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+            }
+            if (!mixture_.statusMessage().empty()) {
+                eventTipToast_ = mixture_.statusMessage();
+                eventTipTimer_ = 1.8f;
+            }
+        } else if (backJust || menuJust) {
+            mixture_.close();
+            mode_ = AppMode::Gameplay;
+        }
+        return;
+    }
+    if (mode_ == AppMode::GameOver) {
+        if (pauseNavCooldown_ > 0.0f) pauseNavCooldown_ = std::max(0.0f, pauseNavCooldown_ - dt);
+        if (pauseNavCooldown_ <= 0.0f && (input.moveY < -0.5f || input.moveY > 0.5f)) {
+            wipeOutCursor_ = (wipeOutCursor_ == 0) ? 1 : 0;
+            pauseNavCooldown_ = 0.16f;
+        }
+        if (attackJust) {
+            handleWipeOutAction(wipeOutCursor_ == 1);
+        } else if (backJust) {
+            handleWipeOutAction(false);
+        }
+        return;
+    }
     if (mode_ != AppMode::Gameplay) return;
 
     if (menuJust) {
@@ -1840,6 +2215,28 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
 
     Entity& hero = party_[activePartyIdx_];
     hero.prevPos = hero.pos;
+    map_.updateWeather(dt);
+    groundLoot_.tick(dt);
+    {
+        GroundDrop picked{};
+        while (groundLoot_.tryPickupNearest(hero.pos, 18.0f, picked)) {
+            if (inventory_.addItem(picked.itemId, picked.count)) {
+                const bool qDone = quests_.onItemChanged(picked.itemId, inventory_.itemCount(picked.itemId), db_);
+                std::string nm = db_.itemName(picked.itemId);
+                if (nm.empty()) nm = "Item";
+                groundLoot_.pushPickupMsg("Got " + nm + (picked.count > 1 ? (" x" + std::to_string(picked.count)) : ""));
+                if (qDone) {
+                    eventTipToast_ = "Quest objective complete!";
+                    eventTipTimer_ = 3.0f;
+                }
+            } else {
+                // Bag full: return drop to ground so nothing is lost
+                groundLoot_.spawnDrop(picked.itemId, picked.count, picked.pos, true);
+                groundLoot_.pushPickupMsg("Bag is full!");
+                break;
+            }
+        }
+    }
     if (hero.atkCooldown > 0.0f) hero.atkCooldown = std::max(0.0f, hero.atkCooldown - dt);
     if (hero.stateTimer > 0.0f) {
         hero.stateTimer = std::max(0.0f, hero.stateTimer - dt);
@@ -1885,7 +2282,8 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         float my = input.moveY;
         const float mag = std::sqrt(mx * mx + my * my);
         if (mag > 1.0f) { mx /= mag; my /= mag; }
-        Vec2 delta{mx * hero.moveSpeed * dt, my * hero.moveSpeed * dt};
+        const float heroSpd = hero.moveSpeed * computeMoveSpeedPct(hero, db_);
+        Vec2 delta{mx * heroSpd * dt, my * heroSpd * dt};
         hero.pos = map_.collision().moveWithSlide(hero.pos, delta);
         // 1:1 libgame.so facing: 0=DOWN, 1=LEFT, 2=UP, 3=RIGHT
         if (std::abs(mx) > std::abs(my)) hero.facing = (mx < 0.0f) ? 1 : 3;
@@ -2118,8 +2516,34 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                             target->hp = std::max(0, target->hp - dmg);
                             spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, dmg, crit, false, 0.8f, false);
                             if (target->hp == 0) {
-                                target->hp = std::max(1, target->stats.maxHp / 2);
-                                spawnFloatNum({target->pos.x, target->pos.y - 32.0f}, target->hp, false, true, 1.0f, false);
+                                // 1:1 CharState::Dead & WIPEOUT_GoToTheWipeOut @ 0x066ac8
+                                target->alive = false;
+                                target->state = CharState::Dead;
+                                target->stateTimer = 0.0f;
+                                target->buffs.clear();
+                                if (target != &party_[0]) {
+                                    for (int pi = 1; pi < 3; ++pi) {
+                                        if (target == &party_[pi]) {
+                                            groundLoot_.addDeadMercenary(map_.mapId(), static_cast<int8_t>(pi), target->pos);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (target == &party_[activePartyIdx_]) {
+                                    for (int step = 1; step <= 3; ++step) {
+                                        int next = (activePartyIdx_ + step) % 3;
+                                        if (partyPresent_[next] && party_[next].alive && party_[next].hp > 0) {
+                                            activePartyIdx_ = next;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (isPartyWiped()) {
+                                    clearCombatPools();
+                                    wipeOutCursor_ = (inventory_.itemCount(kResurrectionScrollItemId) > 0) ? 1 : 0;
+                                    mode_ = AppMode::GameOver;
+                                    return;
+                                }
                             }
                         }
                     }
@@ -2128,12 +2552,35 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                 const float aggroR = m.aggroed ? std::max(m.aggroRangePx, 192.0f) : m.aggroRangePx;
                 if (distSq < aggroR * aggroR) {
                     m.aggroed = true;
-                    float dx = target->pos.x - m.pos.x;
-                    float dy = target->pos.y - m.pos.y;
-                    float dist = std::sqrt(distSq);
-                    m.pos = map_.collision().moveWithSlide(m.pos, {(dx / dist) * m.moveSpeedPx * dt, (dy / dist) * m.moveSpeedPx * dt});
-                    if (std::abs(dx) > std::abs(dy)) m.facing = (dx < 0.0f) ? 1 : 3;
-                    else m.facing = (dy < 0.0f) ? 2 : 0;
+                    bool handledByBoss = false;
+                    if (m.isBoss && BossAi::isNamedBoss(m.refId)) {
+                        BossContext bctx;
+                        bctx.db = &db_;
+                        bctx.target = target;
+                        bctx.distToTargetPx = std::sqrt(distSq);
+                        bctx.rngSeed = &rngSeed_;
+                        bctx.onCastSkill = [this](Entity& b, Entity& tgt, uint16_t actId, float dmgMult,
+                                                  bool isAoe, float aoeRadiusPx, bool stun) {
+                            executeBossSkill(b, tgt, actId, dmgMult, isAoe, aoeRadiusPx, stun);
+                        };
+                        bctx.onSpawnEffect = [this](Entity&, uint16_t effectId, Vec2 pos) {
+                            spawnEffectById(pos, static_cast<int16_t>(effectId), false);
+                        };
+                        bctx.onSelfHeal = [this](Entity& b, int heal) {
+                            b.hp = std::min(b.stats.maxHp, b.hp + heal);
+                            spawnFloatNum({b.pos.x, b.pos.y - 24.0f}, heal, false, true, 0.9f, false);
+                        };
+                        handledByBoss = BossAi::tick(m, dt, bctx);
+                    }
+                    if (!handledByBoss) {
+                        float dx = target->pos.x - m.pos.x;
+                        float dy = target->pos.y - m.pos.y;
+                        float dist = std::sqrt(distSq);
+                        const float mSpd = m.moveSpeedPx * computeMoveSpeedPct(m, db_);
+                        m.pos = map_.collision().moveWithSlide(m.pos, {(dx / dist) * mSpd * dt, (dy / dist) * mSpd * dt});
+                        if (std::abs(dx) > std::abs(dy)) m.facing = (dx < 0.0f) ? 1 : 3;
+                        else m.facing = (dy < 0.0f) ? 2 : 0;
+                    }
                 } else {
                     // Idle gentle wander near spawnPos
                     m.wanderTimer -= dt;
@@ -2251,6 +2698,7 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                 }
                 if (map_.loadMap(resDir_, portal.destMapId, db_, audioMuted_ ? nullptr : audio_)) {
                     portalCooldownSec_ = 1.5f;
+                    groundLoot_.clearMapDrops();
                     npcs_.clear();
                     monsters_.clear();
                     clearCombatPools();
@@ -2778,14 +3226,22 @@ void GameApp::render(IRender2D& r) const {
     map_.renderGroundLayers(r, sprites_, vp_);
     const WorldView wv = map_.computeWorldView(vp_);
 
-    // Subtle target ring under locked monster
+    // Target ring under locked monster (1:1 GAMEPLAY_DrawFocus @ 0x063964: i_ui chunk 69)
     if (lockedTargetMonsterId_ != 0) {
         for (const auto& m : monsters_) {
             if (!m.alive || m.id != lockedTargetMonsterId_) continue;
             float mx = std::round((m.pos.x - wv.camX) * wv.scale);
             float my = std::round((m.pos.y - wv.camY) * wv.scale);
-            r.drawBorder({mx - 10.0f * wv.scale, my - 5.0f * wv.scale, 20.0f * wv.scale, 10.0f * wv.scale},
-                         1.5f, {229, 169, 60, 230});
+            CachedSprite fcs = getEntitySprite(r, 19, 69, 0, nullptr, -1, false, false);
+            if (fcs.tex && fcs.w > 0 && fcs.h > 0) {
+                r.drawTexture(fcs.tex, {0.0f, 0.0f, static_cast<float>(fcs.w), static_cast<float>(fcs.h)},
+                              {std::round(mx - fcs.ax * wv.scale), std::round(my - fcs.ay * wv.scale),
+                               std::round(fcs.w * wv.scale), std::round(fcs.h * wv.scale)},
+                              false, {255, 255, 255, 235}, fcs.additive);
+            } else {
+                r.drawBorder({mx - 10.0f * wv.scale, my - 5.0f * wv.scale, 20.0f * wv.scale, 10.0f * wv.scale},
+                             1.5f, {229, 169, 60, 230});
+            }
             break;
         }
     }
@@ -2876,9 +3332,15 @@ void GameApp::render(IRender2D& r) const {
                                    ms.displayType, ms.displayInfo, m.facing, step, ms.paletteId,
                                    (ms.displayType == 3 || ms.displayType == 4) ? &cost : nullptr);
             }
+            if (!cs.tex && (ms.displayType == 5 || m.isBoss)) {
+                cs = getEntitySprite(r, ms.packIdx, ms.animIdx, step, nullptr, ms.paletteId, false, false);
+            }
         }
         float cx = (m.pos.x - wv.camX) * wv.scale;
         float cy = (m.pos.y - wv.camY) * wv.scale;
+        if (m.isBoss && BossAi::classify(m.refId) == BossArchetype::DarkDevil && m.bossTetherTargetId != 0) {
+            drawBossInternalDarkness(r, m, wv);
+        }
         float hpFrac = m.stats.maxHp > 0 ? static_cast<float>(m.hp) / m.stats.maxHp : 0.0f;
         if (cs.tex && cs.w > 0 && cs.h > 0) {
             drawList.push_back({(static_cast<int>(std::lround(m.pos.y)) << 8) | 2, cs.tex,
@@ -2950,7 +3412,34 @@ void GameApp::render(IRender2D& r) const {
         }
     }
 
+    // Ground loot drops & dead mercenary tombstones (1:1 MAPITEMSYSTEM_Draw @ 0x093c40)
+    const TextureHandle tItem1 = getSheetTex(r, sprites_.itemIcons1());
+    const TextureHandle tItem2 = getSheetTex(r, sprites_.itemIcons2());
+    for (const auto& gd : groundLoot_.drops()) {
+        if (!gd.active) continue;
+        const float dx = std::round((gd.pos.x - wv.camX) * wv.scale);
+        const float dy = std::round((gd.pos.y - wv.camY) * wv.scale);
+        const uint16_t iconIdx = db_.itemIconId(gd.itemId);
+        const TextureHandle tex = (iconIdx < 256u) ? tItem1 : tItem2;
+        const uint16_t localIdx = (iconIdx < 256u) ? iconIdx : static_cast<uint16_t>(iconIdx - 256u);
+        if (tex) {
+            const float isz = std::round(16.0f * wv.scale);
+            r.drawTexture(tex,
+                          {static_cast<float>((localIdx % 16u) * 32u), static_cast<float>((localIdx / 16u) * 32u), 32.0f, 32.0f},
+                          {dx - isz * 0.5f, dy - isz * 0.5f, isz, isz},
+                          false, {255, 255, 255, 255});
+        }
+    }
+    for (const auto& tb : groundLoot_.tombstones()) {
+        if (!tb.active || tb.mapId != map_.mapId()) continue;
+        const float tx = std::round((tb.pos.x - wv.camX) * wv.scale);
+        const float ty = std::round((tb.pos.y - wv.camY) * wv.scale);
+        r.drawRect({tx - 6.0f * wv.scale, ty - 10.0f * wv.scale, 12.0f * wv.scale, 12.0f * wv.scale}, {90, 86, 82, 230});
+        r.drawBorder({tx - 6.0f * wv.scale, ty - 10.0f * wv.scale, 12.0f * wv.scale, 12.0f * wv.scale}, 1.0f, {210, 200, 185, 255});
+    }
+
     map_.renderOverlayLayers(r, sprites_, vp_);
+    map_.renderWeather(r, sprites_, vp_);
 
     if (mapEffectMode_ == 1) {
         r.drawRect({0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {18, 22, 38, 42});
@@ -2997,11 +3486,21 @@ void GameApp::render(IRender2D& r) const {
     for (const auto& n : npcs_) {
         auto bit = cachedNpcQuestBadge_.find(n.refId);
         uint8_t code = (bit != cachedNpcQuestBadge_.end()) ? bit->second : 0;
-        const char* glyph = (code == 1) ? "!" : ((code == 2 || code == 3) ? "?" : nullptr);
-        Color glyphCol = (code == 3) ? Color{195, 205, 215, 255} : Color{255, 215, 64, 255};
-        if (glyph) {
-            float nx = std::round((n.pos.x - wv.camX) * wv.scale);
-            float ny = std::round((n.pos.y - wv.camY) * wv.scale - 34.0f * wv.scale);
+        if (code == 0) continue;
+        // 1:1 CHARSYSTEM_GetInfoStateFromQuest @ 0x0849cc + UI_GetInfoStateSpriteID @ 0x0a76c8
+        const uint8_t infoState = (code == 1) ? 3u : ((code == 2) ? 5u : 2u);
+        const int sprId = SpritePack::infoStateSpriteId(infoState);
+        float nx = std::round((n.pos.x - wv.camX) * wv.scale);
+        float ny = std::round((n.pos.y - wv.camY) * wv.scale - 34.0f * wv.scale);
+        CachedSprite bcs = (sprId >= 0) ? getEntitySprite(r, 19, static_cast<uint16_t>(sprId), 0, nullptr, -1, false, false) : CachedSprite{};
+        if (bcs.tex && bcs.w > 0 && bcs.h > 0) {
+            r.drawTexture(bcs.tex, {0.0f, 0.0f, static_cast<float>(bcs.w), static_cast<float>(bcs.h)},
+                          {std::round(nx - bcs.ax * wv.scale), std::round(ny - bcs.ay * wv.scale),
+                           std::round(bcs.w * wv.scale), std::round(bcs.h * wv.scale)},
+                          false, {255, 255, 255, 255}, bcs.additive);
+        } else {
+            const char* glyph = (code == 1) ? "!" : "?";
+            Color glyphCol = (code == 3) ? Color{195, 205, 215, 255} : Color{255, 215, 64, 255};
             r.drawRect({nx - 5.0f * wv.scale, ny - 1.0f * wv.scale, 10.0f * wv.scale, 12.0f * wv.scale}, {18, 14, 12, 210});
             const int gScale = std::max(1, static_cast<int>(std::lround(wv.scale)));
             r.drawText(nx - 3.0f * static_cast<float>(gScale), ny, gScale, glyph, glyphCol);
@@ -3061,6 +3560,15 @@ void GameApp::render(IRender2D& r) const {
         r.drawText(std::round((fn.pos.x - wv.camX) * wv.scale), std::round((fn.pos.y - wv.camY) * wv.scale), 1, txt, col);
     }
 
+    {
+        float my = 10.0f;
+        for (const auto& lm : groundLoot_.messages()) {
+            if (!lm.active) continue;
+            r.drawRect({8.0f, my - 1.0f, static_cast<float>(lm.text.size()) * 6.0f + 8.0f, 11.0f}, {16, 12, 10, 185});
+            r.drawText(12.0f, my, 1, lm.text, {255, 224, 128, 255});
+            my += 12.0f;
+        }
+    }
     if (fadeAlpha_ > 0.02f) {
         r.drawRect({0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)},
                    {10, 8, 7, static_cast<uint8_t>(std::clamp(fadeAlpha_ * 255.0f, 0.0f, 255.0f))});
@@ -3075,6 +3583,133 @@ void GameApp::render(IRender2D& r) const {
         r.drawText(tx + 10.0f, 14.0f, 1, eventTipToast_, {245, 236, 216, 255});
     }
 
+    if (mode_ == AppMode::Shop) {
+        const float vw = static_cast<float>(vp_.logicalW);
+        const float vh = static_cast<float>(vp_.logicalH);
+        const float sc = std::min(vw / 480.0f, vh / 320.0f);
+        const float ox = std::floor((vw - 480.0f * sc) * 0.5f);
+        const float oy = std::floor((vh - 320.0f * sc) * 0.5f);
+        auto R = [&](float x, float y, float w, float h) -> Rect {
+            return {ox + x * sc, oy + y * sc, w * sc, h * sc};
+        };
+        r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 165});
+        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
+        if (tUi1) r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, R(40.0f, 26.0f, 400.0f, 268.0f), false, {255, 255, 255, 255});
+        else r.drawRect(R(40.0f, 26.0f, 400.0f, 268.0f), {33, 28, 24, 245});
+        r.drawBorder(R(40.0f, 26.0f, 400.0f, 268.0f), 1.5f, {229, 169, 60, 255});
+        r.drawText(ox + 56.0f * sc, oy + 36.0f * sc, 1,
+                   db_.npcName(shop_.npcId()) + "  [" + (shop_.isSellMode() ? "SELL" : "BUY") + "]",
+                   {229, 169, 60, 255});
+        r.drawText(ox + 332.0f * sc, oy + 36.0f * sc, 1,
+                   "G: " + std::to_string(inventory_.gold), {245, 236, 216, 255});
+        const int total = shop_.isSellMode() ? static_cast<int>(inventory_.bag.size()) : static_cast<int>(shop_.catalogCount());
+        const int start = std::max(0, shop_.cursor() - 6);
+        const int end = std::min(total, start + 8);
+        for (int i = start; i < end; ++i) {
+            const float iy = 62.0f + static_cast<float>(i - start) * 24.0f;
+            const bool sel = (i == shop_.cursor());
+            if (sel) r.drawRect(R(54.0f, iy - 2.0f, 372.0f, 21.0f), {229, 169, 60, 90});
+            const uint16_t itemId = shop_.isSellMode() ? inventory_.bag[static_cast<size_t>(i)].itemId
+                                                       : shop_.catalogSlot(static_cast<size_t>(i)).itemId;
+            const int price = shop_.isSellMode()
+                ? db_.itemSellPrice(itemId, inventory_.bag[static_cast<size_t>(i)].optionCount, inventory_.bag[static_cast<size_t>(i)].enchantLevel)
+                : shop_.catalogSlot(static_cast<size_t>(i)).buyPrice;
+            const int iconId = db_.itemIconId(itemId);
+            if (iconId >= 0) {
+                const TextureHandle itSheet = getSheetTex(r, (iconId < 256) ? sprites_.itemIcons1() : sprites_.itemIcons2());
+                if (itSheet) {
+                    const int local = iconId % 256;
+                    r.drawTexture(itSheet, {static_cast<float>((local % 16) * 32), static_cast<float>((local / 16) * 32), 32.0f, 32.0f},
+                                  R(58.0f, iy - 1.0f, 18.0f, 18.0f), false, {255, 255, 255, 255});
+                }
+            }
+            r.drawText(ox + 82.0f * sc, oy + (iy + 3.0f) * sc, 1, db_.itemName(itemId).substr(0, 26),
+                       {245, 236, 216, 255});
+            r.drawText(ox + 340.0f * sc, oy + (iy + 3.0f) * sc, 1, std::to_string(price) + "G",
+                       {229, 169, 60, 255});
+        }
+        r.drawText(ox + 56.0f * sc, oy + 268.0f * sc, 1,
+                   "L/R: BUY/SELL   A: CONFIRM   B: CLOSE", {190, 178, 160, 255});
+        return;
+    }
+    if (mode_ == AppMode::Mixture) {
+        const float vw = static_cast<float>(vp_.logicalW);
+        const float vh = static_cast<float>(vp_.logicalH);
+        const float sc = std::min(vw / 480.0f, vh / 320.0f);
+        const float ox = std::floor((vw - 480.0f * sc) * 0.5f);
+        const float oy = std::floor((vh - 320.0f * sc) * 0.5f);
+        auto R = [&](float x, float y, float w, float h) -> Rect {
+            return {ox + x * sc, oy + y * sc, w * sc, h * sc};
+        };
+        r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 165});
+        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
+        if (tUi1) r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, R(40.0f, 26.0f, 400.0f, 268.0f), false, {255, 255, 255, 255});
+        else r.drawRect(R(40.0f, 26.0f, 400.0f, 268.0f), {33, 28, 24, 245});
+        r.drawBorder(R(40.0f, 26.0f, 400.0f, 268.0f), 1.5f, {229, 169, 60, 255});
+        r.drawText(ox + 56.0f * sc, oy + 36.0f * sc, 1, "FUSION MACHINE", {229, 169, 60, 255});
+        const int total = static_cast<int>(mixture_.recipeCount());
+        const int start = std::max(0, mixture_.cursor() - 5);
+        const int end = std::min(total, start + 7);
+        for (int i = start; i < end; ++i) {
+            const float iy = 62.0f + static_cast<float>(i - start) * 20.0f;
+            const bool sel = (i == mixture_.cursor());
+            if (sel) r.drawRect(R(54.0f, iy - 2.0f, 372.0f, 18.0f), {229, 169, 60, 90});
+            const MixtureRecipeInfo rec = db_.mixtureRecipe(mixture_.recipeIdAt(static_cast<size_t>(i)));
+            const bool ok = mixture_.canCraft(i, inventory_, db_);
+            r.drawText(ox + 60.0f * sc, oy + (iy + 2.0f) * sc, 1,
+                       db_.itemName(rec.resultItemId).substr(0, 28) + (rec.isSpecial ? " [SP]" : ""),
+                       ok ? Color{110, 235, 140, 255} : Color{220, 210, 195, 255});
+        }
+        if (total > 0) {
+            const MixtureRecipeInfo rec = db_.mixtureRecipe(mixture_.recipeIdAt(static_cast<size_t>(mixture_.cursor())));
+            float ry = 208.0f;
+            for (int s = 0; s < 5; ++s) {
+                const auto& ing = rec.ingredients[static_cast<size_t>(s)];
+                if (ing.itemId <= 0 || ing.count == 0) continue;
+                const int have = inventory_.itemCount(static_cast<uint16_t>(ing.itemId));
+                const bool enough = (have >= static_cast<int>(ing.count));
+                r.drawText(ox + 60.0f * sc, oy + ry * sc, 1,
+                           db_.itemName(static_cast<uint16_t>(ing.itemId)).substr(0, 24) + " " +
+                           std::to_string(have) + "/" + std::to_string(ing.count),
+                           enough ? Color{110, 235, 140, 255} : Color{235, 120, 110, 255});
+                ry += 12.0f;
+            }
+        }
+        r.drawText(ox + 56.0f * sc, oy + 268.0f * sc, 1, "A: CRAFT   B: CLOSE", {190, 178, 160, 255});
+        return;
+    }
+    if (mode_ == AppMode::GameOver) {
+        // 1:1 DrawWipeOutPopupGameOver @ 0x0663b0 / DrawWipeOutPopupResurrection @ 0x066480
+        const float vw = static_cast<float>(vp_.logicalW);
+        const float vh = static_cast<float>(vp_.logicalH);
+        const float sc = std::min(vw / 480.0f, vh / 320.0f);
+        r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 175});
+        const float pw = std::round(280.0f * sc);
+        const float ph = std::round(136.0f * sc);
+        const float px = std::floor((vw - pw) * 0.5f);
+        const float py = std::floor((vh - ph) * 0.5f);
+        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
+        if (tUi1) {
+            r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, {px, py, pw, ph}, false, {255, 255, 255, 255});
+        } else {
+            r.drawRect({px, py, pw, ph}, {33, 28, 24, 245});
+            r.drawBorder({px, py, pw, ph}, 2.0f, {229, 169, 60, 255});
+        }
+        const int scrolls = inventory_.itemCount(kResurrectionScrollItemId);
+        const int txtSc = std::max(1, static_cast<int>(std::round(sc * 0.85f)));
+        r.drawText(px + 24.0f * sc, py + 16.0f * sc, txtSc, "PARTY WIPED OUT", {140, 28, 28, 255});
+        for (int o = 0; o < 2; ++o) {
+            const float oy = py + (48.0f + static_cast<float>(o) * 30.0f) * sc;
+            const bool sel = (wipeOutCursor_ == o);
+            if (sel) r.drawRect({px + 18.0f * sc, oy - 4.0f, pw - 36.0f * sc, 22.0f * sc}, {229, 169, 60, 110});
+            const std::string lbl = (o == 0) ? "Game Over (Title)" : ("Resurrect (Scroll x" + std::to_string(scrolls) + ")");
+            const Color col = (o == 1 && scrolls <= 0) ? Color{140, 130, 120, 200}
+                            : (sel ? Color{140, 28, 28, 255} : Color{75, 57, 45, 255});
+            r.drawText(px + 26.0f * sc, oy, txtSc, lbl, col);
+        }
+        r.drawText(px + 24.0f * sc, py + ph - 20.0f * sc, txtSc, "A: SELECT   B: TITLE", {75, 57, 45, 255});
+        return;
+    }
     if (mode_ == AppMode::Cutscene) {
         if (!events_.choices.empty()) {
             // Unified Bubble Choice Dialog (uses original UI1 9-slice bubble frame)
@@ -3582,6 +4217,10 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             r.drawText(ox + 292.0f * uiScale, oy + (cy + 27.0f) * uiScale, 1,
                        (i == activePartyIdx_) ? "ACTIVE" : "LEAD (A)", {255, 245, 220, 255});
         }
+        r.drawText(ox + 58.0f * uiScale, oy + 244.0f * uiScale, 1,
+                   "Wait Room: " + std::to_string(mercenaries_.occupiedCount()) + "/" +
+                   std::to_string(MercenaryManager::kMaxReserveSlots),
+                   {229, 169, 60, 255});
     } else if (pauseTab_ == 4) {
         // QUEST (TouchUIView_DrawQuest)
         drawRoundRect(52.0f, 30.0f, 338.0f, 216.0f);
@@ -3744,6 +4383,11 @@ bool GameApp::loadSlot(int slot0to3) {
     npcs_.clear();
     monsters_.clear();
     clearCombatPools();
+    groundLoot_.clearAll();
+    shop_.close();
+    mixture_.close();
+    mercenaries_.clear();
+    pauseMercCursor_ = 0;
     eventCombatActive_ = false;
     prologueBlockActive_ = false;
     hasSavedMainHero_ = false;
@@ -3810,6 +4454,31 @@ FocusOverlayRect GameApp::getTopCursorOverlay() const {
         const float cy = std::floor((vh - ch) * 0.45f);
         const float iy = cy + 9.0f + static_cast<float>(events_.selectedChoiceIdx) * 18.0f;
         return {true, cx + cw * 0.5f, iy + 6.0f, cw - 12.0f, 16.0f};
+    }
+    if (mode_ == AppMode::Shop) {
+        const float sc = std::min(vw / 480.0f, vh / 320.0f);
+        const float ox = std::floor((vw - 480.0f * sc) * 0.5f);
+        const float oy = std::floor((vh - 320.0f * sc) * 0.5f);
+        const int row = std::clamp(shop_.cursor() - std::max(0, shop_.cursor() - 6), 0, 7);
+        const float iy = 62.0f + static_cast<float>(row) * 24.0f;
+        return {true, ox + 240.0f * sc, oy + (iy + 8.5f) * sc, 372.0f * sc, 21.0f * sc};
+    }
+    if (mode_ == AppMode::Mixture) {
+        const float sc = std::min(vw / 480.0f, vh / 320.0f);
+        const float ox = std::floor((vw - 480.0f * sc) * 0.5f);
+        const float oy = std::floor((vh - 320.0f * sc) * 0.5f);
+        const int row = std::clamp(mixture_.cursor() - std::max(0, mixture_.cursor() - 5), 0, 6);
+        const float iy = 62.0f + static_cast<float>(row) * 20.0f;
+        return {true, ox + 240.0f * sc, oy + (iy + 7.0f) * sc, 372.0f * sc, 18.0f * sc};
+    }
+    if (mode_ == AppMode::GameOver) {
+        const float sc = std::min(vw / 480.0f, vh / 320.0f);
+        const float pw = std::round(280.0f * sc);
+        const float ph = std::round(136.0f * sc);
+        const float px = std::floor((vw - pw) * 0.5f);
+        const float py = std::floor((vh - ph) * 0.5f);
+        const float oy = py + (48.0f + static_cast<float>(wipeOutCursor_) * 30.0f) * sc - 4.0f;
+        return {true, px + pw * 0.5f, oy + 11.0f * sc, pw - 36.0f * sc, 22.0f * sc};
     }
     if (mode_ != AppMode::PauseMenu) return fo;
 

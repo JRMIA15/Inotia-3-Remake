@@ -21,6 +21,18 @@ bool WorldMap::loadMap(const std::string& resDir, int mapId, const GameDatabase&
     colorSet_ = db.mapColorSet(colorSetId_);
     pendingClear_ = true;
 
+    // 1:1 WEATHERSYSTEM_Add @ 0x0938a8 (max 32 particles from m*.dat entryType == 5)
+    weatherCount_ = 0;
+    const float halfMapW = static_cast<float>(map_.width * 8);
+    for (const auto& w : map_.mapWeathers) {
+        if (weatherCount_ >= kMaxWeatherParticles) break;
+        const uint8_t wtype = static_cast<uint8_t>(w.weatherId & 0x03u);
+        const float wx = static_cast<float>(w.x * CollisionGrid::kTilePx + 8);
+        const float wy = static_cast<float>(w.y * CollisionGrid::kTilePx + 8);
+        const uint8_t mdir = (wtype == 0u || wtype == 2u) ? ((wx >= halfMapW) ? 1u : 2u) : 0u;
+        weatherPool_[weatherCount_++] = {wtype, wx, wy, mdir};
+    }
+
     if (audio && info.bgmId != 255) {
         std::string bgm = db.bgmFilename(info.bgmId);
         if (!bgm.empty()) audio->playBgm(bgm, true);
@@ -143,7 +155,13 @@ void WorldMap::clearGpuCache(IRender2D* r) const {
         for (const auto& kv : featTexCache_) {
             if (kv.second) r->destroyTexture(kv.second);
         }
+        for (TextureHandle wt : weatherTex_) {
+            if (wt) r->destroyTexture(wt);
+        }
     }
+    weatherTex_.fill(0);
+    weatherMeta_.fill(FeatMeta{});
+    weatherTried_.fill(false);
     staticGroundTex_ = 0;
     staticGroundW_ = 0;
     staticGroundH_ = 0;
@@ -175,12 +193,10 @@ void blitRgbaToCanvas(std::vector<uint8_t>& canvas, int cw, int ch,
             if (sa == 0) continue;
             const size_t doff = (static_cast<size_t>(dy) * cw + dx) * 4u;
             if (shadowFilter) {
-                // Approximate GRP_AddFilter(1) shadow pass as translucent dark silhouette
-                const uint32_t a = 112u;
-                const uint32_t inv = 255u - a;
-                canvas[doff]     = static_cast<uint8_t>((canvas[doff] * inv) / 255u);
-                canvas[doff + 1] = static_cast<uint8_t>((canvas[doff + 1] * inv) / 255u);
-                canvas[doff + 2] = static_cast<uint8_t>((canvas[doff + 2] * inv) / 255u);
+                // 1:1 GRP_FilterAlpha50 @ 0x06bcf0 (MAP_DrawLayer GRP_AddFilter(1) 50% shadow blend)
+                canvas[doff]     = grpFilterAlpha50(canvas[doff], src.rgba[soff]);
+                canvas[doff + 1] = grpFilterAlpha50(canvas[doff + 1], src.rgba[soff + 1]);
+                canvas[doff + 2] = grpFilterAlpha50(canvas[doff + 2], src.rgba[soff + 2]);
                 canvas[doff + 3] = 255u;
             } else if (sa == 255u) {
                 canvas[doff]     = src.rgba[soff];
@@ -437,6 +453,61 @@ void WorldMap::renderOverlayLayers(IRender2D& r, const SpritePack& sprites, cons
                            static_cast<float>(meta.h) * wv.scale},
                           f.flipH, {255, 255, 255, 255});
         }
+    }
+}
+
+void WorldMap::updateWeather(float dt) {
+    // 1:1 WEATHERSYSTEM_Process @ 0x093978
+    if (weatherCount_ == 0 || map_.width == 0) return;
+    const float step = 7.5f * dt;
+    const float maxX = static_cast<float>(map_.width * CollisionGrid::kTilePx) + 50.0f;
+    for (size_t i = 0; i < weatherCount_; ++i) {
+        auto& wp = weatherPool_[i];
+        if (wp.moveDir == 1u) {
+            wp.x -= step;
+            if (wp.x < -50.0f) wp.x = maxX;
+        } else if (wp.moveDir == 2u) {
+            wp.x += step;
+            if (wp.x > maxX) wp.x = -50.0f;
+        }
+    }
+}
+
+void WorldMap::renderWeather(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const {
+    // 1:1 WEATHERSYSTEM_Draw @ 0x0938d8 + WEATHER_Draw @ 0x09376c (i_ui chunks 159..162)
+    if (weatherCount_ == 0) return;
+    const WorldView wv = computeWorldView(vp);
+    const float minX = wv.camX - 100.0f;
+    const float maxX = wv.camX + wv.viewW + 100.0f;
+    const float minY = wv.camY - 100.0f;
+    const float maxY = wv.camY + wv.viewH + 100.0f;
+    static constexpr bool kAdditive[4] = {true, true, false, true};
+    static constexpr uint8_t kAlpha[4] = {160, 140, 128, 150};
+
+    for (size_t i = 0; i < weatherCount_; ++i) {
+        const auto& wp = weatherPool_[i];
+        if (wp.x <= minX || wp.x >= maxX || wp.y <= minY || wp.y >= maxY) continue;
+        const size_t t = wp.type & 0x03u;
+        if (!weatherTried_[t]) {
+            weatherTried_[t] = true;
+            RgbaImage img;
+            if (sprites.decodeUiSprite(static_cast<uint16_t>(159u + t), img) && img.valid()) {
+                weatherMeta_[t] = {img.width, img.height, img.anchorX, img.anchorY};
+                weatherTex_[t] = r.createTexture(img.width, img.height, img.rgba.data(), false);
+            }
+        }
+        const TextureHandle tex = weatherTex_[t];
+        const FeatMeta& meta = weatherMeta_[t];
+        if (!tex || meta.w <= 0 || meta.h <= 0) continue;
+        const float sx = std::round((wp.x - wv.camX) * wv.scale);
+        const float sy = std::round((wp.y - wv.camY) * wv.scale);
+        r.drawTexture(tex,
+                      {0.0f, 0.0f, static_cast<float>(meta.w), static_cast<float>(meta.h)},
+                      {std::round(sx - static_cast<float>(meta.ax) * wv.scale),
+                       std::round(sy - static_cast<float>(meta.ay) * wv.scale),
+                       std::round(static_cast<float>(meta.w) * wv.scale),
+                       std::round(static_cast<float>(meta.h) * wv.scale)},
+                      false, {255, 255, 255, kAlpha[t]}, kAdditive[t]);
     }
 }
 

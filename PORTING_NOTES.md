@@ -149,3 +149,95 @@ Workspace menggunakan 3 pilar bersih tanpa dependensi runtime ke `libgame.so`:
 - **Commit baseline:** `29e94b8` (`feat: initial cleanroom C++17 Inotia 3 rewrite (Phase 1-4)`) — lulus `inotia3_native_check` (5/5).
 - **Working tree:** Terdapat modifikasi uncommitted dari batch paritas terbaru (Title/Role/Map/VFX/Battle/Mob 1–4 BPP/Audio/Android/RK3566/Mode C audit).
 - **Binary lokal:** `targets/rgds_plus/dist_bananaos/ports/inotia3/inotia3_rgds.aarch64` (`2,715,576 B`, gitignored). Sesuai aturan proyek, **jangan auto-compile** tanpa persetujuan eksplisit user.
+
+---
+
+## 19. Sprint 1 — Phase RE-1 (Tasks 1–4, Branch `feat/libgame-100-cpp-rewrite`, Pre-Compile)
+
+1. **Task 1 — Layer-0 `MapFeature` Solid Collision (`collision.hpp/.cpp`, `native_check.cpp`):**
+   - Implemented `CollisionGrid::isBlockedByMapFeature()` matching `CHAR_IsBlockedFromMapFeature @ 0x075118` + `UTIL_IsBlockedAsBlock @ 0x0b1efa` (Layer 0 only, radius `16px`, blocks only when moving closer to prop center to prevent entrapment).
+   - Added anti-entrapment assertion in `native_check.cpp`.
+2. **Task 2 — Original Quest Icons & Target Ring (`sprite_pack.hpp/.cpp`, `game_app.cpp`):**
+   - Added `SpritePack::infoStateSpriteId()` (`UI_GetInfoStateSpriteID @ 0x0a76c8`, table `@ 0x11fd20`: `[72, 70, 73, 71]`) and `SpritePack::decodeUiSprite()`.
+   - Replaced primitive target ring (`GAMEPLAY_DrawFocus @ 0x063964`: `i_ui` chunk `69`) and overhead `!`/`?` badges (`CHARSYSTEM_GetInfoStateFromQuest @ 0x0849cc` + `UI_GetInfoStateSpriteID`) with original cached `i_ui` sprites (`packKind = 19`).
+3. **Task 3 — Exact `GRP_FilterAlpha25/50` Shadow Blending (`sprite_pack.hpp`, `world_map.cpp`):**
+   - Added inline `grpFilterAlpha25()` (`@ 0x06bce2`) and `grpFilterAlpha50()` (`@ 0x06bcf0`) and updated `WorldMap::bakeStaticGround()` shadow pass to exact `grpFilterAlpha50`.
+4. **Task 4 — Real `CharState::Dead` & Party Wipe Popup (`game_app.hpp/.cpp`, `native_check.cpp`):**
+   - Removed the `target->hp = maxHp / 2` auto-revive placeholder; dead heroes enter `CharState::Dead`, switch active leader if another ally lives, and enter `AppMode::GameOver` on party wipe (`WIPEOUT_GoToTheWipeOut @ 0x066ac8`).
+   - Added `isPartyWiped()`, `handleWipeOutAction()` (`kResurrectionScrollItemId = 880u` from `DrawWipeOutPopupResurrection @ 0x066480`), `UI1[1]` parchment popup render, and `getTopCursorOverlay()` sync.
+   - Added WipeOut anti-softlock assertion in `native_check.cpp`.
+
+#### Remaining `UNVERIFIED` Items
+- Fallback projectile effect IDs (`40` magic / `47` physical) when `castEffectId3 < 0`.
+- Phases RE-2..RE-4 (`MAPITEMSYSTEM_*`, `WEATHERSYSTEM_*`, `GAMESTATE_*Store`, `MIXSYSTEM_*`, `MERCENARYSYSTEM_*`, `ITEMSYSTEM_*`/`SAVE_SaveItem`, `CHARBOSS_*`, `MultiShot`/`ArrowRain`/`CrazyRush`, `CHAR_GetAttr(0x25)`).
+
+---
+
+## 20. Sprint 2 — Phase RE-2 (Tasks 5–6, Branch `feat/libgame-100-cpp-rewrite`, Pre-Compile)
+
+1. **Task 5 — Ground Loot Drops, Pickup Messages & Dead Mercenary Tombstones (`ground_loot.hpp/.cpp`, `CMakeLists.txt`, `game_app.hpp/.cpp`, `native_check.cpp`):**
+   - Cleanroom fixed-size port of `MAPITEMSYSTEM_*`: `kMaxMapDrops = 16` (`MAPITEMSYSTEM_Create @ 0x093fa4`, oldest-slot eviction matching `GetOldestSlot @ 0x093a38`), `kDeadMercenaryItemId = 0x022Fu` (`AddDeadMercenary @ 0x093e88`), `kMaxTombstones = 8`, `kMaxLootMsgs = 6`.
+   - `clearMapDrops()` (`MAPITEMSYSTEM_Unload @ 0x093ec8`) clears transient map drops on warp while preserving dead mercenary tombstones per `mapId`.
+   - Monster drops spawn visibly on the ground using original `Item1.png` / `Item2.png` icons (`MAPITEMSYSTEM_Draw @ 0x093c40`), auto-pickup within `18px` (returning item to ground if bag is full), and display timed pickup messages.
+   - Added focused pool cap (16) and tombstone persistence assertions in `native_check.cpp`.
+2. **Task 6 — Weather Particle Renderer (`world_map.hpp/.cpp`, `game_app.cpp`):**
+   - Cleanroom fixed-size port of `WEATHERSYSTEM_*` (`kMaxWeatherParticles = 32`, `WEATHERSYSTEM_Create @ 0x093808`, `Add @ 0x0938a8`, `Process @ 0x093978`, `Draw @ 0x0938d8`, `WEATHER_Draw @ 0x09376c`).
+   - Uses original `i_ui.dat` chunks `159..162` (`0x9f..0xa2`) lazy-decoded once per weather type with zero per-frame allocations.
+
+#### Remaining `UNVERIFIED` Items
+- Primitive tombstone marker rect (`12×12`) until original fallen mercenary sprite `CHAR_DrawEx(..., 0x75)` is wired in Phase RE-3 (`MERCENARYSYSTEM`).
+- Phases RE-3..RE-4 (`GAMESTATE_*Store`, `MIXSYSTEM_*`, `MERCENARYSYSTEM_*`, `ITEMSYSTEM_*`/`SAVE_SaveItem`, `CHARBOSS_*`, `MultiShot`/`ArrowRain`/`CrazyRush`, `CHAR_GetAttr(0x25)`).
+
+
+## 21. Sprint 3 / Phase RE-3 Pre-Compile (Tasks 7–10)
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **Task 7 (`ShopSession` & Pricing):**
+  - New: `engine_core/src/rpg/shop_mixture.hpp/.cpp`
+  - Verified static disassembly from `libgame.so` (NDK 26 `llvm-objdump`):
+    - `DEALSYSTEM_MakeSaleList @ 0x085d60` (up to `50` / `0x32` sale slots)
+    - `DEALSYSTEM_MakeSale @ 0x085a08` (`DEALINFOBASE` Table 23: `u16[+0]` npcId, `u8[+3]` mode `0/1/2`, `u16[+4]/u16[+6]`, skip `ITEMDATABASE[+6] & 0x40`)
+    - `ITEM_GetPrice @ 0x08e258`, `ITEM_GetBuyPrice @ 0x08e398` (stall `2.5x`), `ITEM_GetSellPrice @ 0x08e388` (`(base * 4) / 17`)
+  - Wired into `GameApp::openShop()`, `tick()`, `render()`, `getTopCursorOverlay()`, and `targets/rgds_plus/src/native_hud_adapter.cpp` (`gameState = 4`) for `computeBottomHudHash()` sync.
+- **Task 8 (`MixtureSession`):**
+  - Uses `MIXTUREBASE` Table 24 (51 × 29 B) verified offsets: `+0x04` resultItemId, 5 ingredient slots `{0x0a,0x0c}`, `{0x0d,0x0f}`, `{0x10,0x12}`, `{0x13,0x15}`, `{0x16,0x18}` (`i16[+0x16] >= 0` = special recipe).
+  - Atomic `canCraft()` check before consuming ingredients or granting result.
+  - Wired into `GameApp::openMixture()`, `tick()`, `render()`, `getTopCursorOverlay()`, and `native_hud_adapter.cpp` (`gameState = 5`).
+- **Task 9 (`MercenaryManager`):**
+  - New: `engine_core/src/rpg/mercenary_manager.hpp/.cpp`
+  - Fixed-size 15-slot reserve wait room (`MERCENARYSYSTEM_Create @ 0x09461c`: `0xc0` bytes = 16 × 12 B total = 1 hero + 15 reserve).
+  - `recruitFromSoul()`, `swapWithParty()`, `dismiss()`, plus `reviveNearestTombstone()` in `GameApp::interactNearestNpc()` consuming `kResurrectionScrollItemId` (`880u`).
+  - Pause Tab 3 renders `Wait Room: X/15`.
+- **Task 10 (Item Grade/Options/Enchant & Legacy `SAVE_SaveItem`/`SAVE_LoadItem`):**
+  - Extended `ItemStack` in `inventory.hpp/.cpp` with `uid`, `grade`, `enchantLevel`, `optionCount`, `options[4]`, `metaBits`, `packLegacyFlags()`/`unpackLegacyFlags()`, `equippedItems`, `addItemStack()`, `rollItemGrade()`, `rollItemOptions()`, `enchantItem()`.
+  - Added `NativeSave::serializeLegacyItem()` & `deserializeLegacyItem()` (`1 + 14 + 3 * optCount` bytes, `0x00` for empty) and wired into `saveOriginalSaveDat`/`loadOriginalSaveDat` Block 3.
+- **Tests:** Added Phase RE-3 assertions to `engine_core/tests/native_check.cpp`.
+
+### Unverified / Remaining Items
+- `GameDatabase::isMixtureNpc()`: exact `NPCFUNCBASE` enum ID for Fusion Machine is `UNVERIFIED` (uses name heuristic).
+- `GameDatabase::isMercenarySoulItem()`: exact `ITEMCLASSBASE` ID for mercenary soul/seal items is `UNVERIFIED` (uses name heuristic).
+- `MercenaryManager` reserve slots are cleared on `startNewGame()`/`loadSlot()` and not yet persisted in the `I3NS` v2 tail.
+
+
+## 22. Sprint 4 / Phase RE-4 Pre-Compile (Tasks 11–13)
+Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
+
+### Changes
+- **Tasks 11 & 12 (`BossAi` & Multi-Part Boss Draw):**
+  - New: `engine_core/src/combat/boss_ai.hpp/.cpp`
+  - Added `GameDatabase::monsterSkillsFor()` (`MONDATABASE[+0x1c]` -> `MONSKILLTYPEBASE[+0/+2]` -> `MONSKILLBASE[+0]`).
+  - Added fixed-size boss runtime state to `Entity` (`bossState`, `bossAiCooldown`, `bossSkillCooldowns[4]`, `bossTetherTargetId`, `isBoss`).
+  - `BossAi::classify()` maps all 49 verified monster IDs from `CHARBOSS_ProcessAIOnCombat @ 0x08116c` to 23 dedicated named handlers + `DarkAddPart` (`314`/`317` casting `actId = 0x85`).
+  - `GameApp::executeBossSkill()` handles single/AoE boss attacks, stuns, `CharState::Dead` + tombstone + `AppMode::GameOver` cleanly.
+  - `GameApp::drawBossInternalDarkness()` implements 1:1 `CHARBOSS_DrawInternalDarkness @ 0x08007c` (3 jittered `RGB(64,64,64)` tether lines) using `IRender2D::drawRect()` segments (zero `IRender2D` signature change).
+  - Multi-part `displayType == 5` bosses fall back cleanly to `getEntitySprite(ms.packIdx, ms.animIdx, ...)` instead of red placeholders.
+- **Task 13 (Special Skill Trajectories & `CHAR_GetAttr(0x25)` Speed Modifiers):**
+  - Added `computeMoveSpeedPct(const Entity&, const GameDatabase&)` in `stats_formula.hpp/.cpp` (`0.5x` on Slow/Freeze debuff per `CHAR_GetAttr(0x25) @ 0x07807c`, `+0.25x` on Haste/Speed buffs).
+  - Wired into hero and monster movement in `GameApp::tick()`.
+  - Added `MultiShot` (`CHAR_ProcessMultiShot @ 0x07a758`, up to 8 targets cycling volley), `ArrowRain` (`CHAR_ProcessArrowRain @ 0x07ec1c`, 3×3 grid `42 px` spacing + AoE), and `CrazyRush` (`CHAR_ProcessCrazyRush @ 0x07edac`, 48 px / 3-tile collision-safe dash + strike) inside `GameApp::castShortcutSlot()`.
+- **Tests:** Added Phase RE-4 assertions to `engine_core/tests/native_check.cpp`.
+
+### Unverified / Remaining Items
+- `MONSKILLBASE[+1..+8]` cooldown/chance sub-columns are `UNVERIFIED` (safe defaults `cooldownSec = 4`, `chancePct = 50`).
+- Exact `actId` constants for `ArrowRain` / `CrazyRush` are matched by name heuristic (`UNVERIFIED`); `MultiShot` uses verified `actId = 62` (`0x3e`).

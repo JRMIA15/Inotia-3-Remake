@@ -7,6 +7,7 @@
 #include "platform_ifaces.hpp"
 #include "sprite_pack.hpp"
 
+#include <array>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -48,6 +49,9 @@ public:
     void collectYProps(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp,
                        std::vector<DrawableProp>& outProps) const;
     void renderOverlayLayers(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const;
+    void updateWeather(float dt);
+    void renderWeather(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const;
+    size_t weatherCount() const { return weatherCount_; }
     void clearGpuCache(IRender2D* r = nullptr) const;
 
     int mapId() const { return mapId_; }
@@ -94,6 +98,18 @@ private:
     mutable size_t debugDecodedTiles_ = 0;
     mutable size_t debugDecodedFeatures_ = 0;
     mutable size_t debugInvalidFeatures_ = 0;
+    struct WeatherParticle {
+        uint8_t type = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        uint8_t moveDir = 0;
+    };
+    static constexpr size_t kMaxWeatherParticles = 32; // WEATHERSYSTEM_Create @ 0x093808
+    std::array<WeatherParticle, kMaxWeatherParticles> weatherPool_{};
+    size_t weatherCount_ = 0;
+    mutable std::array<TextureHandle, 4> weatherTex_{};
+    mutable std::array<FeatMeta, 4> weatherMeta_{};
+    mutable std::array<bool, 4> weatherTried_{};
     mutable std::unordered_map<uint32_t, TextureHandle> tileTexCache_;
     mutable std::unordered_map<uint32_t, TileMeta> tileMeta_;
     mutable std::unordered_map<uint32_t, TextureHandle> featTexCache_;
