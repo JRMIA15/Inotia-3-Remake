@@ -29,15 +29,17 @@ void AndroidRender2D::destroyTexture(native::TextureHandle tex) {
 }
 
 void AndroidRender2D::drawTexture(native::TextureHandle tex, const native::Rect& src, const native::Rect& dst,
-                                  bool flipH, native::Color tint) {
+                                  bool flipH, native::Color tint, bool additive) {
     auto it = texDims_.find(tex);
     if (it == texDims_.end()) return;
     int sx = flipH ? static_cast<int>(src.x + src.w) : static_cast<int>(src.x);
     int sw = flipH ? -static_cast<int>(src.w) : static_cast<int>(src.w);
+    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
     r_.drawTextureRegion(tex, it->second.w, it->second.h,
                          sx, static_cast<int>(src.y), sw, static_cast<int>(src.h),
                          dst.x * sx_, dst.y * sy_, dst.w * sx_, dst.h * sy_,
                          {tint.r, tint.g, tint.b, tint.a});
+    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void AndroidRender2D::drawRect(const native::Rect& dst, native::Color c) {

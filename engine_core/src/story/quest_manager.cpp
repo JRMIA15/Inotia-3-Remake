@@ -121,7 +121,6 @@ bool QuestManager::onMonsterKilled(uint16_t monId, const GameDatabase& db) {
 bool QuestManager::onItemChanged(uint16_t itemId, int newCount, const GameDatabase& db) {
     bool completedAny = false;
     for (auto& q : active) {
-        if (q.complete) continue;
         QuestMetaInfo meta = db.questMeta(q.questId);
         if (meta.completeType != 1 && meta.completeType != 2) continue;
         bool matched = false;
@@ -143,13 +142,34 @@ bool QuestManager::onItemChanged(uint16_t itemId, int newCount, const GameDataba
                 if (q.objProgress[oi] < req) allDone = false;
             }
             q.progress = static_cast<uint16_t>(std::min<uint32_t>(65535u, totalProg));
-            if (allDone) {
-                q.complete = 1;
-                completedAny = true;
-            }
+            const bool wasComplete = (q.complete != 0);
+            q.complete = allDone ? 1 : 0;
+            if (!wasComplete && allDone) completedAny = true;
         }
     }
     return completedAny;
+}
+
+void QuestManager::reconcileItems(const std::function<int(uint16_t)>& getItemCount, const GameDatabase& db) {
+    if (!getItemCount) return;
+    for (auto& q : active) {
+        QuestMetaInfo meta = db.questMeta(q.questId);
+        if (meta.completeType != 1 && meta.completeType != 2) continue;
+        const size_t nObj = std::min<size_t>(meta.objectives.size(), 4u);
+        if (nObj == 0) continue;
+        bool allDone = true;
+        uint32_t totalProg = 0;
+        for (size_t oi = 0; oi < nObj; ++oi) {
+            const auto& obj = meta.objectives[oi];
+            uint16_t req = obj.requiredCount > 0 ? obj.requiredCount : 1;
+            int cnt = getItemCount(obj.targetId);
+            q.objProgress[oi] = static_cast<uint16_t>(std::max(0, std::min<int>(req, cnt)));
+            totalProg += q.objProgress[oi];
+            if (q.objProgress[oi] < req) allDone = false;
+        }
+        q.progress = static_cast<uint16_t>(std::min<uint32_t>(65535u, totalProg));
+        q.complete = allDone ? 1 : 0;
+    }
 }
 
 bool QuestManager::onTalkNpc(uint16_t npcId, const GameDatabase& db) {
@@ -195,7 +215,12 @@ bool QuestManager::turnInQuest(uint16_t questId, const GameDatabase& db, QuestRe
             QuestMetaInfo meta = db.questMeta(questId);
             if (active[i].complete == 0 && meta.completeType != 0) return false;
             outReward = db.questRewards(questId);
-            completed.insert(questId);
+            // 1:1 with QUESTSYSTEM_ChangeQuestState @0x9bc66: repeatable quest (flags & 0x01) resets to state 0
+            if ((meta.flags & 0x01u) != 0u) {
+                completed.erase(questId);
+            } else {
+                completed.insert(questId);
+            }
             active.erase(active.begin() + static_cast<long>(i));
             return true;
         }

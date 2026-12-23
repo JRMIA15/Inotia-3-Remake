@@ -217,12 +217,47 @@ bool RawSpritePack::decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16
     }
 
     if ((fmt == 0x03u || fmt == 0x83u) && externalPal && !externalPal->empty()) {
+        // 1:1 with SPR_Create: 0x03/0x83 supports 1/2/4/8 bpp indexed by chunk[7]+1!
+        size_t numColors = static_cast<size_t>(chunk[7]) + 1u;
         size_t pixStart = 8u;
-        size_t totalPx = static_cast<size_t>(w) * static_cast<size_t>(h);
-        for (size_t i = 0; i < totalPx && pixStart + i < chunk.size(); ++i) {
-            uint8_t idx = chunk[pixStart + i];
-            if (idx < externalPal->size()) {
-                rgb565ToRgba((*externalPal)[idx], &out.rgba[i * 4u], useTransKey);
+        int bpp = 8;
+        int rowBytes = w;
+        if (numColors <= 2u) {
+            bpp = 1;
+            rowBytes = (w + 7) / 8;
+        } else if (numColors <= 4u) {
+            bpp = 2;
+            rowBytes = (w + 3) / 4;
+        } else if (numColors <= 16u) {
+            bpp = 4;
+            rowBytes = (w + 1) / 2;
+        }
+        for (int y = 0; y < h; ++y) {
+            size_t rowOff = pixStart + static_cast<size_t>(y) * static_cast<size_t>(rowBytes);
+            if (rowOff >= chunk.size()) break;
+            for (int x = 0; x < w; ++x) {
+                uint8_t idx = 0;
+                if (bpp == 1) {
+                    size_t bi = rowOff + static_cast<size_t>(x >> 3);
+                    if (bi >= chunk.size()) break;
+                    idx = static_cast<uint8_t>((chunk[bi] >> (7 - (x & 7))) & 0x01u);
+                } else if (bpp == 2) {
+                    size_t bi = rowOff + static_cast<size_t>(x >> 2);
+                    if (bi >= chunk.size()) break;
+                    idx = static_cast<uint8_t>((chunk[bi] >> (6 - (x & 3) * 2)) & 0x03u);
+                } else if (bpp == 4) {
+                    size_t bi = rowOff + static_cast<size_t>(x >> 1);
+                    if (bi >= chunk.size()) break;
+                    idx = ((x & 1) == 0) ? static_cast<uint8_t>((chunk[bi] >> 4) & 0x0fu)
+                                         : static_cast<uint8_t>(chunk[bi] & 0x0fu);
+                } else {
+                    size_t bi = rowOff + static_cast<size_t>(x);
+                    if (bi >= chunk.size()) break;
+                    idx = chunk[bi];
+                }
+                if (idx < externalPal->size()) {
+                    rgb565ToRgba((*externalPal)[idx], &out.rgba[(static_cast<size_t>(y) * w + x) * 4u], useTransKey);
+                }
             }
         }
         return true;
@@ -250,6 +285,7 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
     out.height = canvasH;
     out.anchorX = static_cast<int16_t>(footX);
     out.anchorY = static_cast<int16_t>(footY);
+    out.isAdditive = false;
     out.rgba.assign(static_cast<size_t>(canvasW) * static_cast<size_t>(canvasH) * 4u, 0);
 
     const int effFrameDx = frameDx; // 1:1 CHAR_DrawEx @0x077d20: aniFrame->dx is not negated on flip
@@ -261,6 +297,8 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
         if (entityFlipH && angleDeg != 0) angleDeg = 360 - angleDeg;
         int16_t ox = readI16(p + 5);
         int16_t oy = readI16(p + 7);
+        const bool partAdditive = (p[9] & 0x80u) != 0u;
+        if (partAdditive) out.isAdditive = true;
         uint32_t alphaPct = static_cast<uint32_t>(p[9] & 0x1Fu) * 10u;
         if (alphaPct == 0u || alphaPct > 100u) alphaPct = 100u;
 
@@ -302,7 +340,16 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
             if (sa == 0) return;
             size_t doff = (static_cast<size_t>(dy) * canvasW + dx) * 4u;
             uint8_t da = out.rgba[doff + 3u];
-            if (sa == 255u || da == 0u) {
+            if (partAdditive) {
+                uint32_t sr = (static_cast<uint32_t>(sp[0]) * sa) / 255u;
+                uint32_t sg = (static_cast<uint32_t>(sp[1]) * sa) / 255u;
+                uint32_t sb = (static_cast<uint32_t>(sp[2]) * sa) / 255u;
+                if (sr == 0u && sg == 0u && sb == 0u) return; // Skip black halo pixels
+                out.rgba[doff]     = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff] + sr));
+                out.rgba[doff + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff + 1] + sg));
+                out.rgba[doff + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff + 2] + sb));
+                out.rgba[doff + 3] = std::max(da, sa);
+            } else if (sa == 255u || da == 0u) {
                 out.rgba[doff]     = sp[0];
                 out.rgba[doff + 1] = sp[1];
                 out.rgba[doff + 2] = sp[2];
@@ -470,6 +517,9 @@ bool SpritePack::loadAll(const std::string& resDir) {
     }
 
     loadPngImage(resDir, "Default.png.jpg", titleBg_);
+    loadPngImage(resDir, "Title.png.jpg", titleSheet_);
+    loadPngImage(resDir, "MainMenu.png.jpg", mainMenuSheet_);
+    loadPngImage(resDir, "Option.png.jpg", optionSheet_);
     loadPngImage(resDir, "UI.png.jpg", ui0_);
     loadPngImage(resDir, "UI1.png.jpg", ui1_);
     loadPngImage(resDir, "UI2.png.jpg", ui2_);
@@ -551,6 +601,22 @@ const RawSpritePack* SpritePack::packByName(const std::string& name) const {
     return nullptr;
 }
 
+const RawSpritePack* SpritePack::packById(uint8_t packId) const {
+    // 1:1 T36 IMAGEFILEBASE
+    switch (packId) {
+        case 0: return &charPack_;
+        case 1: return &effectPack_;
+        case 2: return &monsterPacks_[0];
+        case 3: return &monsterPacks_[1];
+        case 4: return &monsterPacks_[2];
+        case 5: return &monsterPacks_[3];
+        case 6: return &monsterPacks_[4];
+        case 7: return &npcPack_;
+        case 9: return &uiPack_;
+        default: return &effectPack_;
+    }
+}
+
 bool SpritePack::decodeTile(uint32_t tileChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const {
     std::vector<uint16_t> pal;
     if (!tilePack_.decodePaletteRgb565(palChunkIdx, pal)) return false;
@@ -564,9 +630,34 @@ bool SpritePack::decodeFeature(uint32_t featureChunkIdx, uint32_t palChunkIdx, R
 }
 
 bool SpritePack::decodeEffectFrame(uint32_t effectAnimIdx, uint32_t stepIdx, RgbaImage& out) const {
+    return decodeEffectChunk(static_cast<uint16_t>(effectAnimIdx), stepIdx, out, 1);
+}
+
+bool SpritePack::decodeEffectChunk(uint16_t globalChunkIdx, uint32_t stepIdx, RgbaImage& out, uint8_t packId, bool flipH) const {
+    const RawSpritePack* packPtr = packById(packId);
+    if (!packPtr) return false;
+    const RawSpritePack& pack = *packPtr;
     std::vector<uint16_t> pal;
-    effectPack_.decodePackPalette(0, pal);
-    return effectPack_.decodeAnimationFrame(effectAnimIdx, stepIdx, out, pal.empty() ? nullptr : &pal, 64, 64, 32, 32);
+    if (pack.counts[5] > 0) pack.decodePackPalette(0, pal);
+    const uint32_t base3 = static_cast<uint32_t>(pack.counts[0]) + pack.counts[1] + pack.counts[2];
+    if (globalChunkIdx >= base3 && globalChunkIdx < base3 + pack.counts[3]) {
+        return pack.decodeAnimationFrame(globalChunkIdx, stepIdx, out, pal.empty() ? nullptr : &pal,
+                                         192, 192, 96, 112, nullptr, flipH, true);
+    }
+    if (globalChunkIdx < pack.counts[0]) {
+        return pack.decodeBitmapRgba(globalChunkIdx, pal.empty() ? nullptr : &pal, out);
+    }
+    return pack.decodeAnimationFrame(globalChunkIdx, stepIdx, out, pal.empty() ? nullptr : &pal,
+                                     192, 192, 96, 112, nullptr, flipH, false);
+}
+
+uint32_t SpritePack::effectFrameCount(uint16_t globalChunkIdx, uint8_t packId) const {
+    const RawSpritePack* packPtr = packById(packId);
+    if (!packPtr) return 1u;
+    const RawSpritePack& pack = *packPtr;
+    const uint32_t base3 = static_cast<uint32_t>(pack.counts[0]) + pack.counts[1] + pack.counts[2];
+    const bool isGlobal = (globalChunkIdx >= base3 && globalChunkIdx < base3 + pack.counts[3]);
+    return pack.animationFrameCount(globalChunkIdx, isGlobal);
 }
 
 bool SpritePack::decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const {

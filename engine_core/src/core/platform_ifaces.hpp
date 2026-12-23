@@ -18,7 +18,8 @@ public:
     virtual void destroyTexture(TextureHandle tex) = 0;
 
     virtual void drawTexture(TextureHandle tex, const Rect& src, const Rect& dst,
-                             bool flipH = false, Color tint = {255, 255, 255, 255}) = 0;
+                             bool flipH = false, Color tint = {255, 255, 255, 255},
+                             bool additive = false) = 0;
     virtual void drawRect(const Rect& dst, Color c) = 0;
     virtual void drawBorder(const Rect& dst, float thickness, Color c) = 0;
     virtual void drawText(float x, float y, int scale, const std::string& text, Color c) = 0;

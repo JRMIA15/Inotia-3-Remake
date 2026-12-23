@@ -118,9 +118,7 @@ int main(int argc, char** argv) {
     CHECK(introSnap.dialogSpeaker == "Lasiel", "Prolog actorId=283 must be Lasiel");
     CHECK(!introSnap.dialogText.empty(), "Prolog dialog text must not be empty");
 
-    InputSnapshot skipIn;
-    skipIn.back = true;
-    app.tick(0.016f, skipIn);
+    app.skipCutscene();
     CHECK(app.mode() == AppMode::Gameplay, "Skipping ev[0] must enter Gameplay");
     CHECK(!app.persistentNpcs().empty(), "op=33/34 must register persistent story NPCs");
     CHECK(app.monsters().size() >= 2, "ev[0] must spawn hostile event monsters");
@@ -131,7 +129,7 @@ int main(int argc, char** argv) {
     CHECK(app.mode() == AppMode::Cutscene, "Killing ev[0] monsters must trigger ev[1]");
     auto ev1Snap = app.exportHudSnapshot();
     CHECK(!ev1Snap.dialogText.empty(), "ev[1] must run past op=15 and show real dialog");
-    app.tick(0.016f, skipIn);
+    app.skipCutscene();
     CHECK(app.mode() == AppMode::Gameplay, "Skipping ev[1] must return to Gameplay");
     std::cout << "[3/5] Story OK: ev[0] speaker=" << introSnap.dialogSpeaker
               << " persistentNpcs=" << app.persistentNpcs().size()

@@ -44,6 +44,8 @@ struct InputSnapshot {
     bool menu = false;
     bool mapToggle = false;
     bool pageToggle = false;
+    bool prevTab = false;
+    bool autoBattleToggle = false;
     bool cycleParty = false;
     std::array<bool, 6> castSlot{};
 
@@ -51,6 +53,21 @@ struct InputSnapshot {
     bool touchJustPressed = false;
     float touchX = 0.0f;
     float touchY = 0.0f;
+};
+
+struct FocusOverlayRect {
+    bool active = false;
+    float cx = 0.0f;
+    float cy = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
+enum class PartyAiMode : uint8_t {
+    Aggressive = 0,
+    Assist = 1,
+    HealFocus = 2,
+    Hold = 3,
 };
 
 enum class AppMode : uint8_t {

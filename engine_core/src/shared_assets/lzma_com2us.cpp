@@ -47,8 +47,12 @@ public:
     }
 
     inline uint8_t nextByte() {
-        return pos_ < len_ ? data_[pos_++] : 0;
+        if (pos_ < len_) return data_[pos_++];
+        ++overread_;
+        return 0;
     }
+
+    inline bool exhausted() const { return overread_ > 4u; }
 
     inline void normalize() {
         if (range_ < kTopValue) {
@@ -110,6 +114,7 @@ private:
     const uint8_t* data_;
     size_t len_;
     size_t pos_;
+    size_t overread_ = 0;
     uint32_t range_;
     uint32_t code_;
 };
@@ -200,6 +205,10 @@ bool Com2usLzma::decodeRaw(const uint8_t* stream, size_t streamLen,
     uint32_t outPos = 0;
 
     while (outPos < outSize) {
+        if (rc.exhausted()) {
+            if (err) *err = "Compressed LZMA input exhausted";
+            return false;
+        }
         const uint32_t posState = outPos & posStateMask;
         const uint32_t statePosIdx = (state << kNumPosBitsMax) + posState;
 
@@ -292,6 +301,10 @@ bool Com2usLzma::decodeRaw(const uint8_t* stream, size_t streamLen,
         }
     }
 
+    if (rc.exhausted()) {
+        if (err) *err = "Compressed LZMA input exhausted";
+        return false;
+    }
     if (outPos < outSize) {
         out.resize(outPos);
     }

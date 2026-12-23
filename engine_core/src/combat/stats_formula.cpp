@@ -111,10 +111,11 @@ ComputedStats computeStats(int classId, int level, const BaseStats& base, const 
     ComputedStats s;
     s.maxHp = std::max(50, static_cast<int>(baseHpCurve) + buffFlatHp);
     s.maxMp = std::max(20, static_cast<int>(baseMpCurve) + buffFlatMp);
-    int rawAtk = std::max(5, 4 + str / 2 + lv + gearDmg);
-    int rawMatk = std::max(5, 4 + intel / 2 + lv + gearDmg);
-    int rawDef = std::max(1, vit / 2 + lv + gearDef);
-    int rawMdef = std::max(1, (intel + men) / 2 + lv + gearMagDef);
+    // 1:1 T11 STATUSBASE: physDmg = str/2 + gearDmg, magDmg = int/2 + gearDmg, def = gearDef, mdef = int/2 + men/2 + gearMagDef
+    int rawAtk = std::max(1, str / 2 + gearDmg);
+    int rawMatk = std::max(1, intel / 2 + gearDmg);
+    int rawDef = std::max(1, gearDef);
+    int rawMdef = std::max(1, intel / 2 + men / 2 + gearMagDef);
 
     // 1:1 CHAR_UpdateAttrFromBuff percentage modifiers
     s.physDmg = std::max(1, (rawAtk * (100 + buffAtkPct)) / 100);

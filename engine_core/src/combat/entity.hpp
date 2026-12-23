@@ -3,6 +3,7 @@
 #include "engine_types.hpp"
 #include "stats_formula.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,18 @@ enum class EntityKind : uint8_t {
     Monster,
     Npc,
     Boss,
+};
+
+enum class CharState : uint8_t {
+    Idle = 0,
+    Walk,
+    Attack,
+    SkillCast,
+    SkillChannel,
+    Hitstun,
+    Knockback,
+    Dead,
+    EventPose,
 };
 
 struct ActiveBuff {
@@ -64,6 +77,11 @@ struct Entity {
     float animTimer = 0.0f;
     float attackAnimTimer = 0.0f;
     float stopGraceTimer = 0.0f;
+    float moveGraceTimer = 0.0f;
+    float aggroRangePx = 96.0f;
+    float moveSpeedPx = 44.0f;
+    float atkDelaySec = 1.25f;
+    bool aggroed = false;
     bool isMoving = false;
     int statPoints = 0;
     int skillPoints = 0;
@@ -74,6 +92,13 @@ struct Entity {
     Vec2 knockbackVel{};
     uint8_t actorActionOverride = 0;
     float actorActionTimer = 0.0f;
+    CharState state = CharState::Idle;
+    uint16_t activeSkillActId = 0;
+    float stateTimer = 0.0f;
+    float recoveryTimer = 0.0f;
+    float hitFramePendingTimer = -1.0f;
+    PartyAiMode aiMode = PartyAiMode::Assist;
+    std::array<float, 8> allySkillCooldowns{};
     bool alive = true;
     uint32_t targetId = 0;
     std::vector<ActiveBuff> buffs;

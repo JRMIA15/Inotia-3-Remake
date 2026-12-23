@@ -16,6 +16,8 @@ namespace inotia3::native {
 struct DrawableProp {
     float sortY = 0.0f;
     int sortKey = 0;
+    float srcW = 0.0f;
+    float srcH = 0.0f;
     float dstX = 0.0f;
     float dstY = 0.0f;
     float dstW = 0.0f;
@@ -41,6 +43,7 @@ public:
     void triggerShake(float durationSec, float intensityPx);
 
     bool checkPortal(Vec2 pos, MapPortal& out) const;
+    bool checkPortal(Vec2 pos, int heroFacing, MapPortal& out) const;
     void renderGroundLayers(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const;
     void collectYProps(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp,
                        std::vector<DrawableProp>& outProps) const;

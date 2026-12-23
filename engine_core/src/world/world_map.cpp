@@ -8,9 +8,11 @@ namespace inotia3::native {
 bool WorldMap::loadMap(const std::string& resDir, int mapId, const GameDatabase& db, IAudioSink* audio) {
     std::vector<uint8_t> raw;
     std::string path = resDir + "/m" + std::to_string(mapId) + ".dat.jpg";
-    if (!loadAssetFile(path, raw) || !map_.parse(raw)) {
+    MapData nextMap;
+    if (!loadAssetFile(path, raw) || !nextMap.parse(raw)) {
         return false;
     }
+    map_ = std::move(nextMap);
     mapId_ = mapId;
     collision_.bindMap(&map_);
     const MapInfo& info = db.mapInfo(static_cast<uint16_t>(mapId));
@@ -60,7 +62,8 @@ void WorldMap::snapCamera(Vec2 target, const ViewportConfig& vp) {
     camera_.x = std::clamp(target.x - wv.viewW * 0.5f, 0.0f, maxCamX);
     camera_.y = std::clamp(target.y - wv.viewH * 0.5f, 0.0f, maxCamY);
     shakeOffset_ = {0.0f, 0.0f};
-    renderCamera_ = camera_;
+    renderCamera_.x = std::floor(camera_.x);
+    renderCamera_.y = std::floor(camera_.y);
 }
 
 void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
@@ -88,8 +91,8 @@ void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
         shakeOffset_ = {0.0f, 0.0f};
     }
 
-    renderCamera_.x = std::clamp(camera_.x + shakeOffset_.x, 0.0f, maxCamX);
-    renderCamera_.y = std::clamp(camera_.y + shakeOffset_.y, 0.0f, maxCamY);
+    renderCamera_.x = std::floor(std::clamp(camera_.x + shakeOffset_.x, 0.0f, maxCamX));
+    renderCamera_.y = std::floor(std::clamp(camera_.y + shakeOffset_.y, 0.0f, maxCamY));
 }
 
 void WorldMap::triggerShake(float durationSec, float intensityPx) {
@@ -100,13 +103,31 @@ void WorldMap::triggerShake(float durationSec, float intensityPx) {
 }
 
 bool WorldMap::checkPortal(Vec2 pos, MapPortal& out) const {
-    int tx = static_cast<int>(std::floor(pos.x / CollisionGrid::kTilePx));
-    int ty = static_cast<int>(std::floor(pos.y / CollisionGrid::kTilePx));
+    return checkPortal(pos, -1, out);
+}
+
+bool WorldMap::checkPortal(Vec2 pos, int heroFacing, MapPortal& out) const {
+    const int tx = static_cast<int>(std::floor(pos.x / CollisionGrid::kTilePx));
+    const int ty = static_cast<int>(std::floor(pos.y / CollisionGrid::kTilePx));
+    const MapPortal* fallback = nullptr;
     for (const auto& p : map_.portals) {
-        if (std::abs(tx - static_cast<int>(p.x)) <= 1 && std::abs(ty - static_cast<int>(p.y)) <= 1) {
+        const bool exactTile = (tx == static_cast<int>(p.x) && ty == static_cast<int>(p.y));
+        const float pcx = static_cast<float>(p.x) * CollisionGrid::kTilePx + 8.0f;
+        const float pcy = static_cast<float>(p.y) * CollisionGrid::kTilePx + 8.0f;
+        const float dx = pos.x - pcx;
+        const float dy = pos.y - pcy;
+        const bool nearCenter = (dx * dx + dy * dy) <= (10.0f * 10.0f);
+        if (!exactTile && !nearCenter) continue;
+        const int entryDir = static_cast<int>((p.flagsOrDir >> 3) & 0x07u);
+        if (heroFacing >= 0 && entryDir == heroFacing) {
             out = p;
             return true;
         }
+        if (exactTile || !fallback) fallback = &p;
+    }
+    if (fallback) {
+        out = *fallback;
+        return true;
     }
     return false;
 }
@@ -366,10 +387,12 @@ void WorldMap::collectYProps(IRender2D& r, const SpritePack& sprites, const View
             const int footY = f.y * CollisionGrid::kTilePx + 8;
             outProps.push_back({static_cast<float>(footY),
                                 (footY << 8) | 1,
-                                px - static_cast<float>(ax) * wv.scale,
-                                py - static_cast<float>(meta.ay) * wv.scale,
-                                static_cast<float>(meta.w) * wv.scale,
-                                static_cast<float>(meta.h) * wv.scale,
+                                static_cast<float>(meta.w),
+                                static_cast<float>(meta.h),
+                                std::round(px - static_cast<float>(ax) * wv.scale),
+                                std::round(py - static_cast<float>(meta.ay) * wv.scale),
+                                std::round(static_cast<float>(meta.w) * wv.scale),
+                                std::round(static_cast<float>(meta.h) * wv.scale),
                                 tex, f.flipH});
         }
     }
@@ -393,6 +416,26 @@ void WorldMap::renderOverlayLayers(IRender2D& r, const SpritePack& sprites, cons
                            static_cast<float>(tmeta.w) * wv.scale,
                            static_cast<float>(tmeta.h) * wv.scale},
                           false, {255, 255, 255, 255});
+        }
+    }
+    // Overhead map feature layer 3 (canopies / arches drawn above entities)
+    const float featMargin = 128.0f * wv.scale;
+    for (const auto& f : map_.mapFeatures[3]) {
+        if (f.featureId >= sprites.features().counts[0]) continue;
+        float px = (static_cast<float>(f.x * CollisionGrid::kTilePx + 8) - wv.camX) * wv.scale;
+        float py = (static_cast<float>(f.y * CollisionGrid::kTilePx + 8) - wv.camY) * wv.scale;
+        if (px < -featMargin || py < -featMargin || px > vp.logicalW + featMargin || py > vp.logicalH + featMargin) continue;
+        FeatMeta meta{};
+        TextureHandle tex = getFeatureTex(r, sprites, f.featureId, meta);
+        if (tex && meta.w > 0 && meta.h > 0) {
+            const int ax = f.flipH ? (meta.w - 1 - meta.ax) : meta.ax;
+            r.drawTexture(tex,
+                          {0.0f, 0.0f, static_cast<float>(meta.w), static_cast<float>(meta.h)},
+                          {px - static_cast<float>(ax) * wv.scale,
+                           py - static_cast<float>(meta.ay) * wv.scale,
+                           static_cast<float>(meta.w) * wv.scale,
+                           static_cast<float>(meta.h) * wv.scale},
+                          f.flipH, {255, 255, 255, 255});
         }
     }
 }

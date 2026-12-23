@@ -4,6 +4,7 @@
 #include "native_save.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <unordered_set>
 #include <vector>
 
@@ -22,6 +23,7 @@ public:
     void completeQuestFlag(uint16_t questId);
     bool onMonsterKilled(uint16_t monId, const GameDatabase& db);
     bool onItemChanged(uint16_t itemId, int newCount, const GameDatabase& db);
+    void reconcileItems(const std::function<int(uint16_t)>& getItemCount, const GameDatabase& db);
     bool onTalkNpc(uint16_t npcId, const GameDatabase& db);
     bool onEnterMap(int mapId, const GameDatabase& db);
     bool canTurnIn(uint16_t questId) const;

@@ -295,7 +295,10 @@ void buildNativeHudState(const native::GameApp& app,
         if (eid > 0) {
             LiveItemSummary is;
             int d = 0, md = 0;
-            is.dmg = db.itemBasePower(eid, d, md);
+            int pwr = db.itemBasePower(eid, d, md);
+            is.minDmg = pwr;
+            is.maxDmg = pwr;
+            is.equipLevel = db.itemReqLevel(eid);
             is.def = d;
             is.magDef = md;
             is.present = true;
@@ -313,7 +316,10 @@ void buildNativeHudState(const native::GameApp& app,
         uint16_t bid = inv.bag[static_cast<size_t>(app.pauseCursor())].itemId;
         LiveItemSummary sel;
         int d = 0, md = 0;
-        sel.dmg = db.itemBasePower(bid, d, md);
+        int pwr = db.itemBasePower(bid, d, md);
+        sel.minDmg = pwr;
+        sel.maxDmg = pwr;
+        sel.equipLevel = db.itemReqLevel(bid);
         sel.def = d;
         sel.magDef = md;
         sel.present = true;
@@ -331,6 +337,11 @@ void buildNativeHudState(const native::GameApp& app,
     uint64_t ph = 14695981039346656037ULL;
     hashMix(ph, static_cast<uint64_t>(outParty.partySize));
     hashMix(ph, static_cast<uint64_t>(activeIdx));
+    hashMix(ph, app.autoBattleEnabled() ? 1ULL : 0ULL);
+    for (int i = 0; i < 3; ++i) {
+        if (!present[static_cast<size_t>(i)]) continue;
+        hashMix(ph, static_cast<uint64_t>(party[static_cast<size_t>(i)].aiMode));
+    }
     outParty.menuPartyHash = ph;
 }
 

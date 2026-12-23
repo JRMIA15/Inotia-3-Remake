@@ -22,6 +22,7 @@ struct RgbaImage {
     int height = 0;
     int16_t anchorX = 0;
     int16_t anchorY = 0;
+    bool isAdditive = false;
     std::vector<uint8_t> rgba;
 
     bool valid() const { return width > 0 && height > 0 && !rgba.empty(); }
@@ -95,8 +96,12 @@ public:
         return monsterPacks_[(idx >= 0 && idx < 5) ? idx : 0];
     }
     const RawSpritePack* packByName(const std::string& name) const;
+    const RawSpritePack* packById(uint8_t packId) const;
 
     const RgbaImage& titleBg() const { return titleBg_; }
+    const RgbaImage& titleSheet() const { return titleSheet_; }
+    const RgbaImage& mainMenuSheet() const { return mainMenuSheet_; }
+    const RgbaImage& optionSheet() const { return optionSheet_; }
     const RgbaImage& shadowSprite() const { return shadowSprite_; }
     const RgbaImage& ui0Sheet() const { return ui0_; }
     const RgbaImage& ui1Sheet() const { return ui1_; }
@@ -114,6 +119,8 @@ public:
     bool decodeTile(uint32_t tileChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
     bool decodeFeature(uint32_t featureChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
     bool decodeEffectFrame(uint32_t effectAnimIdx, uint32_t stepIdx, RgbaImage& out) const;
+    bool decodeEffectChunk(uint16_t globalChunkIdx, uint32_t stepIdx, RgbaImage& out, uint8_t packId = 1, bool flipH = false) const;
+    uint32_t effectFrameCount(uint16_t globalChunkIdx, uint8_t packId = 1) const;
     bool decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const;
     bool getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
     bool getPortraitPiece(int sheetIdx, int pieceIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
@@ -134,6 +141,9 @@ private:
     RawSpritePack monsterPacks_[5];
 
     RgbaImage titleBg_;
+    RgbaImage titleSheet_;
+    RgbaImage mainMenuSheet_;
+    RgbaImage optionSheet_;
     RgbaImage shadowSprite_;
     RgbaImage ui0_;
     RgbaImage ui1_;

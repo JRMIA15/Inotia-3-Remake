@@ -99,10 +99,20 @@ public:
     void skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb);
     void setFlag(uint16_t flagId) { flags.insert(flagId); }
     bool hasFlag(uint16_t flagId) const { return flags.count(flagId) > 0; }
+    bool isDbEvent() const { return isDbEvent_; }
 
 private:
     uint32_t cmdCur_ = 0;
     uint32_t cmdEnd_ = 0;
+    bool isDbEvent_ = false;
+    uint8_t activeEventFlags_ = 0;
+    uint16_t lastRepeatableEvId_ = 0xFFFF;
+    int lastRepeatableMapId_ = -1;
+    int lastRepeatableTileX_ = -999;
+    int lastRepeatableTileY_ = -999;
+    int pendingChoiceId_ = -1;
+    int pendingChoiceFocusIdx_ = -1;
+    std::vector<int> choiceSlotIndices_;
     bool hasPendingReg_ = false;
     uint8_t pendingRegType_ = 2;
     uint16_t pendingRegId_ = 0;
@@ -110,7 +120,9 @@ private:
 
     void startEvent(uint16_t evId, uint32_t startCmd0Based, uint32_t cmdCount, uint8_t evFlags,
                     const GameDatabase& db, const EventCallbacks& cb);
+    void markActiveEventCompleteIfOnce();
     void stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, bool skipDialogs);
+    void dispatchPendingChoiceIfIdle(const GameDatabase& db, const EventCallbacks& cb);
     void queueDialogPages(const std::string& raw);
 };
 

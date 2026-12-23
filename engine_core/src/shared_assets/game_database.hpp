@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -167,10 +168,12 @@ struct QuestMetaInfo {
     uint16_t groupId = 0;
     bool isMainQuest = false;
     uint8_t completeType = 0; // 0=talk NPC, 1=collect item, 2=deliver/use item, 3=interact NPC/object, 4=hunt monster, 6=story/travel, 7=event
-    uint8_t flags = 0;        // bit 0x20 = hidden/internal quest
+    uint8_t flags = 0;        // bit 0x01 = repeatable, bit 0x20 = hidden/internal quest
     int16_t beginNpcId = -1;
     int16_t endNpcId = -1;
     int16_t targetMapId = -1;
+    uint16_t linkStart = 0;
+    uint8_t linkCount = 0;
     std::string title;
     std::string summary;
     std::string completeSummary;
@@ -207,6 +210,9 @@ struct MonsterDataInfo {
     int exp = 20;
     int physDmg = 8;
     int physDef = 2;
+    uint8_t attackDelay = 15;
+    uint8_t moveSpeed = 4;
+    uint8_t sightTiles = 6;
     uint8_t packIdx = 0;
     uint16_t animIdx = 0;
     int8_t displayType = 2;
@@ -220,7 +226,7 @@ struct MonsterDataInfo {
 };
 
 struct ClassStarterInfo {
-    int str = 10, dex = 10, vit = 10, intel = 10, men = 10;
+    int str = 10, dex = 10, vit = 10, intel = 10, men = 10, luk = 10;
     uint16_t starterActId = 14;
     uint16_t starterWeaponId = 80;
     uint16_t showcaseHeadId = 0;
@@ -229,9 +235,18 @@ struct ClassStarterInfo {
     uint16_t showcaseOffhandId = 0;
     int portraitIdx = 0;
     std::string name;
+    std::string weaponTypeLabel;
     std::string desc;
     std::array<int16_t, 20> defaultCostume{};
     ClassStarterInfo() { defaultCostume.fill(-1); }
+};
+
+struct EffectInfoData {
+    bool valid = false;
+    uint16_t animChunkIdx = 0;
+    uint8_t flags = 0;
+    int8_t layer = 1;
+    int8_t packId = 1;
 };
 
 struct NpcAbilityData {
@@ -243,6 +258,8 @@ struct NpcAbilityData {
     uint16_t armorId = 0;
     uint16_t weaponId = 0;
     uint16_t offhandId = 0;
+    std::array<uint16_t, 8> equipSlots{};
+    std::vector<std::pair<uint16_t, uint8_t>> skills;
 };
 
 struct ActSkillData {
@@ -255,6 +272,9 @@ struct ActSkillData {
     bool isAoe = false;
     bool isHeal = false;
     bool isMagic = false;
+    bool isProjectile = false;
+    bool triggersShake = false;
+    uint8_t hitCount = 1;
     uint8_t scaleOp = 6;
     int32_t scalePermille = 1000;
     int32_t flatBonus = 0;
@@ -267,6 +287,11 @@ struct ActSkillData {
     uint8_t maxLevel = 15;
     uint8_t stepLevel = 3;
     uint16_t effectId = 0;
+    int16_t castEffectId1 = -1;
+    int16_t castEffectId2 = -1;
+    int16_t castEffectId3 = -1;
+    int16_t castSfxId = -1;
+    int16_t hitEffectId = -1;
     uint16_t buffId = 0;
 };
 
@@ -335,11 +360,18 @@ public:
     BuffEffectSummary evalBuffEffect(uint16_t buffId, int skillLevel = 1) const;
     BuffMetaInfo charStateMeta(uint8_t stateId) const;
     QuestMetaInfo questMeta(uint16_t questId) const;
+    uint16_t questCount() const;
+    bool isQuestReadyToBegin(uint16_t questId, const std::function<uint8_t(uint16_t)>& getQuestState) const;
+    std::vector<uint16_t> questsOfferedByNpc(uint16_t npcId, const std::function<uint8_t(uint16_t)>& getQuestState) const;
+    bool hasQuestOfferedByNpc(uint16_t npcId, const std::function<uint8_t(uint16_t)>& getQuestState) const;
     ClassStarterInfo classStarterInfo(int classId) const;
     MonsterDataInfo monsterStats(uint16_t monId) const;
+    int weaponAttackDelay(uint16_t weaponItemId) const;
     int neededLevelForSkill(uint16_t actId, int targetSkillLevel) const;
     int evalActManaCost(uint16_t actId, int skillLevel = 1) const;
     ActSkillData actSkillMeta(uint16_t actId, int skillLevel = 1) const;
+    EffectInfoData effectInfo(uint16_t effectId) const;
+    uint8_t basicAttackActId(int classId, uint16_t weaponItemId) const;
     QuestRewardInfo questRewards(uint16_t questId) const;
     NpcDataInfo npcInfo(uint16_t npcId) const;
     AnimTypeInfo animTypeInfo(uint16_t animTypeId) const;

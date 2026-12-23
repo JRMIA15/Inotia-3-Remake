@@ -32,6 +32,217 @@ bool GameApp::slotExists(int slot0to3) const {
     return std::filesystem::exists(slotPath(slot0to3), ec) || std::filesystem::exists(legacy, ec);
 }
 
+bool GameApp::anySaveExists() const {
+    for (int i = 0; i < 4; ++i) {
+        if (slotExists(i)) return true;
+    }
+    return false;
+}
+
+void GameApp::clearCombatPools() {
+    for (auto& ef : effectPool_) ef.active = false;
+    for (auto& pf : floatPool_) pf.active = false;
+    for (auto& pr : projectilePool_) pr.active = false;
+    pendingStrike_ = {};
+    lockedTargetMonsterId_ = 0;
+}
+
+void GameApp::spawnProjectile(Vec2 start, uint32_t targetId, int attackerIdx,
+                              uint16_t actId, int skillLv, bool isSkill, int16_t effectId,
+                              Vec2 fallbackDir) {
+    float dx = fallbackDir.x;
+    float dy = fallbackDir.y;
+    if (targetId != 0) {
+        Vec2 targetPos = start;
+        bool found = false;
+        for (const auto& m : monsters_) {
+            if (m.id == targetId && m.alive) { targetPos = m.pos; found = true; break; }
+        }
+        if (!found) return;
+        dx = targetPos.x - start.x;
+        dy = targetPos.y - start.y;
+    }
+    float d = std::sqrt(dx * dx + dy * dy);
+    if (d < 0.001f) { dx = 0.0f; dy = 1.0f; d = 1.0f; }
+    size_t bestIdx = 0;
+    float maxAge = -1.0f;
+    for (size_t i = 0; i < kMaxProjectiles; ++i) {
+        if (!projectilePool_[i].active) { bestIdx = i; break; }
+        if (projectilePool_[i].age > maxAge) { maxAge = projectilePool_[i].age; bestIdx = i; }
+    }
+    const float speed = 240.0f;
+    ActiveProjectile& pr = projectilePool_[bestIdx];
+    pr.active = true;
+    pr.pos = {start.x, start.y - 10.0f};
+    pr.vel = {(dx / d) * speed, (dy / d) * speed};
+    pr.targetMonsterId = targetId;
+    pr.attackerPartyIdx = std::clamp(attackerIdx, 0, 2);
+    pr.actId = actId;
+    pr.skillLv = std::max(1, skillLv);
+    pr.isSkill = isSkill;
+    pr.effectId = effectId;
+    pr.flipH = (dx < 0.0f);
+    pr.age = 0.0f;
+    pr.maxAge = 1.2f;
+}
+
+void GameApp::updateProjectiles(float dt) {
+    for (auto& pr : projectilePool_) {
+        if (!pr.active) continue;
+        pr.age += dt;
+        if (pr.age >= pr.maxAge) { pr.active = false; continue; }
+        Entity* tgt = nullptr;
+        if (pr.targetMonsterId != 0) {
+            for (auto& m : monsters_) {
+                if (m.id == pr.targetMonsterId && m.alive) { tgt = &m; break; }
+            }
+        } else {
+            // Untargeted forward projectile: hit first alive monster within 20px
+            for (auto& m : monsters_) {
+                if (!m.alive) continue;
+                float dx = m.pos.x - pr.pos.x;
+                float dy = (m.pos.y - 10.0f) - pr.pos.y;
+                if (dx * dx + dy * dy <= 20.0f * 20.0f) {
+                    tgt = &m;
+                    pr.targetMonsterId = m.id;
+                    break;
+                }
+            }
+        }
+        if (tgt) {
+            float dx = tgt->pos.x - pr.pos.x;
+            float dy = (tgt->pos.y - 10.0f) - pr.pos.y;
+            float d = std::sqrt(dx * dx + dy * dy);
+            if (d <= 20.0f) {
+                Entity& atk = party_[std::clamp(pr.attackerPartyIdx, 0, 2)];
+                ActSkillData sk = db_.actSkillMeta(pr.actId, pr.skillLv);
+                const int hits = pr.isSkill ? std::clamp<int>(sk.hitCount, 1, 5) : 1;
+                Vec2 hitPos = tgt->pos;
+                for (int h = 0; h < hits; ++h) {
+                    tgt = nullptr;
+                    for (auto& m : monsters_) {
+                        if (m.id == pr.targetMonsterId && m.alive) { tgt = &m; break; }
+                    }
+                    if (!tgt) break;
+                    dealDamageToMonster(atk, *tgt, pr.isSkill ? &sk : nullptr, pr.skillLv);
+                }
+                if (pr.isSkill && tgt && tgt->alive && sk.stunSec > 0.0f) {
+                    tgt->stunTimer = std::max(tgt->stunTimer, sk.stunSec);
+                }
+                if (pr.isSkill && sk.hitEffectId >= 0) {
+                    spawnEffectById(hitPos, sk.hitEffectId, pr.flipH);
+                } else if (pr.effectId >= 0) {
+                    spawnEffectById(hitPos, pr.effectId, pr.flipH);
+                }
+                pr.active = false;
+                continue;
+            }
+            const float speed = 240.0f;
+            pr.vel = {(dx / d) * speed, (dy / d) * speed};
+            pr.flipH = (dx < 0.0f);
+        }
+        pr.pos.x += pr.vel.x * dt;
+        pr.pos.y += pr.vel.y * dt;
+    }
+}
+
+void GameApp::spawnEffectById(Vec2 pos, int16_t effectId, bool flipH) {
+    if (effectId < 0) return;
+    EffectInfoData ei = db_.effectInfo(static_cast<uint16_t>(effectId));
+    if (!ei.valid) return;
+    uint8_t pk = static_cast<uint8_t>(std::max<int8_t>(0, ei.packId));
+    uint32_t fc = sprites_.effectFrameCount(ei.animChunkIdx, pk);
+    if (fc == 0) fc = 1;
+    size_t bestIdx = 0;
+    float maxAge = -1.0f;
+    for (size_t i = 0; i < kMaxActiveEffects; ++i) {
+        if (!effectPool_[i].active) { bestIdx = i; break; }
+        if (effectPool_[i].age > maxAge) { maxAge = effectPool_[i].age; bestIdx = i; }
+    }
+    ActiveEffect& ef = effectPool_[bestIdx];
+    ef.active = true;
+    ef.pos = pos;
+    ef.animChunkIdx = ei.animChunkIdx;
+    ef.packId = pk;
+    ef.layer = (ei.layer == 0) ? 0u : 1u;
+    ef.frameCount = fc;
+    ef.flipH = flipH;
+    ef.age = 0.0f;
+    ef.duration = std::max(0.32f, static_cast<float>(fc) / 14.0f);
+}
+
+void GameApp::spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade) {
+    size_t bestIdx = 0;
+    float minTtl = 1e9f;
+    for (size_t i = 0; i < kMaxFloatNums; ++i) {
+        if (!floatPool_[i].active) { bestIdx = i; break; }
+        if (floatPool_[i].fn.ttl < minTtl) { minTtl = floatPool_[i].fn.ttl; bestIdx = i; }
+    }
+    floatPool_[bestIdx].active = true;
+    floatPool_[bestIdx].fn = {pos, value, crit, heal, ttl, evade};
+}
+
+void GameApp::enterLasielPrologue() {
+    prologueBlockActive_ = true;
+    if (!hasSavedMainHero_) {
+        savedMainHero_ = party_[0];
+        savedHeroEquip_ = inventory_.equipped[0];
+        savedHeroShortcuts_ = inventory_.shortcuts;
+        hasSavedMainHero_ = true;
+    }
+    NpcAbilityData ab = db_.npcAbilityData(283);
+    party_[0].refId = 283;
+    party_[0].name = "Lasiel";
+    party_[0].classId = ab.classId;
+    party_[0].level = ab.level;
+    party_[0].portraitIdx = db_.portraitIconForChar(2, 283, ab.classId);
+    if (ab.hasStats) party_[0].baseStats = {ab.str, ab.dex, ab.vit, ab.intel, ab.men};
+    party_[0].state = CharState::Idle;
+    party_[0].activeSkillActId = 0;
+    party_[0].stateTimer = 0.0f;
+    party_[0].buffs.clear();
+    // Apply Lasiel's authentic prologue equipment & skills from NPCABILITYBASE[283]
+    inventory_.equipped[0] = ab.equipSlots;
+    party_[0].skillLevels.clear();
+    for (const auto& sk : ab.skills) {
+        party_[0].skillLevels[sk.first] = sk.second;
+    }
+    inventory_.shortcuts = {};
+    int scIdx = 0;
+    for (const auto& sk : ab.skills) {
+        ActSkillData meta = db_.actSkillMeta(sk.first, sk.second);
+        if (meta.cooldownSec > 0.0f && scIdx < 4 && sk.first != 23 && sk.first != 25) {
+            inventory_.bindShortcut(scIdx++, 1, sk.first);
+        }
+    }
+    inventory_.bindShortcut(5, 2, 5); // Healing Potion (S)
+    recomputePartyStats();
+    party_[0].hp = party_[0].stats.maxHp;
+    party_[0].mp = party_[0].stats.maxMp;
+}
+
+void GameApp::exitLasielPrologue() {
+    prologueBlockActive_ = false;
+    if (hasSavedMainHero_) {
+        party_[0] = savedMainHero_;
+        inventory_.equipped[0] = savedHeroEquip_;
+        inventory_.shortcuts = savedHeroShortcuts_;
+        party_[0].refId = 0;
+        hasSavedMainHero_ = false;
+    }
+    party_[0].state = CharState::Idle;
+    party_[0].activeSkillActId = 0;
+    party_[0].stateTimer = 0.0f;
+    party_[0].hitstunTimer = 0.0f;
+    party_[0].buffs.clear();
+    activePartyIdx_ = 0;
+    menuCharIdx_ = 0;
+    eventCombatActive_ = false;
+    recomputePartyStats();
+    party_[0].hp = party_[0].stats.maxHp;
+    party_[0].mp = party_[0].stats.maxMp;
+}
+
 bool GameApp::init(const std::string& resDir, const std::string& saveDir,
                    ViewportConfig vp, IAudioSink* audio) {
     resDir_ = resDir;
@@ -40,14 +251,18 @@ bool GameApp::init(const std::string& resDir, const std::string& saveDir,
     audio_ = audio;
 
     if (!db_.load(resDir_)) return false;
+    monsterInfoCache_.clear();
+    cachedNpcBadgeStateHash_ = 0;
+    cachedNpcQuestBadge_.clear();
     sprites_.loadAll(resDir_);
     fonts_.loadLanguage(resDir_, languageId_);
-    map_.loadMap(resDir_, 10, db_, audio_);
+    map_.loadMap(resDir_, 10, db_, nullptr);
     classSelectMap_.loadMap(resDir_, 134, db_, nullptr);
 
     mode_ = AppMode::Title;
     startNewGame(1); // Pre-populate starter hero so demo/title looks alive
     mode_ = AppMode::Title;
+    if (audio_ && !audioMuted_) audio_->playBgm("Title.ogg", true);
     return true;
 }
 
@@ -59,7 +274,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
     EventCallbacks cb;
     cb.onLoadMap = [this](int mapId) {
         cameraOverrideActive_ = false;
-        if (map_.loadMap(resDir_, mapId, db_, audio_)) {
+        if (map_.loadMap(resDir_, mapId, db_, audioMuted_ ? nullptr : audio_)) {
             portalCooldownSec_ = 1.5f;
             pendingSpriteClear_ = true;
             npcs_.clear();
@@ -205,7 +420,8 @@ EventCallbacks GameApp::makeEventCallbacks() {
             e.pos = d;
         };
         if (actorType == 0 || (actorType == 2 && actorId == 283 && prologueBlockActive_)) {
-            faceToward(party_[0], dest);
+            faceToward(party_[activePartyIdx_], dest);
+            if (!cameraOverrideActive_) map_.snapCamera(party_[activePartyIdx_].pos, vp_);
             return;
         }
         for (auto& m : monsters_) if (m.refId == actorId) { faceToward(m, dest); return; }
@@ -327,9 +543,15 @@ EventCallbacks GameApp::makeEventCallbacks() {
     };
     cb.onQuestOp = [this](uint16_t questId, bool complete) {
         quests_.setQuestState(questId, complete ? 2 : 1);
+        if (!complete) {
+            quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+        }
     };
     cb.onSetQuestState = [this](uint16_t questId, uint8_t newState) {
         quests_.setQuestState(questId, newState);
+        if (newState == 1) {
+            quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+        }
     };
     cb.onQuestEvent = [this](uint16_t paramA, uint32_t) {
         quests_.onTalkNpc(paramA, db_);
@@ -384,61 +606,14 @@ EventCallbacks GameApp::makeEventCallbacks() {
         }
     };
     cb.onPrologueBlock = [this](bool enable) {
-        prologueBlockActive_ = enable;
-        if (enable) {
-            if (!hasSavedMainHero_) {
-                savedMainHero_ = party_[0];
-                hasSavedMainHero_ = true;
-            }
-            NpcAbilityData ab = db_.npcAbilityData(283);
-            party_[0].refId = 283;
-            party_[0].name = "Lasiel";
-            party_[0].classId = ab.classId;
-            party_[0].level = ab.level;
-            party_[0].portraitIdx = db_.portraitIconForChar(2, 283, ab.classId);
-            if (ab.hasStats) party_[0].baseStats = {ab.str, ab.dex, ab.vit, ab.intel, ab.men};
-            recomputePartyStats();
-            party_[0].hp = party_[0].stats.maxHp;
-            party_[0].mp = party_[0].stats.maxMp;
-        } else if (hasSavedMainHero_) {
-            party_[0] = savedMainHero_;
-            party_[0].refId = 0;
-            hasSavedMainHero_ = false;
-            activePartyIdx_ = 0;
-            menuCharIdx_ = 0;
-            eventCombatActive_ = false;
-            recomputePartyStats();
-            party_[0].hp = party_[0].stats.maxHp;
-            party_[0].mp = party_[0].stats.maxMp;
-        }
+        if (enable) enterLasielPrologue();
+        else exitLasielPrologue();
     };
     cb.onSwapMainPlayer = [this](uint8_t actorType, uint16_t actorId) {
         if (actorType == 0 && actorId == 0 && hasSavedMainHero_) {
-            party_[0] = savedMainHero_;
-            party_[0].refId = 0;
-            hasSavedMainHero_ = false;
-            prologueBlockActive_ = false;
-            activePartyIdx_ = 0;
-            menuCharIdx_ = 0;
-            eventCombatActive_ = false;
-            recomputePartyStats();
-            party_[0].hp = party_[0].stats.maxHp;
-            party_[0].mp = party_[0].stats.maxMp;
+            exitLasielPrologue();
         } else if (actorType == 2 && actorId == 283) {
-            if (!hasSavedMainHero_) {
-                savedMainHero_ = party_[0];
-                hasSavedMainHero_ = true;
-            }
-            NpcAbilityData ab = db_.npcAbilityData(283);
-            party_[0].refId = 283;
-            party_[0].name = "Lasiel";
-            party_[0].classId = ab.classId;
-            party_[0].level = ab.level;
-            party_[0].portraitIdx = db_.portraitIconForChar(2, 283, ab.classId);
-            if (ab.hasStats) party_[0].baseStats = {ab.str, ab.dex, ab.vit, ab.intel, ab.men};
-            recomputePartyStats();
-            party_[0].hp = party_[0].stats.maxHp;
-            party_[0].mp = party_[0].stats.maxMp;
+            enterLasielPrologue();
         }
     };
     cb.onActorHate = [this](uint8_t, uint16_t, int, int) {
@@ -449,12 +624,16 @@ EventCallbacks GameApp::makeEventCallbacks() {
         Entity& hero = party_[activePartyIdx_];
         hero.hp = std::clamp(hero.hp + deltaHp, 0, hero.stats.maxHp);
     };
-    cb.onPartyBuff = [this](uint16_t buffId, uint8_t) {
+    cb.onPartyBuff = [this](uint16_t buffId, uint8_t level) {
         BuffMetaInfo bm = db_.buffMeta(buffId);
+        uint8_t slv = std::max<uint8_t>(1u, level);
+        BuffEffectSummary eff = db_.evalBuffEffect(buffId, slv);
+        float dur = eff.durationSec > 0.0f ? eff.durationSec : 15.0f;
         for (int i = 0; i < 3; ++i) {
             if (!partyPresent_[i]) continue;
-            party_[i].buffs.push_back({buffId, bm.name, bm.isDebuff, 15.0f, 15.0f});
+            party_[i].buffs.push_back({buffId, slv, bm.name, bm.isDebuff, dur, dur});
         }
+        recomputePartyStats();
     };
     cb.onActorSetLevel = [this](uint8_t, uint16_t, int level) {
         if (level <= 0) return;
@@ -482,7 +661,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
                 }
             }
         }
-        activeEffects_.push_back({pos, effectId, 0.0f, 1.0f});
+        spawnEffectById(pos, static_cast<int16_t>(effectId), false);
     };
     cb.isQuestActive = [this](uint16_t qid) { return quests_.isActive(qid); };
     cb.isQuestCompleted = [this](uint16_t qid) { return quests_.isCompleted(qid); };
@@ -499,6 +678,11 @@ void GameApp::startNewGame(int classId) {
     selectedClassId_ = classId;
     partyPresent_ = {true, false, false};
     activePartyIdx_ = 0;
+    if (map_.mapId() != 10) {
+        map_.loadMap(resDir_, 10, db_, nullptr);
+    }
+    cachedNpcBadgeStateHash_ = 0;
+    cachedNpcQuestBadge_.clear();
 
     ClassStarterInfo ci = db_.classStarterInfo(classId);
     Entity& hero = party_[0];
@@ -539,8 +723,7 @@ void GameApp::startNewGame(int classId) {
     defeatedEventMonsters_.clear();
     npcs_.clear();
     monsters_.clear();
-    activeEffects_.clear();
-    floatNums_.clear();
+    clearCombatPools();
     eventCombatActive_ = false;
     prologueBlockActive_ = false;
     hasSavedMainHero_ = false;
@@ -672,6 +855,10 @@ void GameApp::populateMapEntities(int mapId) {
             m.hp = m.stats.maxHp;
             m.stats.physDmg = ms.physDmg;
             m.stats.physDef = ms.physDef;
+            m.aggroRangePx = static_cast<float>(ms.sightTiles) * 16.0f;
+            m.moveSpeedPx = std::max(16.0f, static_cast<float>(ms.moveSpeed) * 11.0f);
+            m.atkDelaySec = std::max(0.65f, static_cast<float>(ms.attackDelay) / 12.0f);
+            m.aggroed = eventCombatActive_;
             m.pos = map_.collision().findNearestWalkable({sp.x * 16.0f + 8.0f, sp.y * 16.0f + 8.0f});
             m.prevPos = m.pos;
             m.spawnPos = m.pos;
@@ -721,11 +908,12 @@ void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillDat
     const int rawAtk = skill ? (utilCalculate(skill->scaleOp, statAtk, skill->scalePermille) + skill->flatBonus) : statAtk;
     int dmg = computeDamage(rawAtk, def, attacker.stats.critPct, m.stats.evadePct, crit, ev, rngSeed_, attacker.level, m.level);
     if (ev) {
-        if (floatNums_.size() < 32) floatNums_.push_back({{m.pos.x, m.pos.y - 16.0f}, 0, false, false, 0.8f, true});
+        spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, 0, false, false, 0.8f, true);
         return;
     }
     m.hp = std::max(0, m.hp - dmg);
     m.hitstunTimer = 0.14f;
+    m.aggroed = true;
     float kx = m.pos.x - attacker.pos.x;
     float ky = m.pos.y - attacker.pos.y;
     float kd = std::sqrt(kx * kx + ky * ky);
@@ -733,11 +921,18 @@ void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillDat
         m.knockbackVel = {(kx / kd) * 65.0f, (ky / kd) * 65.0f};
     }
     if (crit) map_.triggerShake(0.16f, 2.5f);
-    if (floatNums_.size() >= 32) floatNums_.erase(floatNums_.begin());
-    floatNums_.push_back({{m.pos.x, m.pos.y - 16.0f}, dmg, crit, false, 0.85f, false});
+    spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, dmg, crit, false, 0.85f, false);
     if (m.hp == 0) {
         m.alive = false;
+        m.state = CharState::Dead;
         defeatedEventMonsters_.insert(m.refId);
+        if (audio_ && !audioMuted_) {
+            MonsterDataInfo msi = db_.monsterStats(m.refId);
+            if (msi.sfxDeath > 0) {
+                std::string sfx = db_.sfxFilename(static_cast<int16_t>(msi.sfxDeath));
+                if (!sfx.empty()) audio_->playSfx(sfx);
+            }
+        }
         uint32_t expGain = (m.exp > 0) ? m.exp : 30u;
         attacker.exp += expGain;
         inventory_.gold += 10 + m.level * 5;
@@ -805,37 +1000,91 @@ void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillDat
 bool GameApp::triggerAttack() {
     Entity& hero = party_[activePartyIdx_];
     if (!hero.alive || hero.atkCooldown > 0.0f) return false;
-    hero.atkCooldown = 0.38f;
-    hero.attackAnimTimer = 0.28f;
-    hero.animTimer = 0.0f;
+    uint8_t atkAct = db_.basicAttackActId(hero.classId, inventory_.equipped[activePartyIdx_][6]);
+    ActSkillData basicMeta = db_.actSkillMeta(atkAct, 1);
+    const bool isRanged = basicMeta.isProjectile || hero.classId == 3 || hero.classId == 4 || hero.classId == 5;
+    const float atkRange = isRanged ? 155.0f : 48.0f;
+
     Entity* best = nullptr;
-    float bestScore = 1e9f;
-    for (auto& m : monsters_) {
-        if (!m.alive) continue;
-        float dx = m.pos.x - hero.pos.x;
-        float dy = m.pos.y - hero.pos.y;
-        float dSq = dx * dx + dy * dy;
-        if (dSq > 42.0f * 42.0f) continue;
-        bool inFront = (hero.facing == 0 && dy >= -6.0f) || (hero.facing == 2 && dy <= 6.0f) ||
-                       (hero.facing == 1 && dx <= 6.0f) || (hero.facing == 3 && dx >= -6.0f);
-        float score = dSq - (inFront ? 225.0f : 0.0f);
-        if (score < bestScore) { bestScore = score; best = &m; }
+    if (lockedTargetMonsterId_ != 0) {
+        for (auto& m : monsters_) {
+            if (!m.alive || m.id != lockedTargetMonsterId_) continue;
+            float dx = m.pos.x - hero.pos.x;
+            float dy = m.pos.y - hero.pos.y;
+            if (dx * dx + dy * dy <= 165.0f * 165.0f) { best = &m; break; }
+        }
     }
+    if (!best) {
+        float bestScore = 1e9f;
+        for (auto& m : monsters_) {
+            if (!m.alive) continue;
+            float dx = m.pos.x - hero.pos.x;
+            float dy = m.pos.y - hero.pos.y;
+            float dSq = dx * dx + dy * dy;
+            if (dSq > 165.0f * 165.0f) continue;
+            bool inFront = (hero.facing == 0 && dy >= -6.0f) || (hero.facing == 2 && dy <= 6.0f) ||
+                           (hero.facing == 1 && dx <= 6.0f) || (hero.facing == 3 && dx >= -6.0f);
+            float score = dSq - (inFront ? 225.0f : 0.0f);
+            if (score < bestScore) { bestScore = score; best = &m; }
+        }
+    }
+    if (best) {
+        lockedTargetMonsterId_ = best->id;
+        float dx = best->pos.x - hero.pos.x;
+        float dy = best->pos.y - hero.pos.y;
+        if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
+        else hero.facing = (dy < 0.0f) ? 2 : 0;
+        if (dx * dx + dy * dy > atkRange * atkRange) {
+            return false; // Target locked; auto-engage in tick() walks closer
+        }
+    }
+
+    bool isDoubleAtk = false;
+    if (!isRanged && (hero.classId == 0 || hero.classId == 2)) {
+        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+        if ((rngSeed_ % 100u) < 15u) {
+            atkAct = 11;
+            isDoubleAtk = true;
+        }
+    }
+    AnimTypeInfo ai = db_.resolveAnimDefForChar(0, atkAct, hero.classId,
+                                                inventory_.equipped[activePartyIdx_][6],
+                                                inventory_.equipped[activePartyIdx_][7], 4, 0, 0);
+    static const uint8_t kDirFrame[4] = {0, 1, 2, 1};
+    uint32_t fc = ai.valid ? sprites_.characters().animationFrameCount(
+        static_cast<uint16_t>(ai.animBaseChunk + kDirFrame[hero.facing & 3]), true) : 3u;
+    if (fc == 0) fc = 3u;
+    const float animDur = std::max(0.24f, static_cast<float>(fc) / 12.0f);
+    const int wDelay = db_.weaponAttackDelay(inventory_.equipped[activePartyIdx_][6]);
+    hero.atkCooldown = std::max(0.32f, static_cast<float>(wDelay) / 15.0f);
+    hero.attackAnimTimer = animDur;
+    hero.state = CharState::Attack;
+    hero.activeSkillActId = atkAct;
+    hero.stateTimer = animDur;
+    hero.animTimer = 0.0f;
     if (!best) return false;
-    float dx = best->pos.x - hero.pos.x;
-    float dy = best->pos.y - hero.pos.y;
-    if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
-    else hero.facing = (dy < 0.0f) ? 2 : 0;
-    dealDamageToMonster(hero, *best, nullptr, 1);
+    pendingStrike_ = {true, activePartyIdx_, best->id, atkAct, 1, false, isDoubleAtk, animDur * 0.35f};
     return true;
 }
 
 bool GameApp::interactNearestNpc() {
     const Entity& hero = party_[activePartyIdx_];
-    for (const auto& n : npcs_) {
+    Entity* bestNpc = nullptr;
+    float bestScore = 1e9f;
+    for (auto& n : npcs_) {
         float dx = n.pos.x - hero.pos.x;
         float dy = n.pos.y - hero.pos.y;
-        if (dx * dx + dy * dy > 38.0f * 38.0f) continue;
+        float dSq = dx * dx + dy * dy;
+        if (dSq > 36.0f * 36.0f) continue;
+        bool inFront = (hero.facing == 0 && dy >= -6.0f) || (hero.facing == 2 && dy <= 6.0f) ||
+                       (hero.facing == 1 && dx <= 6.0f) || (hero.facing == 3 && dx >= -6.0f);
+        float score = dSq - (inFront ? 225.0f : 0.0f);
+        if (score < bestScore) { bestScore = score; bestNpc = &n; }
+    }
+    if (!bestNpc) return false;
+    Entity& n = *bestNpc;
+    n.facing = hero.facing ^ 2; // Turn NPC toward hero during dialogue
+    {
 
         auto cb = makeEventCallbacks();
         int htx = static_cast<int>(std::floor(hero.pos.x / 16.0f));
@@ -852,22 +1101,49 @@ bool GameApp::interactNearestNpc() {
         }
 
         quests_.onTalkNpc(n.refId, db_);
+        quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
         for (size_t i = 0; i < quests_.active.size(); ++i) {
             uint16_t qid = quests_.active[i].questId;
             QuestMetaInfo meta = db_.questMeta(qid);
             if (quests_.canTurnIn(qid) && (meta.endNpcId == static_cast<int16_t>(n.refId) || meta.endNpcId < 0)) {
                 QuestRewardInfo rw;
                 if (quests_.turnInQuest(qid, db_, rw)) {
+                    if (meta.completeType == 1 || meta.completeType == 2) {
+                        for (const auto& obj : meta.objectives) {
+                            const int req = obj.requiredCount > 0 ? static_cast<int>(obj.requiredCount) : 1;
+                            inventory_.removeItem(obj.targetId, req);
+                        }
+                    }
                     party_[activePartyIdx_].exp += static_cast<uint32_t>(rw.exp);
                     inventory_.gold += rw.gold;
                     for (const auto& it : rw.items) inventory_.addItem(it.first, it.second);
                     if (rw.nextQuestId > 0) quests_.acceptQuest(rw.nextQuestId);
-                    events_.startCutscene(n.name, "Quest complete! Reward: +" + std::to_string(rw.gold) + "G, +" +
-                                          std::to_string(rw.exp) + " EXP.", true, 2, n.refId);
+                    quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+                    std::string msg = meta.completeSummary;
+                    if (!msg.empty()) msg += "\n";
+                    msg += "Reward: +" + std::to_string(rw.gold) + "G, +" + std::to_string(rw.exp) + " EXP.";
+                    events_.startCutscene(n.name, msg, true, 2, n.refId);
                     mode_ = AppMode::Cutscene;
                     return true;
                 }
             }
+        }
+
+        // 1:1 with QUESTSYSTEM_IsReadyToBegin @0x9a7c8: offer available quests from beginNpcId
+        auto offered = db_.questsOfferedByNpc(n.refId, [this](uint16_t q) { return quests_.questState(q); });
+        if (!offered.empty()) {
+            const uint16_t qid = offered.front();
+            QuestMetaInfo meta = db_.questMeta(qid);
+            quests_.acceptQuest(qid);
+            quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_);
+            std::string msg = meta.title;
+            if (!meta.summary.empty()) {
+                if (!msg.empty()) msg += "\n";
+                msg += meta.summary;
+            }
+            events_.startCutscene(n.name, msg, true, 2, n.refId);
+            mode_ = AppMode::Cutscene;
+            return true;
         }
 
         events_.startCutscene(n.name, "Stay vigilant, traveler. Carnia needs brave heroes.", true, 2, n.refId);
@@ -892,10 +1168,31 @@ bool GameApp::castShortcutSlot(int slot0to5) {
         ActSkillData sk = db_.actSkillMeta(sc.id, slv);
         if (hero.mp < sk.mpCost) return false;
         hero.mp -= sk.mpCost;
-        hero.attackAnimTimer = 0.30f;
+        AnimTypeInfo ai = db_.resolveAnimDefForChar(0, static_cast<uint8_t>(sc.id), hero.classId,
+                                                    inventory_.equipped[activePartyIdx_][6],
+                                                    inventory_.equipped[activePartyIdx_][7], 4, 0, 0);
+        static const uint8_t kDirFrame[4] = {0, 1, 2, 1};
+        uint32_t fc = ai.valid ? sprites_.characters().animationFrameCount(
+            static_cast<uint16_t>(ai.animBaseChunk + kDirFrame[hero.facing & 3]), true) : 4u;
+        if (fc == 0) fc = 4u;
+        const float animDur = std::max(0.28f, static_cast<float>(fc) / 12.0f);
+        hero.state = CharState::SkillCast;
+        hero.activeSkillActId = sc.id;
+        hero.stateTimer = animDur;
+        hero.attackAnimTimer = animDur;
         hero.animTimer = 0.0f;
         sc.cooldownSec = sk.cooldownSec;
         sc.maxCooldownSec = sk.cooldownSec;
+        // 1:1 CHAR_ProcessAction @0x7e9b0: caster VFX & SFX
+        const bool hFlip = (hero.facing == 1);
+        if (sk.castEffectId1 >= 0) spawnEffectById(hero.pos, sk.castEffectId1, hFlip);
+        if (sk.castEffectId2 >= 0) spawnEffectById(hero.pos, sk.castEffectId2, hFlip);
+        if (sk.castEffectId3 >= 0) spawnEffectById(hero.pos, sk.castEffectId3, hFlip);
+        if (sk.castSfxId >= 0 && audio_ && !audioMuted_) {
+            std::string sfx = db_.sfxFilename(sk.castSfxId);
+            if (!sfx.empty()) audio_->playSfx(sfx);
+        }
+        if (sk.triggersShake) map_.triggerShake(0.20f, 2.5f);
         if (sk.buffId > 0 && sk.buffTargetSelf) {
             BuffMetaInfo bm = db_.buffMeta(sk.buffId);
             float dur = sk.buffDurationSec > 0.0f ? sk.buffDurationSec : 15.0f;
@@ -927,50 +1224,94 @@ bool GameApp::castShortcutSlot(int slot0to5) {
             Entity& tgt = party_[targetIdx];
             int heal = std::max(40, static_cast<int>(utilCalculate(6, hero.stats.magDmg, sk.healPermille > 0 ? sk.healPermille : 1500)) + sk.healFlat);
             tgt.hp = std::min(tgt.stats.maxHp, tgt.hp + heal);
-            if (floatNums_.size() >= 32) floatNums_.erase(floatNums_.begin());
-            floatNums_.push_back({{tgt.pos.x, tgt.pos.y - 18.0f}, heal, false, true, 0.85f, false});
-            if (activeEffects_.size() < 24) activeEffects_.push_back({tgt.pos, sk.effectId, 0.0f, 0.45f});
+            spawnFloatNum({tgt.pos.x, tgt.pos.y - 18.0f}, heal, false, true, 0.85f, false);
+            spawnEffectById(tgt.pos, sk.hitEffectId >= 0 ? sk.hitEffectId : static_cast<int16_t>(43), false);
             return true;
         }
         bool hitAny = false;
         float rSq = sk.rangePx * sk.rangePx;
-        Entity* nearest = nullptr;
+        std::vector<uint32_t> targetIds;
+        uint32_t nearestId = 0;
         float nearestDSq = rSq + 1.0f;
-        for (auto& m : monsters_) {
+        for (const auto& m : monsters_) {
             if (!m.alive) continue;
             float dx = m.pos.x - hero.pos.x;
             float dy = m.pos.y - hero.pos.y;
             float dSq = dx * dx + dy * dy;
             if (dSq > rSq) continue;
             if (!sk.isAoe) {
-                if (dSq < nearestDSq) { nearestDSq = dSq; nearest = &m; }
+                if (dSq < nearestDSq) { nearestDSq = dSq; nearestId = m.id; }
                 continue;
             }
-            if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
-            else hero.facing = (dy < 0.0f) ? 2 : 0;
-            dealDamageToMonster(hero, m, &sk, slv);
-            if (m.alive && sk.stunSec > 0.0f) m.stunTimer = std::max(m.stunTimer, sk.stunSec);
-            if (activeEffects_.size() < 24) activeEffects_.push_back({m.pos, sk.effectId, 0.0f, 0.40f});
-            hitAny = true;
+            targetIds.push_back(m.id);
         }
-        if (!sk.isAoe && nearest) {
-            float dx = nearest->pos.x - hero.pos.x;
-            float dy = nearest->pos.y - hero.pos.y;
-            if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
-            else hero.facing = (dy < 0.0f) ? 2 : 0;
-            dealDamageToMonster(hero, *nearest, &sk, slv);
-            if (nearest->alive && sk.stunSec > 0.0f) nearest->stunTimer = std::max(nearest->stunTimer, sk.stunSec);
-            if (activeEffects_.size() < 24) activeEffects_.push_back({nearest->pos, sk.effectId, 0.0f, 0.40f});
-            hitAny = true;
+        auto findMonsterById = [&](uint32_t id) -> Entity* {
+            for (auto& m : monsters_) if (m.id == id) return &m;
+            return nullptr;
+        };
+        const int hits = std::clamp<int>(sk.hitCount, 1, 5);
+        if (sk.isAoe) {
+            for (uint32_t tid : targetIds) {
+                if (mode_ != AppMode::Gameplay) break;
+                Entity* mp = findMonsterById(tid);
+                if (!mp || !mp->alive) continue;
+                float dx = mp->pos.x - hero.pos.x;
+                float dy = mp->pos.y - hero.pos.y;
+                if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
+                else hero.facing = (dy < 0.0f) ? 2 : 0;
+                Vec2 hitPos = mp->pos;
+                for (int h = 0; h < hits; ++h) {
+                    mp = findMonsterById(tid);
+                    if (!mp || !mp->alive) break;
+                    dealDamageToMonster(hero, *mp, &sk, slv);
+                }
+                mp = findMonsterById(tid);
+                if (mp && mp->alive && sk.stunSec > 0.0f) mp->stunTimer = std::max(mp->stunTimer, sk.stunSec);
+                if (sk.hitEffectId >= 0) spawnEffectById(hitPos, sk.hitEffectId, hFlip);
+                hitAny = true;
+            }
+        } else if (nearestId != 0) {
+            lockedTargetMonsterId_ = nearestId;
+            Entity* mp = findMonsterById(nearestId);
+            if (mp && mp->alive) {
+                float dx = mp->pos.x - hero.pos.x;
+                float dy = mp->pos.y - hero.pos.y;
+                if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
+                else hero.facing = (dy < 0.0f) ? 2 : 0;
+                if (sk.isProjectile) {
+                    int16_t projEff = (sk.castEffectId3 >= 0) ? sk.castEffectId3 : ((sk.isMagic) ? static_cast<int16_t>(40) : static_cast<int16_t>(47));
+                    spawnProjectile(hero.pos, nearestId, activePartyIdx_, sc.id, slv, true, projEff);
+                    hitAny = true;
+                } else {
+                    Vec2 hitPos = mp->pos;
+                    for (int h = 0; h < hits; ++h) {
+                        mp = findMonsterById(nearestId);
+                        if (!mp || !mp->alive) break;
+                        dealDamageToMonster(hero, *mp, &sk, slv);
+                    }
+                    mp = findMonsterById(nearestId);
+                    if (mp && mp->alive && sk.stunSec > 0.0f) mp->stunTimer = std::max(mp->stunTimer, sk.stunSec);
+                    if (sk.hitEffectId >= 0) spawnEffectById(hitPos, sk.hitEffectId, hFlip);
+                    hitAny = true;
+                }
+            }
         }
         if (sk.isAoe && hitAny) map_.triggerShake(0.18f, 2.5f);
-        if (!hitAny && activeEffects_.size() < 24) {
-            activeEffects_.push_back({hero.pos, sk.effectId, 0.0f, 0.35f});
+        if (!hitAny && sk.isProjectile) {
+            int16_t projEff = (sk.castEffectId3 >= 0) ? sk.castEffectId3 : ((sk.isMagic) ? static_cast<int16_t>(40) : static_cast<int16_t>(47));
+            Vec2 dir = (hero.facing == 1) ? Vec2{-1.0f, 0.0f} : (hero.facing == 3 ? Vec2{1.0f, 0.0f} : (hero.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
+            spawnProjectile(hero.pos, 0, activePartyIdx_, sc.id, slv, true, projEff, dir);
+        }
+        if (!hitAny && sk.hitEffectId >= 0) {
+            spawnEffectById(hero.pos, sk.hitEffectId, hFlip);
+        } else if (!hitAny && sk.effectId > 0 && sk.castEffectId1 < 0 && sk.castEffectId2 < 0 && sk.castEffectId3 < 0) {
+            spawnEffectById(hero.pos, static_cast<int16_t>(sk.effectId), hFlip);
         }
         return true;
     }
     if (sc.kind == 2) {
         if (!inventory_.removeItem(sc.id, 1)) return false;
+        quests_.onItemChanged(sc.id, inventory_.itemCount(sc.id), db_);
         ItemRecoverInfo ri = db_.itemRecoverInfo(sc.id);
         int amount = (ri.minVal > 0) ? static_cast<int>(ri.minVal) : 120;
         if (ri.type == 2) {
@@ -981,8 +1322,7 @@ bool GameApp::castShortcutSlot(int slot0to5) {
         } else {
             hero.hp = std::min(hero.stats.maxHp, hero.hp + amount);
         }
-        if (floatNums_.size() >= 32) floatNums_.erase(floatNums_.begin());
-        floatNums_.push_back({{hero.pos.x, hero.pos.y - 18.0f}, amount, false, true, 0.85f, false});
+        spawnFloatNum({hero.pos.x, hero.pos.y - 18.0f}, amount, false, true, 0.85f, false);
         sc.cooldownSec = 1.0f;
         sc.maxCooldownSec = 1.0f;
         return true;
@@ -1011,6 +1351,7 @@ bool GameApp::useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx) {
         return true;
     }
     if (inventory_.removeItem(itemId, 1)) {
+        quests_.onItemChanged(itemId, inventory_.itemCount(itemId), db_);
         Entity& target = party_[targetPartyIdx];
         ItemRecoverInfo ri = db_.itemRecoverInfo(itemId);
         int amount = (ri.minVal > 0) ? static_cast<int>(ri.minVal) : 120;
@@ -1021,8 +1362,7 @@ bool GameApp::useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx) {
         } else {
             target.hp = std::min(target.stats.maxHp, target.hp + amount);
         }
-        if (floatNums_.size() >= 32) floatNums_.erase(floatNums_.begin());
-        floatNums_.push_back({{target.pos.x, target.pos.y - 18.0f}, amount, false, true, 0.85f, false});
+        spawnFloatNum({target.pos.x, target.pos.y - 18.0f}, amount, false, true, 0.85f, false);
         quests_.onItemChanged(itemId, inventory_.itemCount(itemId), db_);
         return true;
     }
@@ -1104,26 +1444,64 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
     const bool backJust = input.back && !prevBack_;
     const bool menuJust = input.menu && !prevMenu_;
     const bool pageJust = input.pageToggle && !prevPageToggle_;
+    const bool prevTabJust = input.prevTab && !prevTab_;
+    const bool autoBattleJust = input.autoBattleToggle && !prevAutoBattleToggle_;
     const bool cycleJust = input.cycleParty && !prevCycleParty_;
     prevAttack_ = input.attack;
     prevBack_ = input.back;
     prevMenu_ = input.menu;
     prevPageToggle_ = input.pageToggle;
+    prevTab_ = input.prevTab;
+    prevAutoBattleToggle_ = input.autoBattleToggle;
     prevCycleParty_ = input.cycleParty;
 
     if (mode_ == AppMode::Title) {
-        if (attackJust || input.touchJustPressed) mode_ = AppMode::ClassSelect;
+        if (pauseNavCooldown_ > 0.0f) pauseNavCooldown_ = std::max(0.0f, pauseNavCooldown_ - dt);
+        if (titleSavePickerOpen_) {
+            if (backJust) { titleSavePickerOpen_ = false; return; }
+            if (pauseNavCooldown_ <= 0.0f) {
+                if (input.moveY < -0.5f) { titleSaveSlot_ = (titleSaveSlot_ + 3) % 4; pauseNavCooldown_ = 0.16f; }
+                else if (input.moveY > 0.5f) { titleSaveSlot_ = (titleSaveSlot_ + 1) % 4; pauseNavCooldown_ = 0.16f; }
+            }
+            if (attackJust && slotExists(titleSaveSlot_)) {
+                if (loadSlot(titleSaveSlot_)) {
+                    titleSavePickerOpen_ = false;
+                }
+            }
+            return;
+        }
+        if (pauseNavCooldown_ <= 0.0f && (input.moveY < -0.5f || input.moveY > 0.5f)) {
+            if (anySaveExists()) {
+                titleCursor_ = (titleCursor_ == 0) ? 1 : 0;
+            } else {
+                titleCursor_ = 0;
+            }
+            pauseNavCooldown_ = 0.18f;
+        }
+        if (attackJust || input.touchJustPressed) {
+            if (titleCursor_ == 1 && anySaveExists()) {
+                titleSavePickerOpen_ = true;
+                titleSaveSlot_ = 0;
+                for (int i = 0; i < 4; ++i) {
+                    if (slotExists(i)) { titleSaveSlot_ = i; break; }
+                }
+            } else {
+                selectedClassId_ = 0;
+                mode_ = AppMode::ClassSelect;
+            }
+        }
         return;
     }
     if (mode_ == AppMode::ClassSelect) {
         if (backJust) {
+            titleSavePickerOpen_ = false;
             mode_ = AppMode::Title;
             return;
         }
-        if (input.moveX < -0.5f && portalCooldownSec_ <= 0.0f) {
+        if ((input.moveX < -0.5f && portalCooldownSec_ <= 0.0f) || prevTabJust) {
             selectClass(selectedClassId_ - 1);
             portalCooldownSec_ = 0.2f;
-        } else if (input.moveX > 0.5f && portalCooldownSec_ <= 0.0f) {
+        } else if ((input.moveX > 0.5f && portalCooldownSec_ <= 0.0f) || pageJust) {
             selectClass(selectedClassId_ + 1);
             portalCooldownSec_ = 0.2f;
         }
@@ -1152,6 +1530,12 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         }
         if (pageJust) {
             pauseTab_ = (pauseTab_ + 1) % 6;
+            pauseCursor_ = 0;
+            pauseDetailOpen_ = false;
+            pauseQuestScroll_ = 0;
+        }
+        if (prevTabJust) {
+            pauseTab_ = (pauseTab_ + 5) % 6;
             pauseCursor_ = 0;
             pauseDetailOpen_ = false;
             pauseQuestScroll_ = 0;
@@ -1220,6 +1604,15 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     pauseQuestScroll_ = std::min(12, pauseQuestScroll_ + 1);
                     pauseNavCooldown_ = 0.12f;
                 }
+            } else if (pauseTab_ == 4 && !pauseDetailOpen_ && (input.moveX < -0.5f || input.moveX > 0.5f)) {
+                pauseQuestShowCompleted_ = !pauseQuestShowCompleted_;
+                pauseCursor_ = 0;
+                pauseNavCooldown_ = 0.18f;
+            } else if (pauseTab_ == 3 && (input.moveX < -0.5f || input.moveX > 0.5f) &&
+                       pauseCursor_ >= 0 && pauseCursor_ < 3 && partyPresent_[pauseCursor_]) {
+                int m = (static_cast<int>(party_[pauseCursor_].aiMode) + (input.moveX > 0.5f ? 1 : 3)) % 4;
+                party_[pauseCursor_].aiMode = static_cast<PartyAiMode>(m);
+                pauseNavCooldown_ = 0.18f;
             } else if (pauseTab_ == 5 && (pauseCursor_ == 0 || pauseCursor_ == 1) &&
                        (input.moveX < -0.5f || input.moveX > 0.5f)) {
                 pauseSaveSlot_ = (pauseSaveSlot_ + (input.moveX > 0.5f ? 1 : 3)) % 4;
@@ -1250,8 +1643,11 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         else if (pauseTab_ == 1) pauseCursor_ = std::clamp(pauseCursor_, 0, pauseDetailOpen_ ? std::max(0, static_cast<int>(inventory_.bag.size()) - 1) : 7);
         else if (pauseTab_ == 2) pauseCursor_ = std::clamp(pauseCursor_, 0, std::max(0, std::min(7, static_cast<int>(db_.activeSkillsForClass(static_cast<uint8_t>(party_[ci].classId)).size()) - 1)));
         else if (pauseTab_ == 3) pauseCursor_ = std::clamp(pauseCursor_, 0, 2);
-        else if (pauseTab_ == 4) pauseCursor_ = std::clamp(pauseCursor_, 0, std::max(0, static_cast<int>(quests_.active.size()) - 1));
-        else if (pauseTab_ == 5) pauseCursor_ = std::clamp(pauseCursor_, 0, 5);
+        else if (pauseTab_ == 4) {
+            size_t qCount = pauseQuestShowCompleted_ ? quests_.completed.size() : quests_.active.size();
+            pauseCursor_ = std::clamp(pauseCursor_, 0, std::max(0, static_cast<int>(qCount) - 1));
+        }
+        else if (pauseTab_ == 5) pauseCursor_ = std::clamp(pauseCursor_, 0, 7);
 
         if (attackJust) {
             if (pauseTab_ == 0) {
@@ -1310,7 +1706,8 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     recomputePartyStats();
                 }
             } else if (pauseTab_ == 4) {
-                if (!quests_.active.empty()) {
+                size_t qCount = pauseQuestShowCompleted_ ? quests_.completed.size() : quests_.active.size();
+                if (qCount > 0) {
                     pauseDetailOpen_ = !pauseDetailOpen_;
                     pauseQuestScroll_ = 0;
                 }
@@ -1328,10 +1725,14 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     eventTipToast_ = "Speed " + std::to_string(gameSpeed_) + "x";
                     eventTipTimer_ = 1.5f;
                 } else if (pauseCursor_ == 3) {
+                    pauseDisplayCycleRequested_ = true;
+                    eventTipToast_ = "Display scale cycled";
+                    eventTipTimer_ = 1.5f;
+                } else if (pauseCursor_ == 4) {
                     setLanguage((languageId_ + 1) % 2);
                     eventTipToast_ = (languageId_ == 0) ? "Language: English" : "Language: Francais";
                     eventTipTimer_ = 1.5f;
-                } else if (pauseCursor_ == 4) {
+                } else if (pauseCursor_ == 5) {
                     audioMuted_ = !audioMuted_;
                     if (audio_) {
                         if (audioMuted_) audio_->stopBgm();
@@ -1345,9 +1746,16 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     }
                     eventTipToast_ = audioMuted_ ? "Audio: OFF" : "Audio: ON";
                     eventTipTimer_ = 1.5f;
-                } else if (pauseCursor_ == 5) {
+                } else if (pauseCursor_ == 6) {
+                    pauseHelpRequested_ = true;
+                    eventTipToast_ = "Opened Help Guide on 2nd Screen";
+                    eventTipTimer_ = 1.8f;
+                } else if (pauseCursor_ == 7) {
                     pauseDetailOpen_ = false;
+                    titleSavePickerOpen_ = false;
+                    titleCursor_ = 0;
                     mode_ = AppMode::Title;
+                    if (audio_ && !audioMuted_) audio_->playBgm("Title.ogg", true);
                 }
             }
         }
@@ -1372,11 +1780,10 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
             if (m.actorActionTimer > 0.0f) m.actorActionTimer = std::max(0.0f, m.actorActionTimer - dt);
             m.animTimer += dt;
         }
-        for (size_t i = 0; i < activeEffects_.size();) {
-            activeEffects_[i].age += dt;
-            if (activeEffects_[i].age >= activeEffects_[i].duration)
-                activeEffects_.erase(activeEffects_.begin() + static_cast<long>(i));
-            else ++i;
+        for (auto& ef : effectPool_) {
+            if (!ef.active) continue;
+            ef.age += dt;
+            if (ef.age >= ef.duration) ef.active = false;
         }
         if (!events_.choices.empty()) {
             const int nChoices = static_cast<int>(events_.choices.size());
@@ -1408,6 +1815,11 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         mode_ = AppMode::PauseMenu;
         return;
     }
+    if (autoBattleJust) {
+        autoBattleEnabled_ = !autoBattleEnabled_;
+        eventTipToast_ = autoBattleEnabled_ ? "Auto-Battle: ON" : "Auto-Battle: OFF";
+        eventTipTimer_ = 1.6f;
+    }
 
     // Tick timed active buffs on party members
     for (int i = 0; i < 3; ++i) {
@@ -1419,7 +1831,7 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     buffs.end());
     }
 
-    if (input.cycleParty) {
+    if (cycleJust) {
         for (int step = 1; step <= 3; ++step) {
             int next = (activePartyIdx_ + step) % 3;
             if (partyPresent_[next]) { activePartyIdx_ = next; break; }
@@ -1429,8 +1841,46 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
     Entity& hero = party_[activePartyIdx_];
     hero.prevPos = hero.pos;
     if (hero.atkCooldown > 0.0f) hero.atkCooldown = std::max(0.0f, hero.atkCooldown - dt);
+    if (hero.stateTimer > 0.0f) {
+        hero.stateTimer = std::max(0.0f, hero.stateTimer - dt);
+        if (hero.stateTimer <= 0.0f &&
+            (hero.state == CharState::Attack || hero.state == CharState::SkillCast ||
+             hero.state == CharState::SkillChannel || hero.state == CharState::Hitstun)) {
+            hero.state = CharState::Idle;
+            hero.activeSkillActId = 0;
+        }
+    }
 
-    if (std::abs(input.moveX) > 0.15f || std::abs(input.moveY) > 0.15f) {
+    if (pendingStrike_.active) {
+        pendingStrike_.timer -= dt;
+        if (pendingStrike_.timer <= 0.0f) {
+            PendingStrike ps = pendingStrike_;
+            pendingStrike_.active = false;
+            Entity& atk = party_[std::clamp(ps.attackerPartyIdx, 0, 2)];
+            ActSkillData meta = db_.actSkillMeta(ps.actId, ps.skillLv);
+            if (meta.isProjectile) {
+                int16_t projEff = (meta.castEffectId3 >= 0) ? meta.castEffectId3
+                                : ((atk.classId == 4 || atk.classId == 5) ? static_cast<int16_t>(40) : static_cast<int16_t>(47));
+                spawnProjectile(atk.pos, ps.targetMonsterId, ps.attackerPartyIdx, ps.actId, ps.skillLv, ps.isSkill, projEff);
+            } else {
+                for (auto& m : monsters_) {
+                    if (m.id == ps.targetMonsterId && m.alive) {
+                        dealDamageToMonster(atk, m, ps.isSkill ? &meta : nullptr, ps.skillLv);
+                        if (ps.isDoubleAtk && m.alive) {
+                            dealDamageToMonster(atk, m, nullptr, 1);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    updateProjectiles(dt);
+
+    const bool moveLocked = (hero.state == CharState::SkillCast || hero.state == CharState::Hitstun ||
+                             hero.state == CharState::Dead || hero.state == CharState::EventPose);
+    const bool manualMove = (std::abs(input.moveX) > 0.15f || std::abs(input.moveY) > 0.15f);
+    if (!moveLocked && manualMove) {
         float mx = input.moveX;
         float my = input.moveY;
         const float mag = std::sqrt(mx * mx + my * my);
@@ -1440,6 +1890,87 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         // 1:1 libgame.so facing: 0=DOWN, 1=LEFT, 2=UP, 3=RIGHT
         if (std::abs(mx) > std::abs(my)) hero.facing = (mx < 0.0f) ? 1 : 3;
         else hero.facing = (my < 0.0f) ? 2 : 0;
+        if (hero.state != CharState::Attack) hero.state = CharState::Walk;
+        if (lockedTargetMonsterId_ != 0) {
+            bool keep = false;
+            for (const auto& m : monsters_) {
+                if (m.id == lockedTargetMonsterId_ && m.alive) {
+                    float dx = m.pos.x - hero.pos.x;
+                    float dy = m.pos.y - hero.pos.y;
+                    if (dx * dx + dy * dy <= 180.0f * 180.0f) keep = true;
+                    break;
+                }
+            }
+            if (!keep) lockedTargetMonsterId_ = 0;
+        }
+    } else if (!moveLocked && !manualMove && lockedTargetMonsterId_ != 0) {
+        Entity* lockTgt = nullptr;
+        for (auto& m : monsters_) {
+            if (m.id == lockedTargetMonsterId_ && m.alive) { lockTgt = &m; break; }
+        }
+        if (lockTgt) {
+            float dx = lockTgt->pos.x - hero.pos.x;
+            float dy = lockTgt->pos.y - hero.pos.y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= 175.0f * 175.0f) {
+                const bool isRanged = (hero.classId == 3 || hero.classId == 4 || hero.classId == 5);
+                const float desiredRange = isRanged ? 140.0f : 40.0f;
+                if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
+                else hero.facing = (dy < 0.0f) ? 2 : 0;
+                if (d2 > desiredRange * desiredRange) {
+                    float d = std::sqrt(d2);
+                    hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * hero.moveSpeed * dt, (dy / d) * hero.moveSpeed * dt});
+                    if (hero.state != CharState::Attack) hero.state = CharState::Walk;
+                } else if (hero.atkCooldown <= 0.0f) {
+                    triggerAttack();
+                }
+            } else {
+                lockedTargetMonsterId_ = 0;
+            }
+        } else {
+            lockedTargetMonsterId_ = 0;
+        }
+    } else if (!moveLocked && autoBattleEnabled_) {
+        // Player Auto-Battle AI: detect nearest monster within 160px
+        Entity* autoTgt = nullptr;
+        float bestDSq = 160.0f * 160.0f;
+        for (auto& m : monsters_) {
+            if (!m.alive) continue;
+            float dx = m.pos.x - hero.pos.x;
+            float dy = m.pos.y - hero.pos.y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < bestDSq) { bestDSq = d2; autoTgt = &m; }
+        }
+        if (autoTgt) {
+            const bool isRanged = (hero.classId == 3 || hero.classId == 4 || hero.classId == 5);
+            const float desiredRange = isRanged ? 105.0f : 34.0f;
+            float dx = autoTgt->pos.x - hero.pos.x;
+            float dy = autoTgt->pos.y - hero.pos.y;
+            float d2 = dx * dx + dy * dy;
+            if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
+            else hero.facing = (dy < 0.0f) ? 2 : 0;
+            if (d2 > desiredRange * desiredRange) {
+                float d = std::sqrt(d2);
+                hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * hero.moveSpeed * dt, (dy / d) * hero.moveSpeed * dt});
+                hero.state = CharState::Walk;
+            } else if (hero.atkCooldown <= 0.0f) {
+                bool castOk = false;
+                if (hero.mp * 100 >= hero.stats.maxMp * 35) {
+                    for (int s = 0; s < 3; ++s) {
+                        const auto& sc = inventory_.shortcuts[shortcutPage_ + s];
+                        if (sc.kind == 1 && sc.cooldownSec <= 0.0f && hero.skillLevel(sc.id) > 0) {
+                            castOk = castShortcutSlot(s);
+                            break;
+                        }
+                    }
+                }
+                if (!castOk) triggerAttack();
+            }
+        } else if (hero.state == CharState::Walk) {
+            hero.state = CharState::Idle;
+        }
+    } else if (!moveLocked && hero.state == CharState::Walk) {
+        hero.state = CharState::Idle;
     }
 
     // Party ally follow & assist AI
@@ -1451,27 +1982,32 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         if (ally.invulnTimer > 0.0f) ally.invulnTimer = std::max(0.0f, ally.invulnTimer - dt);
         if (ally.hitstunTimer > 0.0f) ally.hitstunTimer = std::max(0.0f, ally.hitstunTimer - dt);
 
-        // Priest ally checks if a party member needs healing (< 55% HP)
+        // Priest ally checks if a party member needs healing (< 55% HP, or < 70% in HealFocus)
         bool assisted = false;
+        const int healThresholdPct = (ally.aiMode == PartyAiMode::HealFocus) ? 70 : 55;
         if (ally.classId == 4 && ally.atkCooldown <= 0.0f) {
             for (int p = 0; p < 3; ++p) {
                 if (!partyPresent_[p] || !party_[p].alive) continue;
-                if (party_[p].hp * 100 < party_[p].stats.maxHp * 55 && ally.mp >= 20) {
+                if (party_[p].hp * 100 < party_[p].stats.maxHp * healThresholdPct && ally.mp >= 20) {
                     int heal = std::max(50, ally.stats.magDmg * 2);
                     ally.mp -= 20;
                     ally.atkCooldown = 2.0f;
                     ally.attackAnimTimer = 0.28f;
+                    ally.state = CharState::SkillCast;
+                    ally.stateTimer = 0.28f;
                     party_[p].hp = std::min(party_[p].stats.maxHp, party_[p].hp + heal);
-                    if (floatNums_.size() < 32) floatNums_.push_back({{party_[p].pos.x, party_[p].pos.y - 18.0f}, heal, false, true, 0.85f, false});
+                    spawnFloatNum({party_[p].pos.x, party_[p].pos.y - 18.0f}, heal, false, true, 0.85f, false);
+                    spawnEffectById(party_[p].pos, 49, false);
                     assisted = true;
                     break;
                 }
             }
         }
-        // Assist hero against nearest alive monster within 120px
-        if (!assisted) {
+        // Assist hero against nearest alive monster (respecting aiMode & ranged positioning)
+        if (!assisted && ally.aiMode != PartyAiMode::Hold) {
             Entity* target = nullptr;
-            float bestDSq = 120.0f * 120.0f;
+            const float detectRadius = (ally.aiMode == PartyAiMode::Aggressive) ? 176.0f : 128.0f;
+            float bestDSq = detectRadius * detectRadius;
             for (auto& m : monsters_) {
                 if (!m.alive) continue;
                 float mdx = m.pos.x - hero.pos.x;
@@ -1480,10 +2016,12 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                 if (dSq < bestDSq) { bestDSq = dSq; target = &m; }
             }
             if (target) {
+                const bool isRanged = (ally.classId == 3 || ally.classId == 4 || ally.classId == 5);
+                const float desiredDist = isRanged ? 92.0f : 36.0f;
                 float dx = target->pos.x - ally.pos.x;
                 float dy = target->pos.y - ally.pos.y;
                 float dSq = dx * dx + dy * dy;
-                if (dSq > 38.0f * 38.0f) {
+                if (dSq > desiredDist * desiredDist) {
                     float d = std::sqrt(dSq);
                     ally.pos = map_.collision().moveWithSlide(ally.pos, {(dx / d) * 80.0f * dt, (dy / d) * 80.0f * dt});
                     if (std::abs(dx) > std::abs(dy)) ally.facing = (dx < 0.0f) ? 1 : 3;
@@ -1491,6 +2029,8 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                 } else if (ally.atkCooldown <= 0.0f) {
                     ally.atkCooldown = 0.95f;
                     ally.attackAnimTimer = 0.25f;
+                    ally.state = CharState::Attack;
+                    ally.stateTimer = 0.25f;
                     ally.animTimer = 0.0f;
                     dealDamageToMonster(ally, *target, nullptr, 1);
                 }
@@ -1554,59 +2094,83 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
             float spawnDistSq = sdx * sdx + sdy * sdy;
             if (!eventCombatActive_ && spawnDistSq > 260.0f * 260.0f) {
                 float sd = std::sqrt(spawnDistSq);
-                m.pos = map_.collision().moveWithSlide(m.pos, {(sdx / sd) * 52.0f * dt, (sdy / sd) * 52.0f * dt});
-            } else if (distSq > 26.0f * 26.0f && distSq < 144.0f * 144.0f) {
+                m.pos = map_.collision().moveWithSlide(m.pos, {(sdx / sd) * (m.moveSpeedPx * 1.15f) * dt, (sdy / sd) * (m.moveSpeedPx * 1.15f) * dt});
+                if (std::abs(sdx) > std::abs(sdy)) m.facing = (sdx < 0.0f) ? 1 : 3;
+                else m.facing = (sdy < 0.0f) ? 2 : 0;
+                if (spawnDistSq < 32.0f * 32.0f) m.aggroed = false;
+            } else if (distSq <= 26.0f * 26.0f) {
                 float dx = target->pos.x - m.pos.x;
                 float dy = target->pos.y - m.pos.y;
-                float dist = std::sqrt(distSq);
-                m.pos = map_.collision().moveWithSlide(m.pos, {(dx / dist) * 44.0f * dt, (dy / dist) * 44.0f * dt});
                 if (std::abs(dx) > std::abs(dy)) m.facing = (dx < 0.0f) ? 1 : 3;
                 else m.facing = (dy < 0.0f) ? 2 : 0;
-            } else if (distSq <= 26.0f * 26.0f && m.atkCooldown <= 0.0f) {
-                m.atkCooldown = 1.25f;
-                m.attackAnimTimer = 0.30f;
-                m.animTimer = 0.0f;
-                if (target->invulnTimer <= 0.0f) {
-                    target->invulnTimer = 0.25f;
-                    bool crit = false, ev = false;
-                    rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
-                    int dmg = computeDamage(m.stats.physDmg, target->stats.physDef, 5, target->stats.evadePct, crit, ev, rngSeed_, m.level, target->level);
-                    if (floatNums_.size() >= 32) floatNums_.erase(floatNums_.begin());
-                    if (ev) {
-                        floatNums_.push_back({{target->pos.x, target->pos.y - 20.0f}, 0, false, false, 0.8f, true});
-                    } else {
-                        target->hp = std::max(0, target->hp - dmg);
-                        floatNums_.push_back({{target->pos.x, target->pos.y - 20.0f}, dmg, crit, false, 0.8f, false});
-                        if (target->hp == 0) {
-                            target->hp = std::max(1, target->stats.maxHp / 2);
-                            if (floatNums_.size() < 32) floatNums_.push_back({{target->pos.x, target->pos.y - 32.0f}, target->hp, false, true, 1.0f, false});
+                if (m.atkCooldown <= 0.0f) {
+                    m.atkCooldown = m.atkDelaySec;
+                    m.attackAnimTimer = 0.30f;
+                    m.animTimer = 0.0f;
+                    if (target->invulnTimer <= 0.0f) {
+                        target->invulnTimer = 0.25f;
+                        bool crit = false, ev = false;
+                        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                        int dmg = computeDamage(m.stats.physDmg, target->stats.physDef, 5, target->stats.evadePct, crit, ev, rngSeed_, m.level, target->level);
+                        if (ev) {
+                            spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, 0, false, false, 0.8f, true);
+                        } else {
+                            target->hp = std::max(0, target->hp - dmg);
+                            spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, dmg, crit, false, 0.8f, false);
+                            if (target->hp == 0) {
+                                target->hp = std::max(1, target->stats.maxHp / 2);
+                                spawnFloatNum({target->pos.x, target->pos.y - 32.0f}, target->hp, false, true, 1.0f, false);
+                            }
                         }
                     }
                 }
             } else {
-                // Idle gentle wander near spawnPos
-                m.wanderTimer -= dt;
-                if (m.wanderTimer <= 0.0f) {
-                    rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
-                    m.wanderTimer = 1.6f + static_cast<float>(rngSeed_ % 180u) * 0.01f;
-                    if ((rngSeed_ & 3u) == 0u) {
-                        m.wanderDir = {0.0f, 0.0f};
-                    } else {
-                        int d = static_cast<int>((rngSeed_ >> 4) & 3u);
-                        m.wanderDir = (d == 0) ? Vec2{0, 1} : (d == 1 ? Vec2{-1, 0} : (d == 2 ? Vec2{0, -1} : Vec2{1, 0}));
+                const float aggroR = m.aggroed ? std::max(m.aggroRangePx, 192.0f) : m.aggroRangePx;
+                if (distSq < aggroR * aggroR) {
+                    m.aggroed = true;
+                    float dx = target->pos.x - m.pos.x;
+                    float dy = target->pos.y - m.pos.y;
+                    float dist = std::sqrt(distSq);
+                    m.pos = map_.collision().moveWithSlide(m.pos, {(dx / dist) * m.moveSpeedPx * dt, (dy / dist) * m.moveSpeedPx * dt});
+                    if (std::abs(dx) > std::abs(dy)) m.facing = (dx < 0.0f) ? 1 : 3;
+                    else m.facing = (dy < 0.0f) ? 2 : 0;
+                } else {
+                    // Idle gentle wander near spawnPos
+                    m.wanderTimer -= dt;
+                    if (m.wanderTimer <= 0.0f) {
+                        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                        m.wanderTimer = 1.6f + static_cast<float>(rngSeed_ % 180u) * 0.01f;
+                        if ((rngSeed_ & 3u) == 0u) {
+                            m.wanderDir = {0.0f, 0.0f};
+                        } else {
+                            int d = static_cast<int>((rngSeed_ >> 4) & 3u);
+                            m.wanderDir = (d == 0) ? Vec2{0, 1} : (d == 1 ? Vec2{-1, 0} : (d == 2 ? Vec2{0, -1} : Vec2{1, 0}));
+                        }
                     }
-                }
-                if (std::abs(m.wanderDir.x) > 0.1f || std::abs(m.wanderDir.y) > 0.1f) {
-                    m.pos = map_.collision().moveWithSlide(m.pos, {m.wanderDir.x * 18.0f * dt, m.wanderDir.y * 18.0f * dt});
-                    if (std::abs(m.wanderDir.x) > std::abs(m.wanderDir.y)) m.facing = (m.wanderDir.x < 0.0f) ? 1 : 3;
-                    else m.facing = (m.wanderDir.y < 0.0f) ? 2 : 0;
+                    if (std::abs(m.wanderDir.x) > 0.1f || std::abs(m.wanderDir.y) > 0.1f) {
+                        m.pos = map_.collision().moveWithSlide(m.pos, {m.wanderDir.x * 18.0f * dt, m.wanderDir.y * 18.0f * dt});
+                        if (std::abs(m.wanderDir.x) > std::abs(m.wanderDir.y)) m.facing = (m.wanderDir.x < 0.0f) ? 1 : 3;
+                        else m.facing = (m.wanderDir.y < 0.0f) ? 2 : 0;
+                    }
                 }
             }
         }
         float mdx = m.pos.x - m.prevPos.x;
         float mdy = m.pos.y - m.prevPos.y;
         bool mmoved = (mdx * mdx + mdy * mdy) > (0.08f * 0.08f);
-        if (mmoved != m.isMoving) { m.isMoving = mmoved; m.animTimer = 0.0f; }
+        if (mmoved) {
+            if (!m.isMoving) { m.isMoving = true; m.animTimer = 0.0f; }
+            m.moveGraceTimer = 0.06f;
+        } else if (m.moveGraceTimer > 0.0f) {
+            m.moveGraceTimer -= dt;
+            if (m.moveGraceTimer <= 0.0f && m.isMoving) {
+                m.isMoving = false;
+                m.animTimer = 0.0f;
+            }
+        } else if (m.isMoving) {
+            m.isMoving = false;
+            m.animTimer = 0.0f;
+        }
         m.animTimer += dt;
     }
 
@@ -1660,39 +2224,79 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
 
     if (portalCooldownSec_ <= 0.0f) {
         MapPortal portal{};
-        if (map_.checkPortal(hero.pos, portal) && portal.destMapId != map_.mapId()) {
-            if (map_.loadMap(resDir_, portal.destMapId, db_, audio_)) {
-                portalCooldownSec_ = 1.5f;
-                npcs_.clear();
-                monsters_.clear();
-                eventCombatActive_ = false;
-                quests_.onEnterMap(portal.destMapId, db_);
-                hero.pos = map_.collision().findNearestWalkable({portal.destX * 16.0f + 8.0f, portal.destY * 16.0f + 8.0f});
-                hero.prevPos = hero.pos;
-                map_.snapCamera(hero.pos, vp_);
-                int ntx = static_cast<int>(std::floor(hero.pos.x / 16.0f));
-                int nty = static_cast<int>(std::floor(hero.pos.y / 16.0f));
-                EventTriggerContext pctx{map_.mapId(), ntx, nty, false, false, -1};
-                if (events_.checkAndTriggerEvents(db_, pctx, cb)) {
+        if (map_.checkPortal(hero.pos, hero.facing, portal) && portal.destMapId != map_.mapId()) {
+            // 1:1 with GAMEPLAY_CheckMapLinkTile @0x6358c: guard NPC standing on portal tile blocks warp
+            bool npcBlocksPortal = false;
+            for (const auto& n : npcs_) {
+                int ntx = static_cast<int>(std::floor(n.pos.x / 16.0f));
+                int nty = static_cast<int>(std::floor(n.pos.y / 16.0f));
+                if (ntx == static_cast<int>(portal.x) && nty == static_cast<int>(portal.y)) {
+                    npcBlocksPortal = true;
+                    break;
+                }
+            }
+            if (!npcBlocksPortal) {
+                // Check story-gate blocker events at hero tile AND portal source tile before warp
+                EventTriggerContext gateCtx{map_.mapId(), heroTx, heroTy, false, allEventDead, -1};
+                if (events_.checkAndTriggerEvents(db_, gateCtx, cb)) {
                     mode_ = AppMode::Cutscene;
-                } else {
+                    return;
+                }
+                if (static_cast<int>(portal.x) != heroTx || static_cast<int>(portal.y) != heroTy) {
+                    EventTriggerContext portalCtx{map_.mapId(), static_cast<int>(portal.x), static_cast<int>(portal.y), false, allEventDead, -1};
+                    if (events_.checkAndTriggerEvents(db_, portalCtx, cb)) {
+                        mode_ = AppMode::Cutscene;
+                        return;
+                    }
+                }
+                if (map_.loadMap(resDir_, portal.destMapId, db_, audioMuted_ ? nullptr : audio_)) {
+                    portalCooldownSec_ = 1.5f;
+                    npcs_.clear();
+                    monsters_.clear();
+                    clearCombatPools();
+                    eventCombatActive_ = false;
+                    quests_.onEnterMap(portal.destMapId, db_);
+                    Vec2 destPx{portal.destX * 16.0f + 8.0f, portal.destY * 16.0f + 8.0f};
+                    if (!map_.collision().isWalkable(destPx.x, destPx.y)) {
+                        destPx = map_.collision().findNearestWalkable(destPx);
+                    }
+                    const int destFace = static_cast<int>(portal.flagsOrDir & 0x03u);
+                    for (int i = 0; i < 3; ++i) {
+                        if (!partyPresent_[i]) continue;
+                        party_[i].pos = destPx;
+                        party_[i].prevPos = destPx;
+                        party_[i].facing = destFace;
+                        party_[i].state = CharState::Idle;
+                        party_[i].activeSkillActId = 0;
+                        party_[i].stateTimer = 0.0f;
+                        party_[i].hitstunTimer = 0.0f;
+                    }
+                    map_.snapCamera(hero.pos, vp_);
                     populateMapEntities(map_.mapId());
+                    int ntx = static_cast<int>(std::floor(hero.pos.x / 16.0f));
+                    int nty = static_cast<int>(std::floor(hero.pos.y / 16.0f));
+                    EventTriggerContext loadCtx{map_.mapId(), ntx, nty, false, false, -1};
+                    loadCtx.triggerReason = 5;
+                    EventTriggerContext pctx{map_.mapId(), ntx, nty, false, false, -1};
+                    if (events_.checkAndTriggerEvents(db_, loadCtx, cb) ||
+                        events_.checkAndTriggerEvents(db_, pctx, cb)) {
+                        mode_ = AppMode::Cutscene;
+                    }
                 }
             }
         }
     }
 
-    for (size_t i = 0; i < activeEffects_.size();) {
-        activeEffects_[i].age += dt;
-        if (activeEffects_[i].age >= activeEffects_[i].duration)
-            activeEffects_.erase(activeEffects_.begin() + static_cast<long>(i));
-        else ++i;
+    for (auto& ef : effectPool_) {
+        if (!ef.active) continue;
+        ef.age += dt;
+        if (ef.age >= ef.duration) ef.active = false;
     }
-    for (size_t i = 0; i < floatNums_.size();) {
-        floatNums_[i].pos.y -= 24.0f * dt;
-        floatNums_[i].ttl -= dt;
-        if (floatNums_[i].ttl <= 0.0f) floatNums_.erase(floatNums_.begin() + static_cast<long>(i));
-        else ++i;
+    for (auto& pf : floatPool_) {
+        if (!pf.active) continue;
+        pf.fn.pos.y -= 24.0f * dt;
+        pf.fn.ttl -= dt;
+        if (pf.fn.ttl <= 0.0f) pf.active = false;
     }
 
     if (!cameraOverrideActive_) {
@@ -1760,10 +2364,15 @@ GameApp::CachedSprite GameApp::getEntitySprite(IRender2D& r, uint8_t packKind, u
     if (packKind == 0) {
         pack = &sprites_.characters();
     } else if (packKind == 1) {
-        ok = sprites_.decodeEffectFrame(spriteId, stepIdx, img);
-    } else if (packKind >= 2 && packKind <= 6) {
+        ok = sprites_.decodeEffectChunk(spriteId, stepIdx, img, 1, entityFlipH);
+    } else if (packKind >= 10 && packKind <= 19) {
+        ok = sprites_.decodeEffectChunk(spriteId, stepIdx, img, static_cast<uint8_t>(packKind - 10), entityFlipH);
+    } else if (packKind >= 2 && packKind <= 5) {
         pack = &sprites_.monsterPack(packKind - 2);
-        cw = 72; ch = 80; fx = 36; fy = 66;
+        cw = 128; ch = 128; fx = 64; fy = 108;
+    } else if (packKind == 6) {
+        pack = &sprites_.monsterPack(4);
+        cw = 256; ch = 224; fx = 128; fy = 180;
     } else if (packKind == 7) {
         pack = &sprites_.npcs();
     }
@@ -1785,6 +2394,7 @@ GameApp::CachedSprite GameApp::getEntitySprite(IRender2D& r, uint8_t packKind, u
         cs.h = img.height;
         cs.ax = img.anchorX;
         cs.ay = img.anchorY;
+        cs.additive = img.isAdditive;
     }
     cs.lastUsedFrame = frameCounter_;
     spriteTexCache_[key] = cs;
@@ -1820,6 +2430,9 @@ GameApp::CachedSprite GameApp::getPartySprite(IRender2D& r, int partyIdx, uint8_
                                  int8_t dispType, uint16_t dispInfo, int16_t palId) -> CachedSprite {
         CachedSprite cs = getAnimSprite(r, animTypeId, actKind, cls, wId, oId, dispType, dispInfo, facing, step, palId, &cost);
         if (!cs.tex && actKind > 2) {
+            cs = getAnimSprite(r, animTypeId, 2, cls, wId, oId, dispType, dispInfo, facing, step, palId, &cost);
+        }
+        if (!cs.tex && actKind != 0) {
             cs = getAnimSprite(r, animTypeId, 0, cls, wId, oId, dispType, dispInfo, facing, step, palId, &cost);
         }
         return cs;
@@ -1872,7 +2485,6 @@ void GameApp::render(IRender2D& r) const {
     }
 
     ++frameCounter_;
-    uint32_t animStep = static_cast<uint32_t>(animTime_ * 6.0f);
 
     // Clean full-screen Title & ClassSelect without leaking Ruined Village gameplay behind them
     if (pendingSpriteClear_) {
@@ -1894,105 +2506,305 @@ void GameApp::render(IRender2D& r) const {
     }
 
     if (mode_ == AppMode::Title) {
-        if (titleTex_ && titleW_ > 0 && titleH_ > 0) {
+        // 1:1 TITLE_Draw @0xbb154 & MAINMENU_DrawMenuButton @0xba488 using MainMenu.png [8] & Title.png [7]
+        const float vw = static_cast<float>(vp_.logicalW);
+        const float vh = static_cast<float>(vp_.logicalH);
+        const float sc = vh / 320.0f;
+        const float bgSrcW = std::min(480.0f, vw / sc);
+        const float bgSrcX = 2.0f + (480.0f - bgSrcW) * 0.5f;
+        const float oy = 0.0f;
+        const int txtSc = std::max(1, static_cast<int>(std::round(sc * 0.85f)));
+        const TextureHandle tMain = getSheetTex(r, sprites_.mainMenuSheet());
+        const TextureHandle tTitle = getSheetTex(r, sprites_.titleSheet());
+        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
+
+        if (tMain) {
+            r.drawTexture(tMain, {bgSrcX, 2.0f, bgSrcW, 320.0f}, {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
+        } else if (titleTex_ && titleW_ > 0 && titleH_ > 0) {
             r.drawTexture(titleTex_, {0.0f, 0.0f, static_cast<float>(titleW_), static_cast<float>(titleH_)},
-                          {0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)},
-                          false, {255, 255, 255, 255});
-            r.drawRect({0.0f, static_cast<float>(vp_.logicalH) * 0.72f,
-                        static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH) * 0.28f},
-                       {20, 17, 15, 200});
+                          {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
         } else {
-            r.drawRect({0, 0, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {20, 17, 15, 255});
+            r.drawRect({0, 0, vw, vh}, {20, 17, 15, 255});
         }
-        r.drawText(static_cast<float>(vp_.logicalW) * 0.5f - 96.0f, static_cast<float>(vp_.logicalH) * 0.76f,
-                   2, "INOTIA 3", {229, 169, 60, 255});
-        r.drawText(static_cast<float>(vp_.logicalW) * 0.5f - 102.0f, static_cast<float>(vp_.logicalH) * 0.89f,
-                   1, "CHILDREN OF CARNIA", {245, 236, 216, 255});
+
+        if (tTitle) {
+            // Orbiting light glow (DrawTitleEffectLighten @0xbb0f4, additive blend)
+            const float gx = vw * 0.5f + std::cos(animTime_ * 1.4f) * 24.0f * sc;
+            const float gy = oy + (96.0f + std::sin(animTime_ * 1.4f) * 16.0f) * sc;
+            r.drawTexture(tTitle, {308.0f, 2.0f, 201.0f, 187.0f},
+                          {gx - 70.0f * sc, gy - 60.0f * sc, 140.0f * sc, 120.0f * sc},
+                          false, {255, 240, 200, 110}, true);
+            // Official Inotia 3 logo: Title.png [7][0] (1, 2, 304, 305) — 1:1 square aspect ratio
+            const float lw = std::round(192.0f * sc);
+            const float lh = std::round(192.0f * sc);
+            r.drawTexture(tTitle, {1.0f, 2.0f, 304.0f, 305.0f},
+                          {std::floor((vw - lw) * 0.5f), oy + 2.0f * sc, lw, lh},
+                          false, {255, 255, 255, 255});
+        } else {
+            r.drawText(vw * 0.5f - 48.0f, oy + 40.0f * sc, txtSc, "INOTIA 3", {229, 169, 60, 255});
+        }
+
+        // Main Menu Buttons: New Game & Continue (exact 233x51 aspect, zero dead mobile buttons)
+        const bool hasSave = anySaveExists();
+        const float btnW = std::round(210.0f * sc);
+        const float btnH = std::round(46.0f * sc);
+        const float btnX = std::floor((vw - btnW) * 0.5f);
+        for (int b = 0; b < 2; ++b) {
+            const float btnY = std::floor(oy + (200.0f + static_cast<float>(b) * 52.0f) * sc);
+            const bool focused = (titleCursor_ == b) && !titleSavePickerOpen_;
+            const bool enabled = (b == 0) || hasSave;
+            const Color tint = !enabled ? Color{135, 130, 125, 185} : Color{255, 255, 255, 255};
+            if (tMain) {
+                const Rect frameSrc = focused ? Rect{2.0f, 379.0f, 233.0f, 51.0f} : Rect{2.0f, 325.0f, 233.0f, 51.0f};
+                r.drawTexture(tMain, frameSrc, {btnX, btnY, btnW, btnH}, false, tint);
+                const Rect lblSrc = (b == 0)
+                    ? (focused ? Rect{274.0f, 453.0f, 72.0f, 17.0f} : Rect{274.0f, 433.0f, 72.0f, 17.0f})
+                    : (focused ? Rect{349.0f, 453.0f, 67.0f, 17.0f} : Rect{349.0f, 433.0f, 67.0f, 17.0f});
+                const float lw = std::round(lblSrc.w * sc);
+                const float lh = std::round(lblSrc.h * sc);
+                r.drawTexture(tMain, lblSrc,
+                              {std::floor(btnX + (btnW - lw) * 0.5f), std::floor(btnY + (btnH - lh) * 0.5f), lw, lh},
+                              false, tint);
+            } else {
+                r.drawRect({btnX, btnY, btnW, btnH}, focused ? Color{229, 169, 60, 220} : Color{40, 34, 28, 220});
+                r.drawBorder({btnX, btnY, btnW, btnH}, 1.5f, {229, 169, 60, 255});
+                r.drawText(btnX + 54.0f * sc, btnY + 14.0f * sc, txtSc, b == 0 ? "NEW GAME" : "CONTINUE", tint);
+            }
+        }
+
+        if (titleSavePickerOpen_) {
+            r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 165});
+            const float pw = std::round(260.0f * sc);
+            const float ph = std::round(170.0f * sc);
+            const float px = std::floor((vw - pw) * 0.5f);
+            const float py = std::floor((vh - ph) * 0.5f);
+            if (tUi1) {
+                r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, {px, py, pw, ph}, false, {255, 255, 255, 255});
+            } else {
+                r.drawRect({px, py, pw, ph}, {33, 28, 24, 245});
+                r.drawBorder({px, py, pw, ph}, 2.0f, {229, 169, 60, 255});
+            }
+            r.drawText(px + 20.0f * sc, py + 12.0f * sc, txtSc, "CONTINUE SAVE", {75, 57, 45, 255});
+            for (int s = 0; s < 4; ++s) {
+                const float sy = py + (36.0f + static_cast<float>(s) * 26.0f) * sc;
+                const bool sel = (s == titleSaveSlot_);
+                const bool ex = slotExists(s);
+                if (sel) r.drawRect({px + 16.0f * sc, sy - 3.0f, pw - 32.0f * sc, 20.0f * sc}, {229, 169, 60, 110});
+                r.drawText(px + 24.0f * sc, sy, txtSc,
+                           "Slot " + std::to_string(s + 1) + (ex ? "  [SAVED]" : "  [EMPTY]"),
+                           ex ? (sel ? Color{140, 28, 28, 255} : Color{75, 57, 45, 255}) : Color{140, 130, 120, 200});
+            }
+            r.drawText(px + 20.0f * sc, py + ph - 18.0f * sc, txtSc, "A: LOAD   B: BACK", {75, 57, 45, 255});
+        }
         return;
     }
 
     if (mode_ == AppMode::ClassSelect) {
-        // 1:1 with STATEMAINMENU_EnterSelectClass @0xbc6a4: m134.dat stage + 6 classes in a horizontal row
+        // 1:1 with STATEMAINMENU_ProcessSelectClass @0xbca7c & SELECTCLASS_DrawGRP @0xbc438
+        const float vw = static_cast<float>(vp_.logicalW);
+        const float vh = static_cast<float>(vp_.logicalH);
+        const float uiSc = vh / 320.0f;
+        const float logW = vw / uiSc; // ~426.67 on 4:3, 480 on 3:2, ~568.89 on 16:9
+        const float cxMid = logW * 0.5f;
+        const int txtSc = std::max(1, static_cast<int>(std::floor(uiSc * 0.85f)));
+        auto R = [&](float x, float y, float w, float h) -> Rect {
+            return {x * uiSc, y * uiSc, w * uiSc, h * uiSc};
+        };
+        WorldView cwv{};
         if (classSelectMap_.mapId() == 134) {
             classSelectMap_.snapCamera({160.0f, 160.0f}, vp_);
             classSelectMap_.renderGroundLayers(r, sprites_, vp_);
+            cwv = classSelectMap_.computeWorldView(vp_);
         } else if (titleTex_ && titleW_ > 0 && titleH_ > 0) {
             r.drawTexture(titleTex_, {0.0f, 0.0f, static_cast<float>(titleW_), static_cast<float>(titleH_)},
-                          {0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)},
-                          false, {255, 255, 255, 255});
+                          {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
+            cwv.scale = uiSc;
         }
-        r.drawRect({0, 0, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {12, 10, 8, 120});
 
-        const float slotSpacing = static_cast<float>(vp_.logicalW) / 7.0f;
-        const float rowY = static_cast<float>(vp_.logicalH) * 0.44f;
+        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
+        const TextureHandle tUi2 = getSheetTex(r, sprites_.ui2Sheet());
+        const TextureHandle tMm = getSheetTex(r, sprites_.mainMenuSheet());
+        const TextureHandle tSkill = getSheetTex(r, sprites_.skillIcons());
         const TextureHandle shadowTex = getSheetTex(r, sprites_.shadowSprite());
+
+        auto drawRoundRect = [&](float x, float y, float w, float h) {
+            // 1:1 TouchUIView_DrawRoundRect @0xc82e8
+            r.drawRect(R(x + 15.0f, y + 15.0f, w - 30.0f, h - 30.0f), {0, 0, 0, 216});
+            if (!tUi1) {
+                r.drawBorder(R(x, y, w, h), 1.5f, {160, 140, 108, 255});
+                return;
+            }
+            r.drawTexture(tUi1, {464.0f, 106.0f, 15.0f, 15.0f}, R(x, y, 15.0f, 15.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {482.0f, 106.0f, 15.0f, 15.0f}, R(x + w - 15.0f, y, 15.0f, 15.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {464.0f, 124.0f, 15.0f, 15.0f}, R(x, y + h - 15.0f, 15.0f, 15.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {482.0f, 124.0f, 15.0f, 15.0f}, R(x + w - 15.0f, y + h - 15.0f, 15.0f, 15.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {441.0f, 153.0f, 15.0f, 280.0f}, R(x, y + 15.0f, 15.0f, h - 30.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {441.0f, 153.0f, 15.0f, 280.0f}, R(x + w - 15.0f, y + 15.0f, 15.0f, h - 30.0f), true, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {250.0f, 396.0f, 180.0f, 15.0f}, R(x + 15.0f, y, w - 30.0f, 15.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tUi1, {250.0f, 396.0f, 180.0f, 15.0f}, R(x + 15.0f, y + h - 15.0f, w - 30.0f, 15.0f), false, {255, 255, 255, 255});
+        };
+
+        // Back row shadow band (SELECTCLASS_DrawGRP @0xbc50a)
+        r.drawRect(R(0.0f, 92.0f, logW, 44.0f), {0, 0, 0, 72});
         const uint32_t selStep = static_cast<uint32_t>(animTime_ * 8.0f);
         for (int i = 0; i < 6; ++i) {
+            if (i == selectedClassId_) continue;
             ClassStarterInfo sci = db_.classStarterInfo(i);
             CostumeSelection scost;
             scost.slotVariant = sci.defaultCostume;
             for (uint8_t g = 0; g < 20; ++g) {
                 scost.slotPalette[g] = db_.costumePaletteId(g, scost.slotVariant[g], i, false, 0);
             }
-            const bool isSel = (i == selectedClassId_);
-            CachedSprite scs = getAnimSprite(r, 0, isSel ? 1 : 0, i,
-                                             sci.showcaseWeaponId, sci.showcaseOffhandId,
-                                             4, 0, 0, isSel ? selStep : 0, -1, &scost);
-            const float px = std::round(static_cast<float>(i + 1) * slotSpacing);
-            if (isSel) {
-                r.drawRect({px - 24.0f, rowY - 46.0f, 48.0f, 54.0f}, {229, 169, 60, 48});
-                r.drawBorder({px - 24.0f, rowY - 46.0f, 48.0f, 54.0f}, 1.5f, {229, 169, 60, 255});
+            const float px = (cxMid - 62.5f + static_cast<float>(i) * 25.0f) * uiSc;
+            const float py = 116.0f * uiSc;
+            CachedSprite scs = getAnimSprite(r, 0, 0, i, sci.showcaseWeaponId, sci.showcaseOffhandId, 4, 0, 0, 0, -1, &scost);
+            if (scs.tex && scs.w > 0 && scs.h > 0) {
+                float sc = 0.9f * cwv.scale;
+                r.drawTexture(scs.tex, {0.0f, 0.0f, static_cast<float>(scs.w), static_cast<float>(scs.h)},
+                              {std::round(px - scs.ax * sc), std::round(py - scs.ay * sc),
+                               std::round(scs.w * sc), std::round(scs.h * sc)}, false, {205, 200, 192, 225});
+            }
+        }
+        // Selected class stepped forward with shadow & additive golden highlight
+        ClassStarterInfo ci = db_.classStarterInfo(selectedClassId_);
+        {
+            CostumeSelection scost;
+            scost.slotVariant = ci.defaultCostume;
+            for (uint8_t g = 0; g < 20; ++g) {
+                scost.slotPalette[g] = db_.costumePaletteId(g, scost.slotVariant[g], selectedClassId_, false, 0);
+            }
+            const float px = cxMid * uiSc;
+            const float py = 166.0f * uiSc;
+            if (tUi1) {
+                r.drawTexture(tUi1, {245.0f, 2.0f, 66.0f, 66.0f},
+                              R(cxMid - 33.0f, 118.0f, 66.0f, 66.0f), false, {255, 240, 180, 190}, true);
             }
             if (shadowTex) {
                 r.drawTexture(shadowTex, {0.0f, 0.0f, 16.0f, 12.0f},
-                              {std::round(px - 7.0f * 1.2f), std::round(rowY - 6.0f * 1.2f), 19.0f, 14.0f},
-                              false, {255, 255, 255, 128});
+                              R(cxMid - 10.0f, 158.0f, 20.0f, 14.0f), false, {255, 255, 255, 130});
             }
+            CachedSprite scs = getAnimSprite(r, 0, 1, selectedClassId_,
+                                             ci.showcaseWeaponId, ci.showcaseOffhandId, 4, 0, 0, selStep, -1, &scost);
             if (scs.tex && scs.w > 0 && scs.h > 0) {
-                float sc = isSel ? 1.35f : 1.1f;
-                float dw = std::round(static_cast<float>(scs.w) * sc);
-                float dh = std::round(static_cast<float>(scs.h) * sc);
+                float sc = 1.15f * cwv.scale;
                 r.drawTexture(scs.tex, {0.0f, 0.0f, static_cast<float>(scs.w), static_cast<float>(scs.h)},
-                              {std::round(px - scs.ax * sc), std::round(rowY - scs.ay * sc), dw, dh}, false,
-                              isSel ? Color{255, 255, 255, 255} : Color{190, 185, 175, 220});
+                              {std::round(px - scs.ax * sc), std::round(py - scs.ay * sc),
+                               std::round(scs.w * sc), std::round(scs.h * sc)}, false, {255, 255, 255, 255});
             }
         }
 
-        ClassStarterInfo ci = db_.classStarterInfo(selectedClassId_);
-        const float boxX = 18.0f;
-        const float boxW = static_cast<float>(vp_.logicalW) - 36.0f;
-        const float boxH = 114.0f;
-        const float boxY = static_cast<float>(vp_.logicalH) - boxH - 12.0f;
-        r.drawRect({boxX, boxY, boxW, boxH}, {33, 28, 24, 242});
-        r.drawBorder({boxX, boxY, boxW, boxH}, 2.0f, {229, 169, 60, 255});
-        r.drawText(boxX + 14.0f, boxY + 10.0f, 2, ci.name, {229, 169, 60, 255});
-        std::string statLine = "STR " + std::to_string(ci.str) + "  DEX " + std::to_string(ci.dex) +
-                               "  VIT " + std::to_string(ci.vit) + "  INT " + std::to_string(ci.intel) +
-                               "  MEN " + std::to_string(ci.men);
-        r.drawText(boxX + 14.0f, boxY + 34.0f, 1, statLine, {245, 236, 216, 255});
-        r.drawText(boxX + 14.0f, boxY + 48.0f, 1, "SKILL: " + db_.actName(ci.starterActId), {110, 210, 235, 255});
-        {
-            size_t pos = 0;
-            float ly = boxY + 64.0f;
-            int lines = 0;
-            const size_t maxCols = 62;
-            while (pos < ci.desc.size() && lines < 3) {
-                size_t end = std::min(ci.desc.size(), pos + maxCols);
-                if (end < ci.desc.size()) {
-                    size_t sp = ci.desc.rfind(' ', end);
-                    if (sp != std::string::npos && sp > pos) end = sp;
-                }
-                r.drawText(boxX + 14.0f, ly, 1, ci.desc.substr(pos, end - pos), {195, 182, 162, 255});
-                ly += 11.0f; ++lines; pos = end;
-                while (pos < ci.desc.size() && ci.desc[pos] == ' ') ++pos;
+        // DrawSelectClassTitle @0xbc910
+        r.drawRect(R(cxMid - 90.0f, 7.0f, 180.0f, 30.0f), {0, 0, 0, 150});
+        if (tUi2) r.drawTexture(tUi2, {3.0f, 431.0f, 170.0f, 16.0f}, R(cxMid - 85.0f, 2.0f, 170.0f, 16.0f), false, {255, 255, 255, 255});
+        r.drawText((cxMid - static_cast<float>(ci.name.size()) * 3.0f * (static_cast<float>(txtSc) / uiSc)) * uiSc, 14.0f * uiSc, txtSc, ci.name, {255, 255, 255, 255});
+
+        // DrawSelectClassBackIcon @0xbca28
+        if (tUi2) r.drawTexture(tUi2, {370.0f, 153.0f, 42.0f, 40.0f}, R(logW - 46.0f, 4.0f, 42.0f, 40.0f), false, {255, 255, 255, 255});
+
+        // Left: DrawSelectClassExplain @0xbc99c (clamped inside viewport)
+        const float leftW = std::min(156.0f, logW * 0.34f);
+        drawRoundRect(4.0f, 53.0f, leftW, 124.0f);
+        r.drawText(14.0f * uiSc, 63.0f * uiSc, txtSc, ci.weaponTypeLabel, {229, 169, 60, 255});
+        if (tSkill) {
+            int aidx = db_.skillAtlasIndexForAct(ci.starterActId);
+            if (aidx >= 0) {
+                r.drawTexture(tSkill, {static_cast<float>((aidx % 16) * 32), static_cast<float>((aidx / 16) * 32), 32.0f, 32.0f},
+                              R(14.0f, 78.0f, 16.0f, 16.0f), false, {255, 255, 255, 255});
             }
         }
-        r.drawText(boxX + 14.0f, boxY + boxH - 14.0f, 1, "D-PAD: CLASS   A: START   B: BACK", {180, 220, 170, 255});
+        r.drawText(34.0f * uiSc, 82.0f * uiSc, txtSc, db_.actName(ci.starterActId).substr(0, 14), {140, 220, 245, 255});
+        r.setClip(R(12.0f, 98.0f, leftW - 18.0f, 70.0f));
+        auto dlines = wrapDialogLines(ci.desc, 22, 6);
+        for (size_t li = 0; li < dlines.size(); ++li) {
+            r.drawText(14.0f * uiSc, (100.0f + static_cast<float>(li) * 11.0f) * uiSc, txtSc, dlines[li], {230, 220, 200, 255});
+        }
+        r.clearClip();
+
+        // Right: DrawSelectClassStatus @0xbc9ac (6 raw stats, clamped inside viewport)
+        const float rightW = 98.0f;
+        const float rightX = logW - rightW - 4.0f;
+        drawRoundRect(rightX, 53.0f, rightW, 124.0f);
+        static const char* kStatLbl[6] = {"STR", "DEX", "VIT", "INT", "MEN", "LUK"};
+        const int sVals[6] = {ci.str, ci.dex, ci.vit, ci.intel, ci.men, ci.luk};
+        for (int s = 0; s < 6; ++s) {
+            const float sy = 64.0f + static_cast<float>(s) * 17.0f;
+            r.drawText((rightX + 11.0f) * uiSc, sy * uiSc, txtSc, std::string(kStatLbl[s]) + " " + std::to_string(sVals[s]), {245, 236, 216, 255});
+            const float frac = std::clamp(static_cast<float>(sVals[s]) / 40.0f, 0.0f, 1.0f);
+            if (tUi1) {
+                r.drawTexture(tUi1, {2.0f, 499.0f, 185.0f, 6.0f}, R(rightX + 11.0f, sy + 10.0f, 76.0f, 4.0f), false, {255, 255, 255, 255});
+                if (frac > 0.0f) {
+                    r.drawTexture(tUi1, {250.0f, 492.0f, 183.0f * frac, 4.0f}, R(rightX + 12.0f, sy + 11.0f, 74.0f * frac, 2.0f), false, {255, 255, 255, 255});
+                }
+            }
+        }
+
+        // Center: DrawSelectClassContinueButton @0xbc9fc
+        if (tUi1) r.drawTexture(tUi1, {246.0f, 73.0f, 64.0f, 20.0f}, R(cxMid - 38.0f, 196.0f, 76.0f, 22.0f), false, {255, 255, 255, 255});
+        r.drawText((cxMid - 28.0f) * uiSc, 202.0f * uiSc, txtSc, "START (A)", {255, 245, 220, 255});
+
+        // Bottom: DrawSelectClassLowerFrame @0xbc9c0 + 6 class portrait cards flush across full viewport
+        r.drawRect(R(0.0f, 237.0f, logW, 83.0f), {12, 10, 8, 210});
+        if (tMm) {
+            r.drawTexture(tMm, {2.0f, 474.0f, 480.0f, 19.0f}, R(0.0f, 222.0f, logW, 19.0f), false, {255, 255, 255, 255});
+            r.drawTexture(tMm, {2.0f, 474.0f, 480.0f, 19.0f}, R(0.0f, 301.0f, logW, 19.0f), false, {255, 255, 255, 255});
+        }
+        const float slotStep = (logW - 36.0f) / 6.0f;
+        for (int i = 0; i < 6; ++i) {
+            ClassStarterInfo pci = db_.classStarterInfo(i);
+            const float bx = 18.0f + static_cast<float>(i) * slotStep + (slotStep - 52.0f) * 0.5f;
+            const bool isSel = (i == selectedClassId_);
+            if (isSel && tUi1) {
+                r.drawTexture(tUi1, {245.0f, 2.0f, 66.0f, 66.0f}, R(bx - 7.0f, 236.0f, 66.0f, 66.0f), false, {255, 240, 180, 220}, true);
+            }
+            if (tUi2) {
+                r.drawTexture(tUi2, isSel ? Rect{144.0f, 2.0f, 39.0f, 36.0f} : Rect{102.0f, 2.0f, 39.0f, 36.0f},
+                              R(bx, 244.0f, 52.0f, 50.0f), false, {255, 255, 255, 255});
+            }
+            const RgbaImage* psheet = nullptr;
+            PngiRecord prect{};
+            if (sprites_.getMiniPortraitSlice(pci.portraitIdx, psheet, prect) && psheet) {
+                TextureHandle pt = getSheetTex(r, *psheet);
+                if (pt) {
+                    r.drawTexture(pt, {static_cast<float>(prect.x), static_cast<float>(prect.y),
+                                       static_cast<float>(prect.w), static_cast<float>(prect.h)},
+                                  R(bx + 6.0f, 248.0f, 40.0f, 42.0f), false,
+                                  isSel ? Color{255, 255, 255, 255} : Color{180, 175, 165, 210});
+                }
+            }
+        }
         return;
     }
 
     map_.renderGroundLayers(r, sprites_, vp_);
     const WorldView wv = map_.computeWorldView(vp_);
+
+    // Subtle target ring under locked monster
+    if (lockedTargetMonsterId_ != 0) {
+        for (const auto& m : monsters_) {
+            if (!m.alive || m.id != lockedTargetMonsterId_) continue;
+            float mx = std::round((m.pos.x - wv.camX) * wv.scale);
+            float my = std::round((m.pos.y - wv.camY) * wv.scale);
+            r.drawBorder({mx - 10.0f * wv.scale, my - 5.0f * wv.scale, 20.0f * wv.scale, 10.0f * wv.scale},
+                         1.5f, {229, 169, 60, 230});
+            break;
+        }
+    }
+
+    // Ground-layer VFX (EFFECTINFOBASE layer == 0)
+    for (const auto& ef : effectPool_) {
+        if (!ef.active || ef.layer != 0) continue;
+        uint32_t step = static_cast<uint32_t>((ef.age / std::max(0.01f, ef.duration)) * static_cast<float>(ef.frameCount));
+        if (ef.frameCount > 0 && step >= ef.frameCount) step = ef.frameCount - 1u;
+        CachedSprite cs = getEntitySprite(r, static_cast<uint8_t>(10u + ef.packId), ef.animChunkIdx, step, nullptr, -1, ef.flipH, true);
+        if (cs.tex && cs.w > 0 && cs.h > 0) {
+            float cx = (ef.pos.x - wv.camX) * wv.scale;
+            float cy = (ef.pos.y - wv.camY) * wv.scale;
+            r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
+                          {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale),
+                           cs.w * wv.scale, cs.h * wv.scale},
+                          false, {255, 255, 255, 220}, cs.additive);
+        }
+    }
 
     renderProps_.clear();
     map_.collectYProps(r, sprites_, vp_, renderProps_);
@@ -2006,7 +2818,7 @@ void GameApp::render(IRender2D& r) const {
 
     for (const auto& pr : props) {
         int sk = pr.sortKey != 0 ? pr.sortKey : ((static_cast<int>(std::lround(pr.sortY)) << 8) | 1);
-        drawList.push_back({sk, pr.tex, {0.0f, 0.0f, pr.dstW, pr.dstH},
+        drawList.push_back({sk, pr.tex, {0.0f, 0.0f, pr.srcW, pr.srcH},
                             {pr.dstX, pr.dstY, pr.dstW, pr.dstH}, pr.flipH, false, 0.0f, 0.0f, -1.0f, false});
     }
 
@@ -2038,18 +2850,32 @@ void GameApp::render(IRender2D& r) const {
 
     for (const auto& m : monsters_) {
         if (!m.alive) continue;
-        MonsterDataInfo ms = db_.monsterStats(m.refId);
+        auto mIt = monsterInfoCache_.find(m.refId);
+        if (mIt == monsterInfoCache_.end()) {
+            mIt = monsterInfoCache_.emplace(m.refId, db_.monsterStats(m.refId)).first;
+        }
+        const MonsterDataInfo& ms = mIt->second;
         CostumeSelection cost;
         cost.slotVariant = ms.costume;
+        if (ms.displayType == 4) {
+            for (uint8_t g = 0; g < 20; ++g) {
+                cost.slotPalette[g] = db_.costumePaletteId(g, cost.slotVariant[g], 0, true, 0);
+            }
+        }
         uint8_t actKind = (m.attackAnimTimer > 0.0f) ? 2 : (m.isMoving ? 1 : 0);
         uint32_t step = static_cast<uint32_t>(m.animTimer * (m.attackAnimTimer > 0.0f ? 10.0f : 6.0f));
-        CachedSprite cs = getAnimSprite(r, ms.animTypeId, actKind, 0, 0, 0,
-                                        ms.displayType, ms.displayInfo, m.facing, step, ms.paletteId,
-                                        (ms.displayType == 3 || ms.displayType == 4) ? &cost : nullptr);
-        if (!cs.tex && actKind != 0) {
-            cs = getAnimSprite(r, ms.animTypeId, 0, 0, 0, 0,
+        CachedSprite cs{};
+        if (ms.displayType == 0 && ms.packIdx == 7) {
+            cs = getEntitySprite(r, 7, ms.animIdx, step, nullptr, ms.paletteId, false, true);
+        } else {
+            cs = getAnimSprite(r, ms.animTypeId, actKind, 0, 0, 0,
                                ms.displayType, ms.displayInfo, m.facing, step, ms.paletteId,
                                (ms.displayType == 3 || ms.displayType == 4) ? &cost : nullptr);
+            if (!cs.tex && actKind != 0) {
+                cs = getAnimSprite(r, ms.animTypeId, 0, 0, 0, 0,
+                                   ms.displayType, ms.displayInfo, m.facing, step, ms.paletteId,
+                                   (ms.displayType == 3 || ms.displayType == 4) ? &cost : nullptr);
+            }
         }
         float cx = (m.pos.x - wv.camX) * wv.scale;
         float cy = (m.pos.y - wv.camY) * wv.scale;
@@ -2067,9 +2893,28 @@ void GameApp::render(IRender2D& r) const {
     for (int i = 0; i < 3; ++i) {
         if (!partyPresent_[i]) continue;
         const Entity& p = party_[i];
-        uint8_t actKind = (p.actorActionTimer > 0.0f) ? p.actorActionOverride
-                        : ((p.attackAnimTimer > 0.0f) ? 2 : (p.isMoving ? 1 : 0));
-        uint32_t step = static_cast<uint32_t>(p.animTimer * (p.isMoving ? 8.0f : (p.attackAnimTimer > 0.0f ? 12.0f : 4.0f)));
+        uint8_t actKind = 0;
+        if (p.actorActionTimer > 0.0f) {
+            actKind = p.actorActionOverride;
+        } else if (p.state == CharState::Dead) {
+            actKind = 4;
+        } else if (p.state == CharState::SkillCast || p.state == CharState::SkillChannel) {
+            actKind = p.activeSkillActId ? static_cast<uint8_t>(p.activeSkillActId) : 2;
+        } else if (p.state == CharState::Attack || p.attackAnimTimer > 0.0f) {
+            actKind = p.activeSkillActId ? static_cast<uint8_t>(p.activeSkillActId) : 2;
+        } else if (p.isMoving) {
+            actKind = 1;
+        }
+        uint32_t step = static_cast<uint32_t>(p.animTimer * (p.isMoving ? 8.0f : ((p.attackAnimTimer > 0.0f || p.state == CharState::SkillCast) ? 12.0f : 4.0f)));
+        if (p.state == CharState::Attack || p.state == CharState::SkillCast || p.attackAnimTimer > 0.0f) {
+            AnimTypeInfo ai = db_.resolveAnimDefForChar(0, actKind, p.classId,
+                                                        inventory_.equipped[i][6],
+                                                        inventory_.equipped[i][7], 4, 0, 0);
+            static const uint8_t kDirFrame[4] = {0, 1, 2, 1};
+            uint32_t fc = ai.valid ? sprites_.characters().animationFrameCount(
+                static_cast<uint16_t>(ai.animBaseChunk + kDirFrame[p.facing & 3]), true) : 1u;
+            if (fc > 0 && step >= fc) step = fc - 1u;
+        }
         CachedSprite cs = getPartySprite(r, i, actKind, p.facing, step);
         float cx = (p.pos.x - wv.camX) * wv.scale;
         float cy = (p.pos.y - wv.camY) * wv.scale;
@@ -2111,24 +2956,109 @@ void GameApp::render(IRender2D& r) const {
         r.drawRect({0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {18, 22, 38, 42});
     }
 
-    for (const auto& ef : activeEffects_) {
-        uint32_t step = static_cast<uint32_t>((ef.age / ef.duration) * 6.0f);
-        CachedSprite cs = getEntitySprite(r, 1, ef.effectId, step);
+    // Overhead NPC quest indicators (! gold = ready to accept, ? gold = ready to turn in, ? silver = in progress)
+    // Cached per map/quest state hash to avoid per-frame QUESTINFOBASE full-table scans on RK3566.
+    uint64_t badgeHash = 14695981039346656037ULL;
+    auto hmix = [&](uint64_t v) { badgeHash ^= v; badgeHash *= 1099511628211ULL; };
+    hmix(static_cast<uint64_t>(map_.mapId()));
+    hmix(static_cast<uint64_t>(npcs_.size()));
+    hmix(static_cast<uint64_t>(quests_.active.size()));
+    hmix(static_cast<uint64_t>(quests_.completed.size()));
+    for (const auto& aq : quests_.active) {
+        hmix(aq.questId);
+        hmix(aq.complete);
+        hmix(aq.progress);
+    }
+    if (badgeHash != cachedNpcBadgeStateHash_) {
+        cachedNpcBadgeStateHash_ = badgeHash;
+        cachedNpcQuestBadge_.clear();
+        auto getQs = [this](uint16_t q) { return quests_.questState(q); };
+        for (const auto& n : npcs_) {
+            if (cachedNpcQuestBadge_.count(n.refId) > 0) continue;
+            bool hasTurnIn = false;
+            bool hasInProgress = false;
+            for (const auto& aq : quests_.active) {
+                QuestMetaInfo meta = db_.questMeta(aq.questId);
+                if (meta.endNpcId == static_cast<int16_t>(n.refId)) {
+                    if (quests_.canTurnIn(aq.questId) || (meta.completeType == 0 && meta.objectives.empty())) {
+                        hasTurnIn = true;
+                        break;
+                    }
+                    hasInProgress = true;
+                }
+            }
+            uint8_t code = 0;
+            if (hasTurnIn) code = 2;
+            else if (db_.hasQuestOfferedByNpc(n.refId, getQs)) code = 1;
+            else if (hasInProgress) code = 3;
+            cachedNpcQuestBadge_[n.refId] = code;
+        }
+    }
+    for (const auto& n : npcs_) {
+        auto bit = cachedNpcQuestBadge_.find(n.refId);
+        uint8_t code = (bit != cachedNpcQuestBadge_.end()) ? bit->second : 0;
+        const char* glyph = (code == 1) ? "!" : ((code == 2 || code == 3) ? "?" : nullptr);
+        Color glyphCol = (code == 3) ? Color{195, 205, 215, 255} : Color{255, 215, 64, 255};
+        if (glyph) {
+            float nx = std::round((n.pos.x - wv.camX) * wv.scale);
+            float ny = std::round((n.pos.y - wv.camY) * wv.scale - 34.0f * wv.scale);
+            r.drawRect({nx - 5.0f * wv.scale, ny - 1.0f * wv.scale, 10.0f * wv.scale, 12.0f * wv.scale}, {18, 14, 12, 210});
+            const int gScale = std::max(1, static_cast<int>(std::lround(wv.scale)));
+            r.drawText(nx - 3.0f * static_cast<float>(gScale), ny, gScale, glyph, glyphCol);
+        }
+    }
+
+    // Active projectiles (arrows, magic bolts)
+    for (const auto& pr : projectilePool_) {
+        if (!pr.active) continue;
+        float px = std::round((pr.pos.x - wv.camX) * wv.scale);
+        float py = std::round((pr.pos.y - wv.camY) * wv.scale);
+        bool drew = false;
+        if (pr.effectId >= 0) {
+            EffectInfoData ei = db_.effectInfo(static_cast<uint16_t>(pr.effectId));
+            if (ei.valid) {
+                uint8_t pk = static_cast<uint8_t>(std::max<int8_t>(0, ei.packId));
+                uint32_t fc = std::max(1u, sprites_.effectFrameCount(ei.animChunkIdx, pk));
+                uint32_t step = static_cast<uint32_t>(pr.age * 14.0f) % fc;
+                CachedSprite cs = getEntitySprite(r, static_cast<uint8_t>(10u + pk), ei.animChunkIdx, step, nullptr, -1, pr.flipH, true);
+                if (cs.tex && cs.w > 0 && cs.h > 0) {
+                    r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
+                                  {std::round(px - cs.ax * wv.scale), std::round(py - cs.ay * wv.scale),
+                                   cs.w * wv.scale, cs.h * wv.scale}, false, {255, 255, 255, 240}, cs.additive);
+                    drew = true;
+                }
+            }
+        }
+        if (!drew) {
+            r.drawRect({px - 3.0f * wv.scale, py - 2.0f * wv.scale, 6.0f * wv.scale, 4.0f * wv.scale},
+                       pr.isSkill ? Color{140, 220, 255, 255} : Color{255, 225, 120, 255});
+        }
+    }
+
+    // Top-layer VFX (EFFECTINFOBASE layer != 0)
+    for (const auto& ef : effectPool_) {
+        if (!ef.active || ef.layer == 0) continue;
+        uint32_t step = static_cast<uint32_t>((ef.age / std::max(0.01f, ef.duration)) * static_cast<float>(ef.frameCount));
+        if (ef.frameCount > 0 && step >= ef.frameCount) step = ef.frameCount - 1u;
+        CachedSprite cs = getEntitySprite(r, static_cast<uint8_t>(10u + ef.packId), ef.animChunkIdx, step, nullptr, -1, ef.flipH, true);
         if (cs.tex && cs.w > 0 && cs.h > 0) {
             float cx = (ef.pos.x - wv.camX) * wv.scale;
             float cy = (ef.pos.y - wv.camY) * wv.scale;
             r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
-                          {cx - cs.ax * wv.scale, cy - (cs.ay + 8.0f) * wv.scale, cs.w * wv.scale, cs.h * wv.scale},
-                          false, {255, 255, 255, 220});
+                          {std::round(cx - cs.ax * wv.scale), std::round(cy - (cs.ay + 6.0f) * wv.scale),
+                           cs.w * wv.scale, cs.h * wv.scale},
+                          false, {255, 255, 255, 230}, cs.additive);
         }
     }
 
-    for (const auto& fn : floatNums_) {
+    for (const auto& pf : floatPool_) {
+        if (!pf.active) continue;
+        const auto& fn = pf.fn;
         std::string txt = fn.evade ? "MISS" : std::to_string(fn.value);
         Color col = fn.evade ? Color{150, 225, 255, 255}
                   : (fn.heal ? Color{110, 240, 130, 255}
                   : (fn.crit ? Color{255, 215, 70, 255} : Color{255, 255, 255, 255}));
-        r.drawText((fn.pos.x - wv.camX) * wv.scale, (fn.pos.y - wv.camY) * wv.scale, 1, txt, col);
+        r.drawText(std::round((fn.pos.x - wv.camX) * wv.scale), std::round((fn.pos.y - wv.camY) * wv.scale), 1, txt, col);
     }
 
     if (fadeAlpha_ > 0.02f) {
@@ -2147,21 +3077,23 @@ void GameApp::render(IRender2D& r) const {
 
     if (mode_ == AppMode::Cutscene) {
         if (!events_.choices.empty()) {
-            const float cw = 260.0f;
-            const float ch = 18.0f * static_cast<float>(events_.choices.size()) + 16.0f;
-            const float cx = (static_cast<float>(vp_.logicalW) - cw) * 0.5f;
-            const float cy = (static_cast<float>(vp_.logicalH) - ch) * 0.5f;
-            r.drawRect({cx, cy, cw, ch}, {20, 17, 15, 240});
-            r.drawBorder({cx, cy, cw, ch}, 2.0f, {229, 169, 60, 255});
+            // Unified Bubble Choice Dialog (uses original UI1 9-slice bubble frame)
+            size_t maxLen = 18;
+            for (const auto& c : events_.choices) maxLen = std::max(maxLen, c.size());
+            const float cw = std::floor(std::clamp(static_cast<float>(maxLen) * 6.0f + 32.0f, 160.0f, static_cast<float>(vp_.logicalW) - 32.0f));
+            const float ch = std::floor(18.0f * static_cast<float>(events_.choices.size()) + 18.0f);
+            const float cx = std::floor((static_cast<float>(vp_.logicalW) - cw) * 0.5f);
+            const float cy = std::floor((static_cast<float>(vp_.logicalH) - ch) * 0.45f);
+            drawBubbleFrame(r, cx, cy, cw, ch, false, 0.0f);
             for (size_t i = 0; i < events_.choices.size(); ++i) {
                 bool sel = (static_cast<int>(i) == events_.selectedChoiceIdx);
-                float iy = cy + 8.0f + static_cast<float>(i) * 18.0f;
+                float iy = cy + 9.0f + static_cast<float>(i) * 18.0f;
                 if (sel) {
-                    r.drawRect({cx + 6.0f, iy - 2.0f, cw - 12.0f, 16.0f}, {229, 169, 60, 72});
-                    r.drawBorder({cx + 6.0f, iy - 2.0f, cw - 12.0f, 16.0f}, 1.0f, {229, 169, 60, 255});
+                    r.drawRect({cx + 6.0f, iy - 2.0f, cw - 12.0f, 16.0f}, {229, 169, 60, 88});
+                    r.drawBorder({cx + 6.0f, iy - 2.0f, cw - 12.0f, 16.0f}, 1.0f, {176, 98, 22, 255});
                 }
                 r.drawText(cx + 14.0f, iy + 2.0f, 1, events_.choices[i],
-                           sel ? Color{229, 169, 60, 255} : Color{245, 236, 216, 255});
+                           sel ? Color{110, 69, 24, 255} : Color{20, 17, 15, 255});
             }
             return;
         }
@@ -2214,29 +3146,10 @@ std::vector<std::string> GameApp::wrapDialogLines(const std::string& text, int m
     return lines;
 }
 
-void GameApp::drawSpeechBubble(IRender2D& r, float anchorX, float anchorY,
-                               const std::string& speakerName,
-                               const std::vector<std::string>& lines,
-                               bool showNextIndicator,
-                               float maxBottomY) const {
+void GameApp::drawBubbleFrame(IRender2D& r, float bx, float by, float bw, float bh,
+                              bool showTail, float tailX) const {
     // 1:1 DrawSpeechBubble @0x0ab69c using UI1.png IMGSYS[2][55..60]
-    size_t maxLen = speakerName.size();
-    for (const auto& ln : lines) maxLen = std::max(maxLen, ln.size());
-    const float maxBw = std::min(240.0f, static_cast<float>(vp_.logicalW) - 24.0f);
-    const float bw = std::floor(std::clamp(static_cast<float>(maxLen) * 6.0f + 22.0f, 52.0f, maxBw));
-    const float headerH = speakerName.empty() ? 0.0f : 12.0f;
-    const float bodyH = static_cast<float>(std::max<size_t>(1, lines.size())) * 11.0f;
-    const float bh = std::floor(headerH + bodyH + 14.0f);
-
-    const float rawBx = anchorX - bw * 0.5f;
-    const float rawBy = anchorY - 38.0f - bh - 12.0f;
-    const float bx = std::floor(std::clamp(rawBx, 10.0f, std::max(10.0f, static_cast<float>(vp_.logicalW) - bw - 10.0f)));
-    const float maxBy = std::max(10.0f, maxBottomY - bh - 14.0f);
-    const float by = std::floor(std::clamp(rawBy, 10.0f, maxBy));
-    const float tailX = std::floor(std::clamp(anchorX - 5.0f, bx + 10.0f, bx + bw - 20.0f));
-
-    // Cream-white translucent fill (0xccffffff)
-    r.drawRect({bx + 3.0f, by + 3.0f, bw - 6.0f, bh - 6.0f}, {255, 255, 255, 230});
+    r.drawRect({bx + 3.0f, by + 3.0f, bw - 6.0f, bh - 6.0f}, {255, 252, 245, 235});
     const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
     if (tUi1) {
         const float midW = std::max(0.0f, bw - 14.0f);
@@ -2248,18 +3161,62 @@ void GameApp::drawSpeechBubble(IRender2D& r, float anchorX, float anchorY,
         r.drawTexture(tUi1, {225.0f, 2.0f, 7.0f, 7.0f}, {bx + bw - 7.0f, by, 7.0f, 7.0f}, false, {255, 255, 255, 255});
         r.drawTexture(tUi1, {192.0f, 26.0f, 7.0f, 7.0f}, {bx, by + bh - 7.0f, 7.0f, 7.0f}, false, {255, 255, 255, 255});
         r.drawTexture(tUi1, {225.0f, 26.0f, 7.0f, 7.0f}, {bx + bw - 7.0f, by + bh - 7.0f, 7.0f, 7.0f}, false, {255, 255, 255, 255});
-        r.drawTexture(tUi1, {212.0f, 26.0f, 10.0f, 14.0f}, {tailX, by + bh - 3.0f, 10.0f, 14.0f}, false, {255, 255, 255, 255});
+        if (showTail) {
+            r.drawTexture(tUi1, {212.0f, 26.0f, 10.0f, 14.0f}, {tailX, by + bh - 3.0f, 10.0f, 14.0f}, false, {255, 255, 255, 255});
+        }
     } else {
         r.drawBorder({bx, by, bw, bh}, 1.5f, {70, 58, 46, 255});
     }
+}
 
+void GameApp::drawSpeechBubble(IRender2D& r, float anchorX, float anchorY,
+                               const std::string& speakerName,
+                               const std::vector<std::string>& lines,
+                               bool showNextIndicator,
+                               float maxBottomY,
+                               bool showTail,
+                               int miniPortraitIdx) const {
+    const bool hasPortrait = (miniPortraitIdx >= 0);
+    const float portraitW = hasPortrait ? 26.0f : 0.0f;
+    size_t maxLen = speakerName.size();
+    for (const auto& ln : lines) maxLen = std::max(maxLen, ln.size());
+    const float maxBw = std::min(300.0f, static_cast<float>(vp_.logicalW) - 24.0f);
+    const float bw = std::floor(std::clamp(static_cast<float>(maxLen) * 6.0f + 24.0f + portraitW, 76.0f, maxBw));
+    const float headerH = speakerName.empty() ? 0.0f : 13.0f;
+    const float bodyH = static_cast<float>(std::max<size_t>(1, lines.size())) * 11.0f;
+    const float contentH = std::max(hasPortrait ? 24.0f : 0.0f, headerH + bodyH);
+    const float bh = std::floor(contentH + 14.0f);
+
+    const float rawBx = anchorX - bw * 0.5f;
+    const float rawBy = showTail ? (anchorY - 38.0f - bh - 12.0f) : anchorY;
+    const float bx = std::floor(std::clamp(rawBx, 10.0f, std::max(10.0f, static_cast<float>(vp_.logicalW) - bw - 10.0f)));
+    const float maxBy = std::max(10.0f, maxBottomY - bh - (showTail ? 14.0f : 6.0f));
+    const float by = std::floor(std::clamp(rawBy, 10.0f, maxBy));
+    const float tailX = std::floor(std::clamp(anchorX - 5.0f, bx + 10.0f, bx + bw - 20.0f));
+
+    drawBubbleFrame(r, bx, by, bw, bh, showTail, tailX);
+
+    if (hasPortrait) {
+        const RgbaImage* psheet = nullptr;
+        PngiRecord prect{};
+        if (sprites_.getMiniPortraitSlice(miniPortraitIdx, psheet, prect) && psheet) {
+            TextureHandle pt = getSheetTex(r, *psheet);
+            if (pt) {
+                r.drawTexture(pt, {static_cast<float>(prect.x), static_cast<float>(prect.y),
+                                   static_cast<float>(prect.w), static_cast<float>(prect.h)},
+                              {bx + 7.0f, by + 7.0f, 22.0f, 23.0f}, false, {255, 255, 255, 255});
+            }
+        }
+    }
+
+    const float tx = bx + 10.0f + portraitW;
     float ly = by + 7.0f;
     if (!speakerName.empty()) {
-        r.drawText(bx + 10.0f, ly, 1, speakerName, {110, 69, 24, 255});
-        ly += 12.0f;
+        r.drawText(tx, ly, 1, speakerName, {110, 69, 24, 255});
+        ly += 13.0f;
     }
     for (const auto& ln : lines) {
-        r.drawText(bx + 10.0f, ly, 1, ln, {20, 17, 15, 255});
+        r.drawText(tx, ly, 1, ln, {20, 17, 15, 255});
         ly += 11.0f;
     }
     if (showNextIndicator) {
@@ -2269,29 +3226,16 @@ void GameApp::drawSpeechBubble(IRender2D& r, float anchorX, float anchorY,
 }
 
 void GameApp::drawStoryDialog(IRender2D& r, const WorldView& wv) const {
+    // 100% Unified Bubble Renderer for ALL dialog types (cutscene, NPC chat, narration, monologue)
+    const int maxCols = std::max(20, std::min(42, (vp_.logicalW - 76) / 6));
+    auto lines = wrapDialogLines(events_.dialogText, maxCols, 6);
+
     if (events_.isCenterNarration) {
-        // 1:1 EVTSYSTEM_DrawTellCenter @0x086c50
-        const float bw = static_cast<float>(vp_.logicalW) - 56.0f;
-        const int maxCols = std::max(24, static_cast<int>((bw - 24.0f) / 6.0f));
-        auto lines = wrapDialogLines(events_.dialogText, maxCols, 5);
-        const float bh = std::max(64.0f, static_cast<float>(lines.size()) * 13.0f + 34.0f);
-        const float by = std::floor(static_cast<float>(vp_.logicalH) * 0.33f - bh * 0.25f);
-        r.drawRect({0.0f, by, static_cast<float>(vp_.logicalW), bh}, {10, 8, 7, 195});
-        float ly = by + 12.0f;
-        for (const auto& ln : lines) {
-            float lw = static_cast<float>(ln.size()) * 6.0f;
-            float lx = std::floor((static_cast<float>(vp_.logicalW) - lw) * 0.5f);
-            r.drawText(lx, ly, 1, ln, {245, 236, 216, 255});
-            ly += 13.0f;
-        }
-        float bob = std::floor(std::sin(animTime_ * 6.0f) * 1.5f);
-        r.drawText(std::floor(static_cast<float>(vp_.logicalW) - 72.0f), by + bh - 14.0f + bob, 1, "[A]", {229, 169, 60, 255});
+        drawSpeechBubble(r, static_cast<float>(vp_.logicalW) * 0.5f, 28.0f, "", lines,
+                         true, static_cast<float>(vp_.logicalH) - 12.0f, false, -1);
         return;
     }
 
-    const PortraitDrawSpec ps = db_.portraitSpecForChar(events_.activeSpeakerType,
-                                                        events_.activeSpeakerId,
-                                                        events_.activeDialogEmotion);
     Vec2 spkWorld{};
     const bool hasSpkPos = findSpeakerWorldPos(events_.activeSpeakerType, events_.activeSpeakerId, spkWorld);
     const float spkSx = (spkWorld.x - wv.camX) * wv.scale;
@@ -2299,114 +3243,28 @@ void GameApp::drawStoryDialog(IRender2D& r, const WorldView& wv) const {
     const bool spkVisible = hasSpkPos && spkSx >= -16.0f && spkSx <= static_cast<float>(vp_.logicalW) + 16.0f &&
                             spkSy >= -16.0f && spkSy <= static_cast<float>(vp_.logicalH) + 16.0f;
 
-    // Speaker without portrait standing on screen -> full 1:1 anchored speech bubble
-    if (!ps.valid && spkVisible) {
-        const int maxCols = std::max(18, std::min(36, (vp_.logicalW - 48) / 6));
-        auto lines = wrapDialogLines(events_.dialogText, maxCols, 4);
-        drawSpeechBubble(r, spkSx, spkSy, events_.speaker, lines, true, static_cast<float>(vp_.logicalH) - 12.0f);
-        return;
-    }
-
-    // 1:1 EVTSYSTEM_DrawDialog @0x086c9c using UI3[22], UI3[20/21], Quest.png [6][64], and PORTRAITBASE
-    const float ds = std::min(1.0f, static_cast<float>(vp_.logicalW) / 480.0f);
-    const float panelH = std::floor(131.0f * ds);
-    const float panelY = std::floor(static_cast<float>(vp_.logicalH) - panelH);
-    const TextureHandle tUi3 = getSheetTex(r, sprites_.ui3Sheet());
-    if (tUi3 && sprites_.ui3Rects().size() > 22) {
-        const auto& fr = sprites_.ui3Rects()[22];
-        r.drawTexture(tUi3, {static_cast<float>(fr.x), static_cast<float>(fr.y),
-                             static_cast<float>(fr.w), static_cast<float>(fr.h)},
-                      {0.0f, panelY, static_cast<float>(vp_.logicalW), panelH}, false, {255, 255, 255, 255});
+    const int miniPort = (events_.activePortraitIdx >= 0) ? events_.activePortraitIdx : -1;
+    if (spkVisible) {
+        drawSpeechBubble(r, spkSx, spkSy, events_.speaker, lines, true,
+                         static_cast<float>(vp_.logicalH) - 12.0f, true, miniPort);
     } else {
-        r.drawRect({0.0f, panelY, static_cast<float>(vp_.logicalW), panelH}, {20, 17, 15, 235});
-        r.drawBorder({0.0f, panelY, static_cast<float>(vp_.logicalW), panelH}, 2.0f, {229, 169, 60, 255});
-    }
-
-    const bool isLeftHero = (events_.activeSpeakerType == 0) ||
-                            (events_.activeSpeakerType == 2 && events_.activeSpeakerId == 283 && prologueBlockActive_);
-    if (ps.valid) {
-        const RgbaImage* sheet = nullptr;
-        PngiRecord baseRect{};
-        if (sprites_.getPortraitPiece(ps.sheetIdx, ps.basePieceIdx, sheet, baseRect) && sheet && sheet->valid()) {
-            const TextureHandle ptex = getSheetTex(r, *sheet);
-            if (ptex) {
-                const float pScale = ds * 0.62f;
-                const float pw = std::round(static_cast<float>(baseRect.w) * pScale);
-                const float ph = std::round(static_cast<float>(baseRect.h) * pScale);
-                const float px = isLeftHero ? 0.0f : std::round(static_cast<float>(vp_.logicalW) - pw);
-                const float py = std::round(static_cast<float>(vp_.logicalH) - ph);
-                r.drawTexture(ptex, {static_cast<float>(baseRect.x), static_cast<float>(baseRect.y),
-                                     static_cast<float>(baseRect.w), static_cast<float>(baseRect.h)},
-                              {px, py, pw, ph}, !isLeftHero, {255, 255, 255, 255});
-                if (ps.exprPieceIdx >= 0) {
-                    const RgbaImage* esheet = nullptr;
-                    PngiRecord exprRect{};
-                    if (sprites_.getPortraitPiece(ps.sheetIdx, ps.exprPieceIdx, esheet, exprRect) && esheet == sheet) {
-                        const float ew = std::round(static_cast<float>(exprRect.w) * pScale);
-                        const float eh = std::round(static_cast<float>(exprRect.h) * pScale);
-                        const float dx = static_cast<float>(baseRect.anchorX - exprRect.anchorX) * pScale;
-                        const float dy = static_cast<float>(baseRect.anchorY - exprRect.anchorY) * pScale;
-                        const float ex = isLeftHero ? std::round(px + dx) : std::round(px + pw - dx - ew);
-                        const float ey = std::round(py + dy);
-                        r.drawTexture(ptex, {static_cast<float>(exprRect.x), static_cast<float>(exprRect.y),
-                                             static_cast<float>(exprRect.w), static_cast<float>(exprRect.h)},
-                                      {ex, ey, ew, eh}, !isLeftHero, {255, 255, 255, 255});
-                    }
-                }
-            }
-        }
-        if (tUi3 && sprites_.ui3Rects().size() > 21) {
-            const int tabIdx = isLeftHero ? 21 : 20;
-            const auto& tr = sprites_.ui3Rects()[tabIdx];
-            const float tw = std::round(static_cast<float>(tr.w) * ds);
-            const float th = std::round(static_cast<float>(tr.h) * ds);
-            const float tx = isLeftHero ? std::round(86.0f * ds)
-                                        : std::round(static_cast<float>(vp_.logicalW) - (480.0f - 155.0f) * ds);
-            const float ty = std::round(static_cast<float>(vp_.logicalH) - th);
-            r.drawTexture(tUi3, {static_cast<float>(tr.x), static_cast<float>(tr.y),
-                                 static_cast<float>(tr.w), static_cast<float>(tr.h)},
-                          {tx, ty, tw, th}, false, {255, 255, 255, 255});
-        }
-    }
-
-    const float textX = ps.valid ? (isLeftHero ? std::floor(170.0f * ds) : std::floor(14.0f * ds)) : 18.0f;
-    const float textW = ps.valid ? (isLeftHero ? (static_cast<float>(vp_.logicalW) - textX - 16.0f)
-                                               : (static_cast<float>(vp_.logicalW) - 170.0f * ds - 14.0f))
-                                 : (static_cast<float>(vp_.logicalW) - 36.0f);
-
-    if (const TextureHandle tQuest = getSheetTex(r, sprites_.questSheet())) {
-        r.drawTexture(tQuest, {268.0f, 409.0f, 201.0f, 8.0f},
-                      {textX - 3.0f, std::floor(static_cast<float>(vp_.logicalH) - 71.0f * ds),
-                       std::min(201.0f * ds, textW), std::round(8.0f * ds)},
-                      false, {255, 255, 255, 255});
-    }
-    if (!events_.speaker.empty()) {
-        r.drawText(textX, std::floor(static_cast<float>(vp_.logicalH) - 92.0f * ds), 1, events_.speaker, {255, 215, 110, 255});
-    }
-    const int maxCols = std::max(18, static_cast<int>(textW / 6.0f));
-    auto lines = wrapDialogLines(events_.dialogText, maxCols, 4);
-    float ly = std::floor(static_cast<float>(vp_.logicalH) - 58.0f * ds);
-    for (const auto& ln : lines) {
-        r.drawText(textX, ly, 1, ln, {245, 236, 216, 255});
-        ly += 12.0f;
-    }
-    float bob = std::floor(std::sin(animTime_ * 6.0f) * 1.5f);
-    r.drawText(textX + textW - 22.0f, std::floor(static_cast<float>(vp_.logicalH) - 16.0f) + bob, 1, "[A]", {229, 169, 60, 255});
-
-    if (spkVisible && !events_.speaker.empty()) {
-        drawSpeechBubble(r, spkSx, spkSy, events_.speaker, {}, false, panelY);
+        drawSpeechBubble(r, static_cast<float>(vp_.logicalW) * 0.5f, 22.0f, events_.speaker, lines, true,
+                         static_cast<float>(vp_.logicalH) - 12.0f, false, miniPort);
     }
 }
 
 void GameApp::renderPauseMenu(IRender2D& r) const {
     // 1:1 TouchUIView Pause Menu using verified original atlas rects from libgame.so IMGSYS_GetLoc
-    const float uiScale = std::min(1.15f, std::min(static_cast<float>(vp_.logicalW) / 480.0f,
-                                                   static_cast<float>(vp_.logicalH) / 320.0f));
+    const float uiScale = std::min(static_cast<float>(vp_.logicalW) / 480.0f,
+                                   static_cast<float>(vp_.logicalH) / 320.0f);
     const float ox = std::floor((static_cast<float>(vp_.logicalW) - 480.0f * uiScale) * 0.5f);
     const float oy = std::floor((static_cast<float>(vp_.logicalH) - 320.0f * uiScale) * 0.5f);
     auto R = [&](float x, float y, float w, float h) -> Rect {
         return {ox + x * uiScale, oy + y * uiScale, w * uiScale, h * uiScale};
     };
+    const Color kInkDark{75, 57, 45, 255};
+    const Color kInkCrimson{140, 28, 28, 255};
+    const Color kInkMuted{112, 92, 74, 255};
 
     r.drawRect({0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {8, 6, 5, 165});
 
@@ -2416,6 +3274,22 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
     const TextureHandle tItem1 = getSheetTex(r, sprites_.itemIcons1());
     const TextureHandle tItem2 = getSheetTex(r, sprites_.itemIcons2());
     const TextureHandle tSkill = getSheetTex(r, sprites_.skillIcons());
+
+    auto drawRoundRect = [&](float x, float y, float w, float h) {
+        r.drawRect(R(x + 15.0f, y + 15.0f, w - 30.0f, h - 30.0f), {0, 0, 0, 216});
+        if (!tUi1) {
+            r.drawBorder(R(x, y, w, h), 1.5f, {160, 140, 108, 255});
+            return;
+        }
+        r.drawTexture(tUi1, {464.0f, 106.0f, 15.0f, 15.0f}, R(x, y, 15.0f, 15.0f), false, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {482.0f, 106.0f, 15.0f, 15.0f}, R(x + w - 15.0f, y, 15.0f, 15.0f), false, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {464.0f, 124.0f, 15.0f, 15.0f}, R(x, y + h - 15.0f, 15.0f, 15.0f), false, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {482.0f, 124.0f, 15.0f, 15.0f}, R(x + w - 15.0f, y + h - 15.0f, 15.0f, 15.0f), false, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {441.0f, 153.0f, 15.0f, 280.0f}, R(x, y + 15.0f, 15.0f, h - 30.0f), false, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {441.0f, 153.0f, 15.0f, 280.0f}, R(x + w - 15.0f, y + 15.0f, 15.0f, h - 30.0f), true, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {250.0f, 396.0f, 180.0f, 15.0f}, R(x + 15.0f, y, w - 30.0f, 15.0f), false, {255, 255, 255, 255});
+        r.drawTexture(tUi1, {250.0f, 396.0f, 180.0f, 15.0f}, R(x + 15.0f, y + h - 15.0f, w - 30.0f, 15.0f), false, {255, 255, 255, 255});
+    };
 
     const int ci = (menuCharIdx_ >= 0 && menuCharIdx_ < 3 && partyPresent_[menuCharIdx_]) ? menuCharIdx_ : activePartyIdx_;
     const Entity& m = party_[ci];
@@ -2458,6 +3332,8 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
 
     // Active portrait tab overlapping main panel edge
     drawPartyTab(ci, true);
+    // Close / Back icon (UI2[29] 370,153,42,40)
+    if (tUi2) r.drawTexture(tUi2, {370.0f, 153.0f, 42.0f, 40.0f}, R(435.0f, 2.0f, 34.0f, 32.0f), false, {255, 255, 255, 255});
 
     // Bottom 6-Tab Bar: UI1[0] + UI1[2] with UI1[5..10] tab labels and UI1[11] active glow
     if (tUi1) {
@@ -2525,45 +3401,48 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
     };
 
     if (pauseTab_ == 0) {
-        // STATUS (TouchUIView_DrawStatus)
+        // STATUS (TouchUIView_DrawStatus @0xc7d18)
         if (tUi2) r.drawTexture(tUi2, {102.0f, 108.0f, 132.0f, 79.0f}, R(56.0f, 52.0f, 118.0f, 96.0f), false, {255, 255, 255, 255});
         drawHeroPreview(115.0f, 128.0f);
-        r.drawText(ox + 186.0f * uiScale, oy + 36.0f * uiScale, 1, m.name + "  Lv." + std::to_string(m.level), {229, 169, 60, 255});
-        r.drawText(ox + 186.0f * uiScale, oy + 50.0f * uiScale, 1, db_.className(m.classId), {220, 210, 195, 255});
+        r.drawText(ox + 186.0f * uiScale, oy + 36.0f * uiScale, 1, m.name + "  Lv." + std::to_string(m.level), kInkCrimson);
+        r.drawText(ox + 186.0f * uiScale, oy + 50.0f * uiScale, 1, db_.className(m.classId), kInkMuted);
 
-        r.drawText(ox + 186.0f * uiScale, oy + 78.0f * uiScale, 1, "HP " + std::to_string(m.hp) + "/" + std::to_string(m.stats.maxHp), {255, 160, 150, 255});
+        r.drawText(ox + 186.0f * uiScale, oy + 78.0f * uiScale, 1, "HP " + std::to_string(m.hp) + "/" + std::to_string(m.stats.maxHp), kInkDark);
         drawGauge(186.0f, 90.0f, 185.0f, static_cast<float>(m.hp) / std::max(1, m.stats.maxHp), 506.0f);
-        r.drawText(ox + 186.0f * uiScale, oy + 99.0f * uiScale, 1, "MP " + std::to_string(m.mp) + "/" + std::to_string(m.stats.maxMp), {140, 200, 255, 255});
+        r.drawText(ox + 186.0f * uiScale, oy + 99.0f * uiScale, 1, "MP " + std::to_string(m.mp) + "/" + std::to_string(m.stats.maxMp), kInkDark);
         drawGauge(186.0f, 111.0f, 185.0f, static_cast<float>(m.mp) / std::max(1, m.stats.maxMp), 499.0f);
         const uint32_t nextExp = std::max(1u, nextExpForLevel(m.level));
-        r.drawText(ox + 186.0f * uiScale, oy + 120.0f * uiScale, 1, "EXP " + std::to_string(m.exp) + "/" + std::to_string(nextExp), {245, 220, 120, 255});
+        r.drawText(ox + 186.0f * uiScale, oy + 120.0f * uiScale, 1, "EXP " + std::to_string(m.exp) + "/" + std::to_string(nextExp), kInkDark);
         drawGauge(186.0f, 132.0f, 185.0f, static_cast<float>(m.exp) / static_cast<float>(nextExp), 492.0f);
 
         static const char* kStatNames[5] = {"STR", "DEX", "VIT", "INT", "MEN"};
         const int statVals[5] = {m.baseStats.str + m.bonusStats.str, m.baseStats.dex + m.bonusStats.dex,
                                  m.baseStats.vit + m.bonusStats.vit, m.baseStats.intel + m.bonusStats.intel,
                                  m.baseStats.men + m.bonusStats.men};
-        r.drawText(ox + 58.0f * uiScale, oy + 156.0f * uiScale, 1, "PTS: " + std::to_string(m.statPoints), {229, 169, 60, 255});
+        r.drawText(ox + 58.0f * uiScale, oy + 156.0f * uiScale, 1, "PTS: " + std::to_string(m.statPoints), kInkCrimson);
         for (int s = 0; s < 5; ++s) {
             const float sy = 170.0f + static_cast<float>(s) * 16.0f;
             const bool sel = (s == pauseCursor_);
-            if (sel) r.drawRect(R(56.0f, sy - 2.0f, 118.0f, 14.0f), {229, 169, 60, 72});
+            if (sel && tQuest) {
+                r.drawTexture(tQuest, {148.0f, 332.0f, 310.0f, 37.0f}, R(54.0f, sy - 2.0f, 122.0f, 15.0f), false, {255, 255, 255, 220});
+            }
             r.drawText(ox + 60.0f * uiScale, oy + sy * uiScale, 1,
                        std::string(kStatNames[s]) + "  " + std::to_string(statVals[s]),
-                       sel ? Color{255, 235, 160, 255} : Color{245, 236, 216, 255});
+                       sel ? Color{255, 235, 160, 255} : kInkDark);
             if (m.statPoints > 0 && tUi1) {
                 r.drawTexture(tUi1, {2.0f, 2.0f, 30.0f, 30.0f}, R(156.0f, sy - 2.0f, 13.0f, 13.0f), false, {255, 255, 255, 255});
             }
         }
-        r.drawText(ox + 188.0f * uiScale, oy + 156.0f * uiScale, 1, "DMG: " + std::to_string(m.stats.physDmg), {245, 236, 216, 255});
-        r.drawText(ox + 286.0f * uiScale, oy + 156.0f * uiScale, 1, "M.DMG: " + std::to_string(m.stats.magDmg), {180, 220, 255, 255});
-        r.drawText(ox + 188.0f * uiScale, oy + 174.0f * uiScale, 1, "DEF: " + std::to_string(m.stats.physDef), {245, 236, 216, 255});
-        r.drawText(ox + 286.0f * uiScale, oy + 174.0f * uiScale, 1, "M.DEF: " + std::to_string(m.stats.magDef), {180, 220, 255, 255});
-        r.drawText(ox + 188.0f * uiScale, oy + 192.0f * uiScale, 1, "CRT: " + std::to_string(static_cast<int>(m.stats.critPct)) + "%", {255, 210, 110, 255});
-        r.drawText(ox + 286.0f * uiScale, oy + 192.0f * uiScale, 1, "EVD: " + std::to_string(static_cast<int>(m.stats.evadePct)) + "%", {150, 235, 170, 255});
-        r.drawText(ox + 188.0f * uiScale, oy + 220.0f * uiScale, 1, "GOLD: " + std::to_string(inventory_.gold), {229, 169, 60, 255});
+        r.drawText(ox + 188.0f * uiScale, oy + 169.0f * uiScale, 1, "DMG: " + std::to_string(m.stats.physDmg), kInkDark);
+        r.drawText(ox + 286.0f * uiScale, oy + 169.0f * uiScale, 1, "M.DMG: " + std::to_string(m.stats.magDmg), kInkDark);
+        r.drawText(ox + 188.0f * uiScale, oy + 182.0f * uiScale, 1, "DEF: " + std::to_string(m.stats.physDef), kInkDark);
+        r.drawText(ox + 286.0f * uiScale, oy + 182.0f * uiScale, 1, "M.DEF: " + std::to_string(m.stats.magDef), kInkDark);
+        r.drawText(ox + 188.0f * uiScale, oy + 195.0f * uiScale, 1, "CRT: " + std::to_string(static_cast<int>(m.stats.critPct)) + "%", kInkDark);
+        r.drawText(ox + 286.0f * uiScale, oy + 195.0f * uiScale, 1, "EVD: " + std::to_string(static_cast<int>(m.stats.evadePct)) + "%", kInkDark);
+        r.drawText(ox + 188.0f * uiScale, oy + 216.0f * uiScale, 1, "GOLD: " + std::to_string(inventory_.gold), kInkCrimson);
     } else if (pauseTab_ == 1) {
-        // EQUIP (TouchUIView_DrawEquip)
+        // EQUIP (TouchUIView_DrawEquip @0xc8f64)
+        if (tUi1) r.drawTexture(tUi1, {390.0f, 153.0f, 47.0f, 231.0f}, R(198.0f, 25.0f, 26.0f, 224.0f), false, {255, 255, 255, 220});
         static const Rect kEquipBg[8] = {
             {394.0f, 2.0f, 32.0f, 32.0f}, {429.0f, 2.0f, 32.0f, 32.0f},
             {394.0f, 37.0f, 32.0f, 32.0f}, {429.0f, 37.0f, 32.0f, 32.0f},
@@ -2584,70 +3463,95 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             if (sel && tUi1) r.drawTexture(tUi1, {464.0f, 39.0f, 43.0f, 40.0f}, R(sx - 3.0f, sy - 3.0f, 43.0f, 40.0f), false, {255, 255, 255, 255});
         }
         drawHeroPreview(182.0f, 130.0f);
-        r.drawText(ox + 230.0f * uiScale, oy + 32.0f * uiScale, 1, "BAG (" + std::to_string(inventory_.bag.size()) + ")", {229, 169, 60, 255});
+        r.drawText(ox + 230.0f * uiScale, oy + 32.0f * uiScale, 1, "BAG (" + std::to_string(inventory_.bag.size()) + ")", kInkCrimson);
+        const int bagRowStart = pauseDetailOpen_ ? (std::max(0, (pauseCursor_ / 4) - 2) * 4) : 0;
         for (int b = 0; b < 12; ++b) {
+            const int bagIdx = bagRowStart + b;
             const float bx = 228.0f + static_cast<float>(b % 4) * 39.0f;
             const float by = 48.0f + static_cast<float>(b / 4) * 38.0f;
-            const bool sel = (pauseDetailOpen_ && b == pauseCursor_);
+            const bool sel = (pauseDetailOpen_ && bagIdx == pauseCursor_);
             if (tUi1) {
                 r.drawTexture(tUi1, sel ? Rect{464.0f, 2.0f, 37.0f, 34.0f} : Rect{101.0f, 2.0f, 37.0f, 34.0f},
                               R(bx, by, 37.0f, 34.0f), false, {255, 255, 255, 255});
             }
-            if (b < static_cast<int>(inventory_.bag.size())) {
-                drawItemIcon(inventory_.bag[b].itemId, bx + 4.0f, by + 3.0f, 28.0f);
-                if (inventory_.bag[b].count > 1) {
-                    r.drawText(ox + (bx + 20.0f) * uiScale, oy + (by + 23.0f) * uiScale, 1, std::to_string(inventory_.bag[b].count), {255, 240, 140, 255});
+            if (bagIdx < static_cast<int>(inventory_.bag.size())) {
+                drawItemIcon(inventory_.bag[bagIdx].itemId, bx + 4.0f, by + 3.0f, 28.0f);
+                if (inventory_.bag[bagIdx].count > 1) {
+                    r.drawText(ox + (bx + 20.0f) * uiScale, oy + (by + 23.0f) * uiScale, 1, std::to_string(inventory_.bag[bagIdx].count), {255, 240, 140, 255});
                 }
             }
             if (sel && tUi1) r.drawTexture(tUi1, {464.0f, 39.0f, 43.0f, 40.0f}, R(bx - 3.0f, by - 3.0f, 43.0f, 40.0f), false, {255, 255, 255, 255});
         }
         uint16_t inspId = (!pauseDetailOpen_) ? inventory_.equipped[ci][pauseCursor_]
                         : ((pauseCursor_ < static_cast<int>(inventory_.bag.size())) ? inventory_.bag[pauseCursor_].itemId : 0);
-        r.drawText(ox + 56.0f * uiScale, oy + 210.0f * uiScale, 1,
-                   inspId > 0 ? db_.itemName(inspId) : "Empty Slot", {245, 236, 216, 255});
+        std::string inspLine = inspId > 0 ? db_.itemName(inspId) : "Empty Slot";
+        if (pauseDetailOpen_ && inspId > 0) {
+            int eqSlot = db_.itemEquipSlot(inspId);
+            if (eqSlot >= 0 && eqSlot < 8) {
+                int nd = 0, nmd = 0, od = 0, omd = 0;
+                int np = db_.itemBasePower(inspId, nd, nmd);
+                uint16_t oid = inventory_.equipped[ci][eqSlot];
+                int op = oid > 0 ? db_.itemBasePower(oid, od, omd) : 0;
+                inspLine += "  [Lv." + std::to_string(db_.itemReqLevel(inspId)) + "] ";
+                if (np - op != 0) inspLine += "DMG" + std::string(np >= op ? "+" : "") + std::to_string(np - op) + " ";
+                if (nd - od != 0) inspLine += "DEF" + std::string(nd >= od ? "+" : "") + std::to_string(nd - od) + " ";
+                if (nmd - omd != 0) inspLine += "MDF" + std::string(nmd >= omd ? "+" : "") + std::to_string(nmd - omd);
+            }
+        }
+        r.drawText(ox + 56.0f * uiScale, oy + 210.0f * uiScale, 1, inspLine, kInkDark);
         r.drawText(ox + 56.0f * uiScale, oy + 228.0f * uiScale, 1,
                    "GOLD: " + std::to_string(inventory_.gold) + "   A: " + (pauseDetailOpen_ ? "EQUIP/USE" : "UNEQUIP/BAG"),
-                   {229, 169, 60, 255});
+                   kInkCrimson);
     } else if (pauseTab_ == 2) {
         // SKILL (TouchUIView_DrawSkill)
         const auto& skills = db_.activeSkillsForClass(static_cast<uint8_t>(m.classId));
-        r.drawText(ox + 58.0f * uiScale, oy + 32.0f * uiScale, 1, db_.className(m.classId) + " Skills", {229, 169, 60, 255});
+        r.drawText(ox + 58.0f * uiScale, oy + 32.0f * uiScale, 1,
+                   db_.className(m.classId) + " Skills   SP: " + std::to_string(m.skillPoints), kInkCrimson);
         for (size_t i = 0; i < std::min<size_t>(skills.size(), 8); ++i) {
             const float sx = 58.0f + static_cast<float>(i % 4) * 82.0f;
             const float sy = 52.0f + static_cast<float>(i / 4) * 62.0f;
             const bool sel = (static_cast<int>(i) == pauseCursor_);
+            const int curLv = m.skillLevel(skills[i].actId);
             if (tUi2) {
                 r.drawTexture(tUi2, sel ? Rect{144.0f, 2.0f, 39.0f, 36.0f} : Rect{102.0f, 2.0f, 39.0f, 36.0f},
-                              R(sx, sy, 39.0f, 36.0f), false, {255, 255, 255, 255});
+                              R(sx, sy, 39.0f, 36.0f), false,
+                              curLv > 0 ? Color{255, 255, 255, 255} : Color{160, 150, 140, 200});
                 if (sel) r.drawTexture(tUi2, {102.0f, 41.0f, 48.0f, 46.0f}, R(sx - 5.0f, sy - 5.0f, 48.0f, 46.0f), false, {255, 255, 255, 255});
             }
             if (tSkill) {
                 int aidx = db_.skillAtlasIndexForAct(skills[i].actId);
                 if (aidx >= 0) {
                     r.drawTexture(tSkill, {static_cast<float>((aidx % 16) * 32), static_cast<float>((aidx / 16) * 32), 32.0f, 32.0f},
-                                  R(sx + 4.0f, sy + 2.0f, 31.0f, 31.0f), false, {255, 255, 255, 255});
+                                  R(sx + 4.0f, sy + 2.0f, 31.0f, 31.0f), false,
+                                  curLv > 0 ? Color{255, 255, 255, 255} : Color{110, 105, 100, 180});
                 }
             }
+            r.drawText(ox + (sx + 2.0f) * uiScale, oy + (sy + 26.0f) * uiScale, 1,
+                       std::to_string(curLv) + "/" + std::to_string(skills[i].maxLevel),
+                       curLv > 0 ? Color{255, 235, 120, 255} : Color{180, 170, 160, 200});
             r.drawText(ox + sx * uiScale, oy + (sy + 40.0f) * uiScale, 1, skills[i].name.substr(0, 11),
-                       sel ? Color{229, 169, 60, 255} : Color{230, 220, 200, 255});
+                       sel ? kInkCrimson : kInkDark);
         }
         if (pauseCursor_ < static_cast<int>(skills.size())) {
             const auto& sk = skills[pauseCursor_];
+            const int curLv = m.skillLevel(sk.actId);
+            const int reqLv = db_.neededLevelForSkill(sk.actId, curLv + 1);
             r.drawText(ox + 58.0f * uiScale, oy + 190.0f * uiScale, 1,
-                       sk.name + "  MP:" + std::to_string(sk.mpCost) + "  Lv:" + std::to_string(sk.unlockLevel),
-                       {140, 220, 245, 255});
-            r.drawText(ox + 58.0f * uiScale, oy + 210.0f * uiScale, 1,
-                       "A: Bind to Shortcut Slot " + std::to_string((pauseSubCursor_ % 6) + 1), {229, 169, 60, 255});
+                       sk.name + "  MP:" + std::to_string(sk.mpCost) + "  ReqLv:" + std::to_string(reqLv),
+                       kInkDark);
+            const std::string actionText = (curLv == 0) ? "A: Learn (1 SP)"
+                : ((m.skillPoints > 0 && curLv < sk.maxLevel && m.level >= reqLv)
+                    ? "A: Upgrade (1 SP)"
+                    : ("A: Bind to Shortcut Slot " + std::to_string((pauseSubCursor_ % 6) + 1)));
+            r.drawText(ox + 58.0f * uiScale, oy + 210.0f * uiScale, 1, actionText, kInkCrimson);
         }
     } else if (pauseTab_ == 3) {
         // PARTY (TouchUIView_DrawParty)
         for (int i = 0; i < 3; ++i) {
             const float cy = 38.0f + static_cast<float>(i) * 68.0f;
             const bool sel = (i == pauseCursor_);
-            if (tUi2) {
-                r.drawTexture(tUi2, {102.0f, 108.0f, 132.0f, 79.0f}, R(56.0f, cy, 326.0f, 60.0f), false,
-                              sel ? Color{255, 250, 230, 255} : Color{210, 200, 185, 235});
-            }
+            drawRoundRect(56.0f, cy, 326.0f, 60.0f);
+            if (sel && tUi1) r.drawBorder(R(56.0f, cy, 326.0f, 60.0f), 1.5f, {229, 169, 60, 255});
             if (!partyPresent_[i]) {
                 r.drawText(ox + 120.0f * uiScale, oy + (cy + 24.0f) * uiScale, 1, "Empty Party Slot", {150, 140, 125, 255});
                 continue;
@@ -2663,11 +3567,14 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                                   R(64.0f, cy + 8.0f, 40.0f, 42.0f), false, {255, 255, 255, 255});
                 }
             }
+            static const char* kAiNames[4] = {"AI: AGGR", "AI: ASST", "AI: HEAL", "AI: HOLD"};
             r.drawText(ox + 114.0f * uiScale, oy + (cy + 10.0f) * uiScale, 1,
                        pm.name + "  Lv." + std::to_string(pm.level) + (i == activePartyIdx_ ? " [LEADER]" : ""),
                        i == activePartyIdx_ ? Color{229, 169, 60, 255} : Color{245, 236, 216, 255});
-            drawGauge(114.0f, cy + 28.0f, 150.0f, static_cast<float>(pm.hp) / std::max(1, pm.stats.maxHp), 506.0f);
-            drawGauge(114.0f, cy + 40.0f, 150.0f, static_cast<float>(pm.mp) / std::max(1, pm.stats.maxMp), 499.0f);
+            r.drawText(ox + 114.0f * uiScale, oy + (cy + 47.0f) * uiScale, 1,
+                       kAiNames[static_cast<int>(pm.aiMode) & 3], {150, 220, 245, 255});
+            drawGauge(114.0f, cy + 26.0f, 150.0f, static_cast<float>(pm.hp) / std::max(1, pm.stats.maxHp), 506.0f);
+            drawGauge(114.0f, cy + 36.0f, 150.0f, static_cast<float>(pm.mp) / std::max(1, pm.stats.maxMp), 499.0f);
             if (tUi2) {
                 r.drawTexture(tUi2, (i == activePartyIdx_) ? Rect{186.0f, 49.0f, 102.0f, 26.0f} : Rect{186.0f, 20.0f, 102.0f, 26.0f},
                               R(276.0f, cy + 18.0f, 96.0f, 26.0f), false, {255, 255, 255, 255});
@@ -2677,55 +3584,115 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
         }
     } else if (pauseTab_ == 4) {
         // QUEST (TouchUIView_DrawQuest)
-        if (tQuest) r.drawTexture(tQuest, {2.0f, 168.0f, 168.0f, 233.0f}, R(52.0f, 30.0f, 338.0f, 216.0f), false, {255, 255, 255, 220});
-        if (quests_.active.empty()) {
-            r.drawText(ox + 150.0f * uiScale, oy + 128.0f * uiScale, 1, "No active quests.", {220, 210, 195, 255});
-        } else {
-            for (size_t i = 0; i < std::min<size_t>(quests_.active.size(), 6); ++i) {
-                const auto& q = quests_.active[i];
-                QuestMetaInfo meta = db_.questMeta(q.questId);
-                const float qy = 40.0f + static_cast<float>(i) * 32.0f;
-                const bool sel = (static_cast<int>(i) == pauseCursor_);
-                if (sel && tQuest) r.drawTexture(tQuest, {148.0f, 332.0f, 310.0f, 37.0f}, R(58.0f, qy - 4.0f, 326.0f, 30.0f), false, {255, 255, 255, 255});
-                r.drawText(ox + 68.0f * uiScale, oy + (qy + 5.0f) * uiScale, 1,
-                           meta.title.substr(0, 34) + (q.complete ? " [DONE]" : ""),
-                           q.complete ? Color{110, 235, 140, 255} : Color{245, 236, 216, 255});
-            }
-            if (pauseDetailOpen_ && pauseCursor_ < static_cast<int>(quests_.active.size())) {
-                const auto& q = quests_.active[pauseCursor_];
-                QuestMetaInfo meta = db_.questMeta(q.questId);
-                if (tQuest) r.drawTexture(tQuest, {173.0f, 168.0f, 332.0f, 266.0f}, R(62.0f, 32.0f, 318.0f, 212.0f), false, {255, 255, 255, 255});
-                r.drawText(ox + 82.0f * uiScale, oy + 48.0f * uiScale, 1, meta.title.substr(0, 36), {229, 169, 60, 255});
-                for (size_t oi = 0; oi < std::min<size_t>(meta.objectives.size(), 3); ++oi) {
-                    const auto& obj = meta.objectives[oi];
-                    std::string nm = (meta.completeType == 4) ? db_.monsterName(obj.targetId) : db_.itemName(obj.targetId);
-                    if (nm.empty()) nm = meta.title;
-                    uint16_t cur = (meta.completeType == 4) ? q.objProgress[oi] : static_cast<uint16_t>(inventory_.itemCount(obj.targetId));
-                    r.drawText(ox + 82.0f * uiScale, oy + (70.0f + oi * 14.0f) * uiScale, 1,
-                               nm.substr(0, 24) + " " + std::to_string(cur) + "/" + std::to_string(std::max<int>(1, obj.requiredCount)),
-                               {245, 236, 216, 255});
+        drawRoundRect(52.0f, 30.0f, 338.0f, 216.0f);
+        r.drawText(ox + 68.0f * uiScale, oy + 34.0f * uiScale, 1,
+                   "ACTIVE (" + std::to_string(quests_.active.size()) + ")",
+                   !pauseQuestShowCompleted_ ? Color{229, 169, 60, 255} : Color{160, 150, 138, 255});
+        r.drawText(ox + 188.0f * uiScale, oy + 34.0f * uiScale, 1,
+                   "COMPLETED (" + std::to_string(quests_.completed.size()) + ")  [L/R]",
+                   pauseQuestShowCompleted_ ? Color{229, 169, 60, 255} : Color{160, 150, 138, 255});
+        if (!pauseQuestShowCompleted_) {
+            if (quests_.active.empty()) {
+                r.drawText(ox + 150.0f * uiScale, oy + 128.0f * uiScale, 1, "No active quests.", {220, 210, 195, 255});
+            } else {
+                const int qStart = std::max(0, pauseCursor_ - 5);
+                const size_t qEnd = std::min(quests_.active.size(), static_cast<size_t>(qStart) + 6u);
+                for (size_t i = static_cast<size_t>(qStart); i < qEnd; ++i) {
+                    const auto& q = quests_.active[i];
+                    QuestMetaInfo meta = db_.questMeta(q.questId);
+                    const float qy = 52.0f + static_cast<float>(i - static_cast<size_t>(qStart)) * 28.0f;
+                    const bool sel = (static_cast<int>(i) == pauseCursor_);
+                    if (sel && tQuest) r.drawTexture(tQuest, {148.0f, 332.0f, 310.0f, 37.0f}, R(58.0f, qy - 4.0f, 326.0f, 26.0f), false, {255, 255, 255, 255});
+                    r.drawText(ox + 68.0f * uiScale, oy + (qy + 4.0f) * uiScale, 1,
+                               meta.title.substr(0, 34) + (q.complete ? " [DONE]" : ""),
+                               q.complete ? Color{110, 235, 140, 255} : Color{245, 236, 216, 255});
                 }
-                r.drawText(ox + 82.0f * uiScale, oy + 220.0f * uiScale, 1, "B / A: CLOSE DETAIL", {229, 169, 60, 255});
+                if (pauseDetailOpen_ && pauseCursor_ < static_cast<int>(quests_.active.size())) {
+                    const auto& q = quests_.active[pauseCursor_];
+                    QuestMetaInfo meta = db_.questMeta(q.questId);
+                    if (tQuest) r.drawTexture(tQuest, {173.0f, 168.0f, 332.0f, 266.0f}, R(62.0f, 32.0f, 318.0f, 212.0f), false, {255, 255, 255, 255});
+                    r.drawText(ox + 82.0f * uiScale, oy + 46.0f * uiScale, 1, meta.title.substr(0, 36), {229, 169, 60, 255});
+                    for (size_t oi = 0; oi < std::min<size_t>(meta.objectives.size(), 3); ++oi) {
+                        const auto& obj = meta.objectives[oi];
+                        std::string nm = (meta.completeType == 4) ? db_.monsterName(obj.targetId) : db_.itemName(obj.targetId);
+                        if (nm.empty()) nm = meta.title;
+                        uint16_t cur = (meta.completeType == 4) ? q.objProgress[oi] : static_cast<uint16_t>(inventory_.itemCount(obj.targetId));
+                        r.drawText(ox + 82.0f * uiScale, oy + (66.0f + oi * 13.0f) * uiScale, 1,
+                                   nm.substr(0, 24) + " " + std::to_string(cur) + "/" + std::to_string(std::max<int>(1, obj.requiredCount)),
+                                   {245, 236, 216, 255});
+                    }
+                    // Scrolled quest description clipped inside detail panel
+                    auto qlines = wrapDialogLines(meta.summary, 44, 16);
+                    r.setClip(R(78.0f, 108.0f, 286.0f, 92.0f));
+                    for (size_t li = static_cast<size_t>(pauseQuestScroll_); li < qlines.size(); ++li) {
+                        float ly = 112.0f + static_cast<float>(li - static_cast<size_t>(pauseQuestScroll_)) * 12.0f;
+                        if (ly > 196.0f) break;
+                        r.drawText(ox + 82.0f * uiScale, oy + ly * uiScale, 1, qlines[li], {225, 215, 195, 255});
+                    }
+                    r.clearClip();
+                    // Authentic UI2 OK button (matches getTopCursorOverlay focus rect)
+                    if (tUi2) r.drawTexture(tUi2, {186.0f, 20.0f, 102.0f, 26.0f}, R(210.0f, 210.0f, 72.0f, 24.0f), false, {255, 255, 255, 255});
+                    r.drawText(ox + 238.0f * uiScale, oy + 217.0f * uiScale, 1, "OK", {255, 245, 220, 255});
+                }
+            }
+        } else {
+            completedQuestScratch_.assign(quests_.completed.begin(), quests_.completed.end());
+            std::sort(completedQuestScratch_.begin(), completedQuestScratch_.end());
+            const auto& comp = completedQuestScratch_;
+            if (comp.empty()) {
+                r.drawText(ox + 138.0f * uiScale, oy + 128.0f * uiScale, 1, "No completed quests.", {220, 210, 195, 255});
+            } else {
+                const int qStart = std::max(0, pauseCursor_ - 5);
+                const size_t qEnd = std::min(comp.size(), static_cast<size_t>(qStart) + 6u);
+                for (size_t i = static_cast<size_t>(qStart); i < qEnd; ++i) {
+                    QuestMetaInfo meta = db_.questMeta(comp[i]);
+                    const float qy = 52.0f + static_cast<float>(i - static_cast<size_t>(qStart)) * 28.0f;
+                    const bool sel = (static_cast<int>(i) == pauseCursor_);
+                    if (sel && tQuest) r.drawTexture(tQuest, {148.0f, 332.0f, 310.0f, 37.0f}, R(58.0f, qy - 4.0f, 326.0f, 26.0f), false, {255, 255, 255, 255});
+                    r.drawText(ox + 68.0f * uiScale, oy + (qy + 4.0f) * uiScale, 1,
+                               meta.title.substr(0, 30) + " [DONE]",
+                               {110, 235, 140, 255});
+                }
+                if (pauseDetailOpen_ && pauseCursor_ < static_cast<int>(comp.size())) {
+                    QuestMetaInfo meta = db_.questMeta(comp[pauseCursor_]);
+                    if (tQuest) r.drawTexture(tQuest, {173.0f, 168.0f, 332.0f, 266.0f}, R(62.0f, 32.0f, 318.0f, 212.0f), false, {255, 255, 255, 255});
+                    r.drawText(ox + 82.0f * uiScale, oy + 46.0f * uiScale, 1, meta.title.substr(0, 36), {229, 169, 60, 255});
+                    r.drawText(ox + 82.0f * uiScale, oy + 66.0f * uiScale, 1, "[COMPLETED]", {110, 235, 140, 255});
+                    auto qlines = wrapDialogLines(meta.summary, 44, 16);
+                    r.setClip(R(78.0f, 92.0f, 286.0f, 108.0f));
+                    for (size_t li = static_cast<size_t>(pauseQuestScroll_); li < qlines.size(); ++li) {
+                        float ly = 96.0f + static_cast<float>(li - static_cast<size_t>(pauseQuestScroll_)) * 12.0f;
+                        if (ly > 196.0f) break;
+                        r.drawText(ox + 82.0f * uiScale, oy + ly * uiScale, 1, qlines[li], {225, 215, 195, 255});
+                    }
+                    r.clearClip();
+                    if (tUi2) r.drawTexture(tUi2, {186.0f, 20.0f, 102.0f, 26.0f}, R(210.0f, 210.0f, 72.0f, 24.0f), false, {255, 255, 255, 255});
+                    r.drawText(ox + 238.0f * uiScale, oy + 217.0f * uiScale, 1, "OK", {255, 245, 220, 255});
+                }
             }
         }
     } else {
         // SYSTEM (TouchUIView_DrawSystem)
-        if (tQuest) r.drawTexture(tQuest, {2.0f, 168.0f, 168.0f, 233.0f}, R(52.0f, 30.0f, 338.0f, 216.0f), false, {255, 255, 255, 220});
-        const char* sysItems[5] = {
-            "Save Game (Slot 1)",
-            "Load Game (Slot 1)",
+        drawRoundRect(52.0f, 30.0f, 338.0f, 216.0f);
+        const std::string slotNum = std::to_string(pauseSaveSlot_ + 1);
+        const std::string sysItems[8] = {
+            "Save Game (Slot " + slotNum + ")",
+            "Load Game (Slot " + slotNum + ")",
             (gameSpeed_ == 1) ? "Game Speed: 1x" : (gameSpeed_ == 2 ? "Game Speed: 2x" : "Game Speed: 3x"),
+            "Display: Cycle Scale",
             (languageId_ == 0) ? "Language: English" : "Language: Francais",
+            audioMuted_ ? "Audio: OFF" : "Audio: ON",
+            "Help / RG DS Controls",
             "Return to Title",
         };
-        for (int s = 0; s < 5; ++s) {
-            const float sy = 44.0f + static_cast<float>(s) * 34.0f;
+        for (int s = 0; s < 8; ++s) {
+            const float sy = 36.0f + static_cast<float>(s) * 22.0f;
             const bool sel = (s == pauseCursor_);
-            if (sel && tQuest) r.drawTexture(tQuest, {148.0f, 332.0f, 310.0f, 37.0f}, R(60.0f, sy - 4.0f, 322.0f, 30.0f), false, {255, 255, 255, 255});
-            r.drawText(ox + 78.0f * uiScale, oy + (sy + 5.0f) * uiScale, 1, sysItems[s],
+            if (sel && tQuest) r.drawTexture(tQuest, {148.0f, 332.0f, 310.0f, 37.0f}, R(60.0f, sy - 2.0f, 322.0f, 20.0f), false, {255, 255, 255, 255});
+            r.drawText(ox + 78.0f * uiScale, oy + (sy + 3.0f) * uiScale, 1, sysItems[s],
                        sel ? Color{229, 169, 60, 255} : Color{245, 236, 216, 255});
         }
-        r.drawText(ox + 78.0f * uiScale, oy + 224.0f * uiScale, 1, "A: SELECT   L2: CHAR   R1: TAB   B: RESUME", {220, 210, 195, 255});
+        r.drawText(ox + 78.0f * uiScale, oy + 224.0f * uiScale, 1, "A: SELECT   L1/R1: TAB   L2: CHAR   B: RESUME", {220, 210, 195, 255});
     }
 }
 
@@ -2756,7 +3723,7 @@ bool GameApp::loadSlot(int slot0to3) {
     NativeSaveState st;
     std::string legacy = saveDir_ + "/save" + std::to_string(std::clamp(slot0to3, 0, 3)) + ".dat";
     if (!NativeSave::load(slotPath(slot0to3), st) && !NativeSave::loadOriginalSaveDat(legacy, st)) return false;
-    map_.loadMap(resDir_, st.mapId, db_, audio_);
+    map_.loadMap(resDir_, st.mapId, db_, audioMuted_ ? nullptr : audio_);
     party_ = st.party;
     partyPresent_ = st.partyPresent;
     inventory_ = st.inventory;
@@ -2766,18 +3733,36 @@ bool GameApp::loadSlot(int slot0to3) {
     quests_.active = st.quests;
     quests_.completed.clear();
     for (uint16_t q : st.completedQuests) quests_.completed.insert(q);
-    events_.flags.clear();
+    events_.reset();
     for (uint16_t f : st.storyFlags) events_.flags.insert(f);
-    events_.completedEvents.clear();
     for (uint16_t ev : st.completedEvents) events_.completedEvents.insert(ev);
+    cachedNpcBadgeStateHash_ = 0;
+    cachedNpcQuestBadge_.clear();
     persistentNpcs_ = st.persistentNpcs;
+    hiddenMapActors_.clear();
+    defeatedEventMonsters_.clear();
     npcs_.clear();
     monsters_.clear();
+    clearCombatPools();
     eventCombatActive_ = false;
+    prologueBlockActive_ = false;
+    hasSavedMainHero_ = false;
+    savedMainHero_ = Entity{};
+    cameraOverrideActive_ = false;
+    mapEffectMode_ = 0;
+    fadeAlpha_ = 0.0f;
+    fadeTarget_ = 0.0f;
     party_[activePartyIdx_].pos = map_.collision().findNearestWalkable({st.heroX, st.heroY});
     party_[activePartyIdx_].prevPos = party_[activePartyIdx_].pos;
+    for (int i = 0; i < 3; ++i) {
+        if (i != activePartyIdx_ && partyPresent_[i]) {
+            party_[i].pos = party_[activePartyIdx_].pos;
+            party_[i].prevPos = party_[i].pos;
+        }
+    }
     recomputePartyStats();
     populateMapEntities(map_.mapId());
+    map_.snapCamera(party_[activePartyIdx_].pos, vp_);
     mode_ = AppMode::Gameplay;
     return true;
 }
@@ -2788,6 +3773,87 @@ bool GameApp::deleteSlot(int slot0to3) {
     bool a = std::filesystem::remove(slotPath(slot0to3), ec);
     bool b = std::filesystem::remove(legacy, ec);
     return a || b;
+}
+
+FocusOverlayRect GameApp::getTopCursorOverlay() const {
+    FocusOverlayRect fo{};
+    const float vw = static_cast<float>(vp_.logicalW);
+    const float vh = static_cast<float>(vp_.logicalH);
+    if (mode_ == AppMode::Title) {
+        const float sc = vh / 320.0f;
+        if (titleSavePickerOpen_) {
+            const float pw = std::round(260.0f * sc);
+            const float ph = std::round(170.0f * sc);
+            const float px = std::floor((vw - pw) * 0.5f);
+            const float py = std::floor((vh - ph) * 0.5f);
+            const float sy = py + (36.0f + static_cast<float>(titleSaveSlot_) * 26.0f) * sc - 3.0f;
+            return {true, px + pw * 0.5f, sy + 10.0f * sc, pw - 32.0f * sc, 20.0f * sc};
+        }
+        const float btnW = std::round(210.0f * sc);
+        const float btnH = std::round(46.0f * sc);
+        const float btnY = std::floor((200.0f + static_cast<float>(titleCursor_) * 52.0f) * sc);
+        return {true, vw * 0.5f, btnY + btnH * 0.5f, btnW, btnH};
+    }
+    if (mode_ == AppMode::ClassSelect) {
+        const float uiSc = vh / 320.0f;
+        const float logW = vw / uiSc;
+        const float slotStep = (logW - 36.0f) / 6.0f;
+        const float bx = 18.0f + static_cast<float>(selectedClassId_) * slotStep + (slotStep - 52.0f) * 0.5f;
+        return {true, (bx + 26.0f) * uiSc, (244.0f + 25.0f) * uiSc, 52.0f * uiSc, 50.0f * uiSc};
+    }
+    if (mode_ == AppMode::Cutscene && !events_.choices.empty()) {
+        size_t maxLen = 18;
+        for (const auto& c : events_.choices) maxLen = std::max(maxLen, c.size());
+        const float cw = std::floor(std::clamp(static_cast<float>(maxLen) * 6.0f + 32.0f, 160.0f, vw - 32.0f));
+        const float ch = std::floor(18.0f * static_cast<float>(events_.choices.size()) + 18.0f);
+        const float cx = std::floor((vw - cw) * 0.5f);
+        const float cy = std::floor((vh - ch) * 0.45f);
+        const float iy = cy + 9.0f + static_cast<float>(events_.selectedChoiceIdx) * 18.0f;
+        return {true, cx + cw * 0.5f, iy + 6.0f, cw - 12.0f, 16.0f};
+    }
+    if (mode_ != AppMode::PauseMenu) return fo;
+
+    const float uiScale = std::min(vw / 480.0f, vh / 320.0f);
+    const float ox = std::floor((vw - 480.0f * uiScale) * 0.5f);
+    const float oy = std::floor((vh - 320.0f * uiScale) * 0.5f);
+    auto makeF = [&](float x, float y, float w, float h) -> FocusOverlayRect {
+        return {true, ox + (x + w * 0.5f) * uiScale, oy + (y + h * 0.5f) * uiScale, w * uiScale, h * uiScale};
+    };
+    if (pauseTab_ == 0) {
+        const float sy = 170.0f + static_cast<float>(pauseCursor_) * 16.0f;
+        return makeF(54.0f, sy - 2.0f, 122.0f, 15.0f);
+    }
+    if (pauseTab_ == 1) {
+        if (!pauseDetailOpen_) {
+            const float sx = 54.0f + static_cast<float>(pauseCursor_ % 2) * 44.0f;
+            const float sy = 44.0f + static_cast<float>(pauseCursor_ / 2) * 40.0f;
+            return makeF(sx, sy, 37.0f, 34.0f);
+        }
+        const int bagRowStart = std::max(0, (pauseCursor_ / 4) - 2) * 4;
+        const int localIdx = std::clamp(pauseCursor_ - bagRowStart, 0, 11);
+        const float bx = 228.0f + static_cast<float>(localIdx % 4) * 39.0f;
+        const float by = 48.0f + static_cast<float>(localIdx / 4) * 38.0f;
+        return makeF(bx, by, 37.0f, 34.0f);
+    }
+    if (pauseTab_ == 2) {
+        const float sx = 58.0f + static_cast<float>(pauseCursor_ % 4) * 82.0f;
+        const float sy = 52.0f + static_cast<float>(pauseCursor_ / 4) * 62.0f;
+        return makeF(sx, sy, 39.0f, 36.0f);
+    }
+    if (pauseTab_ == 3) {
+        const float cy = 38.0f + static_cast<float>(pauseCursor_) * 68.0f;
+        return makeF(56.0f, cy, 326.0f, 60.0f);
+    }
+    if (pauseTab_ == 4) {
+        if (pauseDetailOpen_) return makeF(210.0f, 210.0f, 72.0f, 24.0f);
+        const size_t qCount = pauseQuestShowCompleted_ ? quests_.completed.size() : quests_.active.size();
+        if (qCount == 0) return fo;
+        const int qStart = std::max(0, pauseCursor_ - 5);
+        const float qy = 52.0f + static_cast<float>(pauseCursor_ - qStart) * 28.0f;
+        return makeF(58.0f, qy - 4.0f, 326.0f, 26.0f);
+    }
+    const float sy = 36.0f + static_cast<float>(pauseCursor_) * 22.0f;
+    return makeF(60.0f, sy - 2.0f, 322.0f, 20.0f);
 }
 
 void GameApp::onCutsceneEnded(float portalGraceSec) {
@@ -2815,7 +3881,7 @@ void GameApp::skipCutscene() {
 
 void GameApp::cancelNpcChatIfAllowed() {
     if (mode_ != AppMode::Cutscene) return;
-    if (events_.skippable) {
+    if (!events_.isDbEvent() && events_.skippable) {
         auto cb = makeEventCallbacks();
         events_.skipIfAllowed(db_, cb);
         if (!events_.active) onCutsceneEnded(0.5f);
@@ -2825,6 +3891,9 @@ void GameApp::cancelNpcChatIfAllowed() {
 void GameApp::setLanguage(int langId) {
     languageId_ = langId;
     fonts_.loadLanguage(resDir_, langId);
+    monsterInfoCache_.clear();
+    cachedNpcBadgeStateHash_ = 0;
+    cachedNpcQuestBadge_.clear();
 }
 
 HudSnapshot GameApp::exportHudSnapshot() const {

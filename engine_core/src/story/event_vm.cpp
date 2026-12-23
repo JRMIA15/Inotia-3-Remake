@@ -42,6 +42,15 @@ void EventVm::reset() {
     speaker.clear();
     dialogText.clear();
     choices.clear();
+    choiceSlotIndices_.clear();
+    pendingChoiceId_ = -1;
+    pendingChoiceFocusIdx_ = -1;
+    isDbEvent_ = false;
+    activeEventFlags_ = 0;
+    lastRepeatableEvId_ = 0xFFFF;
+    lastRepeatableMapId_ = -1;
+    lastRepeatableTileX_ = -999;
+    lastRepeatableTileY_ = -999;
     flags.clear();
     completedEvents.clear();
     pendingPages_.clear();
@@ -65,14 +74,28 @@ void EventVm::queueDialogPages(const std::string& raw) {
     }
 }
 
+void EventVm::markActiveEventCompleteIfOnce() {
+    // 1:1 with EVTSYSTEM_UnloadEvent @0x8743c: flags & 0x04 = repeatable/story-blocker event
+    if (isDbEvent_ && (activeEventFlags_ & 0x04u) == 0u) {
+        completedEvents.insert(activeEventId);
+    }
+    isDbEvent_ = false;
+    activeEventFlags_ = 0;
+}
+
 void EventVm::startEvent(uint16_t evId, uint32_t startCmd0Based, uint32_t cmdCount, uint8_t evFlags,
                          const GameDatabase& db, const EventCallbacks& cb) {
     // 1:1 with EVTSYSTEM_LoadEvent @0x86b04: 0-based startCmd direct index
     activeEventId = evId;
+    activeEventFlags_ = evFlags;
     cmdCur_ = startCmd0Based;
     cmdEnd_ = cmdCur_ + cmdCount;
     pendingPages_.clear();
     choices.clear();
+    choiceSlotIndices_.clear();
+    pendingChoiceId_ = -1;
+    pendingChoiceFocusIdx_ = -1;
+    isDbEvent_ = true;
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     isCenterNarration = false;
@@ -104,8 +127,22 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
     const GameTable* tCond = db.table(TableId::EVTCONDBASE);
     if (!tEvt || !tCond || tEvt->rowSize < 8 || tCond->rowSize < 6) return false;
 
+    if (ctx.triggerReason == 0 &&
+        (ctx.mapId != lastRepeatableMapId_ ||
+         ctx.heroTileX != lastRepeatableTileX_ ||
+         ctx.heroTileY != lastRepeatableTileY_)) {
+        lastRepeatableEvId_ = 0xFFFF;
+    }
+
     for (uint32_t evId = 0; evId < tEvt->rowCount; ++evId) {
         if (completedEvents.count(static_cast<uint16_t>(evId)) > 0) continue;
+        if (ctx.triggerReason == 0 &&
+            static_cast<uint16_t>(evId) == lastRepeatableEvId_ &&
+            ctx.mapId == lastRepeatableMapId_ &&
+            ctx.heroTileX == lastRepeatableTileX_ &&
+            ctx.heroTileY == lastRepeatableTileY_) {
+            continue;
+        }
         const uint8_t* er = tEvt->data.data() + static_cast<size_t>(evId) * tEvt->rowSize;
         uint16_t condId = readU16LE(er);
         uint8_t condCnt = er[2];
@@ -175,6 +212,12 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
             }
         }
         if (matched) {
+            if ((er[7] & 0x04u) != 0u && ctx.triggerReason == 0) {
+                lastRepeatableEvId_ = static_cast<uint16_t>(evId);
+                lastRepeatableMapId_ = ctx.mapId;
+                lastRepeatableTileX_ = ctx.heroTileX;
+                lastRepeatableTileY_ = ctx.heroTileY;
+            }
             startEvent(static_cast<uint16_t>(evId), startCmd, cmdCnt, er[7], db, cb);
             return true;
         }
@@ -188,7 +231,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
     const GameTable* tChoice = db.table(TableId::CHOICEBASE);
     const GameTable* tTip = db.table(TableId::TIPBASE);
     if (!tCmd || tCmd->rowSize < 10) {
-        completedEvents.insert(activeEventId);
+        markActiveEventCompleteIfOnce();
         active = false;
         return;
     }
@@ -207,7 +250,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
 
         // 1:1 with EVTSYSTEM_Process @0x87e4e: respect EVTCMDBASE when skipping
         if (skipDialogs && tCmdMeta && op < tCmdMeta->rowCount && tCmdMeta->rowSize >= 1) {
-            uint8_t mode = tCmdMeta->data[op];
+            uint8_t mode = tCmdMeta->data[static_cast<size_t>(op) * tCmdMeta->rowSize];
             if ((mode & 2u) != 0u && (mode & 1u) == 0u) {
                 continue;
             }
@@ -313,7 +356,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
         } else if (op == 38) {
             if (cb.onHideMapActor) cb.onHideMapActor(opHi, a, static_cast<int>(param32));
         } else if (op == 44) {
-            completedEvents.insert(activeEventId);
+            markActiveEventCompleteIfOnce();
             triggerEventById(a, db, cb);
             return;
         } else if ((op == 45 || op == 72) && !skipDialogs) {
@@ -338,6 +381,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             if (cb.onMapEffect) cb.onMapEffect(0);
         } else if (op == 52 && !skipDialogs) {
             choices.clear();
+            choiceSlotIndices_.clear();
             activeChoiceId = static_cast<int>(opHi);
             selectedChoiceIdx = 0;
             if (tChoice && opHi < tChoice->rowCount && tChoice->rowSize >= 10) {
@@ -346,7 +390,10 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                     uint16_t tid = readU16LE(cr + static_cast<size_t>(i) * 2u);
                     if (tid == 0) continue;
                     std::string label = db.textString(tid);
-                    if (!label.empty()) choices.push_back(std::move(label));
+                    if (!label.empty()) {
+                        choices.push_back(std::move(label));
+                        choiceSlotIndices_.push_back(i);
+                    }
                 }
             }
             if (!choices.empty()) {
@@ -380,9 +427,10 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
         }
     }
 
-    completedEvents.insert(activeEventId);
+    markActiveEventCompleteIfOnce();
     pendingPages_.clear();
     choices.clear();
+    choiceSlotIndices_.clear();
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     isCenterNarration = false;
@@ -393,9 +441,23 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
     active = false;
 }
 
+void EventVm::dispatchPendingChoiceIfIdle(const GameDatabase& db, const EventCallbacks& cb) {
+    if (!active && pendingChoiceId_ >= 0) {
+        EventTriggerContext cctx{};
+        cctx.triggerReason = 7;
+        cctx.choiceId = pendingChoiceId_;
+        cctx.choiceFocusIdx = pendingChoiceFocusIdx_;
+        pendingChoiceId_ = -1;
+        pendingChoiceFocusIdx_ = -1;
+        checkAndTriggerEvents(db, cctx, cb);
+    }
+}
+
 void EventVm::startCutscene(const std::string& who, const std::string& text, bool canSkip,
                             uint8_t spkType, uint16_t spkId) {
     active = true;
+    isDbEvent_ = false;
+    activeEventFlags_ = 0;
     skippable = canSkip;
     isCenterNarration = who.empty();
     activeSpeakerType = spkType;
@@ -405,6 +467,7 @@ void EventVm::startCutscene(const std::string& who, const std::string& text, boo
     dialogText = text;
     pendingPages_.clear();
     choices.clear();
+    choiceSlotIndices_.clear();
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     cmdCur_ = cmdEnd_ = 0;
@@ -421,44 +484,49 @@ void EventVm::advanceDialog(const GameDatabase& db, const EventCallbacks& cb) {
     if (cmdCur_ < cmdEnd_) {
         stepUntilPause(db, cb, false);
     } else {
-        completedEvents.insert(activeEventId);
+        markActiveEventCompleteIfOnce();
         active = false;
         isCenterNarration = false;
         activeSpeakerType = 255;
         activeSpeakerId = 0;
         activeDialogEmotion = 0;
         choices.clear();
+        choiceSlotIndices_.clear();
         activeChoiceId = -1;
     }
+    dispatchPendingChoiceIfIdle(db, cb);
 }
 
 void EventVm::selectChoice(int choiceIdx, const GameDatabase& db, const EventCallbacks& cb) {
     if (!active || choices.empty()) return;
     const int cid = activeChoiceId;
     const int clampedIdx = std::clamp(choiceIdx, 0, static_cast<int>(choices.size()) - 1);
+    const int origSlot = (clampedIdx < static_cast<int>(choiceSlotIndices_.size()))
+                             ? choiceSlotIndices_[static_cast<size_t>(clampedIdx)]
+                             : clampedIdx;
     choices.clear();
+    choiceSlotIndices_.clear();
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
+    if (cid >= 0) {
+        pendingChoiceId_ = cid;
+        pendingChoiceFocusIdx_ = origSlot;
+    }
     if (cmdCur_ < cmdEnd_) {
         stepUntilPause(db, cb, false);
     } else {
-        completedEvents.insert(activeEventId);
+        markActiveEventCompleteIfOnce();
         active = false;
         isCenterNarration = false;
     }
-    if (!active && cid >= 0) {
-        EventTriggerContext cctx{};
-        cctx.triggerReason = 7;
-        cctx.choiceId = cid;
-        cctx.choiceFocusIdx = clampedIdx;
-        checkAndTriggerEvents(db, cctx, cb);
-    }
+    dispatchPendingChoiceIfIdle(db, cb);
 }
 
 void EventVm::skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb) {
     if (!active || !skippable) return;
     pendingPages_.clear();
     choices.clear();
+    choiceSlotIndices_.clear();
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     isCenterNarration = false;
@@ -468,9 +536,10 @@ void EventVm::skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb) {
     if (cmdCur_ < cmdEnd_) {
         stepUntilPause(db, cb, true);
     } else {
-        completedEvents.insert(activeEventId);
+        markActiveEventCompleteIfOnce();
         active = false;
     }
+    dispatchPendingChoiceIfIdle(db, cb);
 }
 
 } // namespace inotia3::native

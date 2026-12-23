@@ -131,16 +131,17 @@ std::string foldLatin1Utf8ToAscii(const std::string& raw) {
 
 bool MapData::parse(const std::vector<uint8_t>& data) {
     if (data.size() < 15) return false;
+    MapData parsed;
     size_t p = 0;
-    flags = readU16LE(&data[p]); p += 2;
-    width = data[p++];
-    height = data[p++];
-    const size_t cellCount = static_cast<size_t>(width) * height;
+    parsed.flags = readU16LE(&data[p]); p += 2;
+    parsed.width = data[p++];
+    parsed.height = data[p++];
+    const size_t cellCount = static_cast<size_t>(parsed.width) * parsed.height;
     if (p + cellCount * 2 + 11 > data.size()) return false;
 
     // 1:1 MAP_LoadBase (0x9182c): 12-bit tileId clamped to <= 0x05B2, attr4 = hi >> 4
-    baseLayer.resize(cellCount);
-    attrGrid.resize(cellCount);
+    parsed.baseLayer.resize(cellCount);
+    parsed.attrGrid.resize(cellCount);
     for (size_t i = 0; i < cellCount; ++i) {
         const uint8_t hi = data[p];
         const uint8_t lo = data[p + 1];
@@ -154,29 +155,18 @@ bool MapData::parse(const std::vector<uint8_t>& data) {
             (tileId12 >= 0xADu && tileId12 <= 0xB4u)) {
             attr |= 0x40u;
         }
-        baseLayer[i] = static_cast<uint16_t>((static_cast<uint16_t>(hi & 0xF0u) << 8) | tileId12);
-        attrGrid[i] = attr;
+        parsed.baseLayer[i] = static_cast<uint16_t>((static_cast<uint16_t>(hi & 0xF0u) << 8) | tileId12);
+        parsed.attrGrid[i] = attr;
     }
 
     // 1:1 MAP_LoadLayer (0x91574): 5x u16 feature counts, then u8 layerCount (NOT u16!)
     for (int i = 0; i < 5; ++i) {
-        meta[i] = readU16LE(&data[p]);
+        parsed.meta[i] = readU16LE(&data[p]);
         p += 2;
     }
     if (p >= data.size()) return false;
     const uint8_t layerCount = data[p++];
-    totalLayers = layerCount;
-
-    features.clear();
-    sparseLayers.clear();
-    layerTiles.clear();
-    shadowTiles1.clear();
-    shadowTiles2.clear();
-    topTiles.clear();
-    for (auto& mf : mapFeatures) mf.clear();
-    mapNpcs.clear();
-    mapMonsterSpawns.clear();
-    mapWeathers.clear();
+    parsed.totalLayers = layerCount;
 
     for (uint8_t l = 0; l < layerCount; ++l) {
         if (p + 3 > data.size()) return false;
@@ -200,41 +190,41 @@ bool MapData::parse(const std::vector<uint8_t>& data) {
             switch (entryType) {
                 case 0: // i_tile.dat overlay routed by subMode
                     if (val12 <= 0x05B2u) {
-                        if (subMode == 0) layerTiles.push_back({tx, ty, val12});
-                        else if (subMode == 1) shadowTiles1.push_back({tx, ty, val12});
-                        else if (subMode == 2) shadowTiles2.push_back({tx, ty, val12});
-                        else topTiles.push_back({tx, ty, val12});
+                        if (subMode == 0) parsed.layerTiles.push_back({tx, ty, val12});
+                        else if (subMode == 1) parsed.shadowTiles1.push_back({tx, ty, val12});
+                        else if (subMode == 2) parsed.shadowTiles2.push_back({tx, ty, val12});
+                        else parsed.topTiles.push_back({tx, ty, val12});
                     }
                     break;
                 case 1: // Map object / NPC
-                    if (val12 == 0x00A0u) mapNpcs.push_back({tx, ty, val12, 1});
-                    else if (val12 == 0x004Au) mapNpcs.push_back({tx, ty, val12, 2});
-                    else if (val12 != 0x0074u) mapNpcs.push_back({tx, ty, val12, 0});
+                    if (val12 == 0x00A0u) parsed.mapNpcs.push_back({tx, ty, val12, 1});
+                    else if (val12 == 0x004Au) parsed.mapNpcs.push_back({tx, ty, val12, 2});
+                    else if (val12 != 0x0074u) parsed.mapNpcs.push_back({tx, ty, val12, 0});
                     break;
                 case 2: // Monster spawner (GENSYSTEM_Add)
-                    mapMonsterSpawns.push_back({tx, ty, val12});
+                    parsed.mapMonsterSpawns.push_back({tx, ty, val12});
                     break;
                 case 4: { // i_mapfeature.dat placement
                     const uint16_t featId = val12 & 0x07FFu;
                     const bool flipH = (val12 & 0x0800u) != 0;
-                    mapFeatures[subMode].push_back({tx, ty, subMode, featId, flipH});
+                    parsed.mapFeatures[subMode].push_back({tx, ty, subMode, featId, flipH});
                     break;
                 }
                 case 5: // Weather
-                    mapWeathers.push_back({tx, ty, val12});
+                    parsed.mapWeathers.push_back({tx, ty, val12});
                     break;
                 default:
                     break;
             }
         }
-        sparseLayers.push_back(std::move(layer));
+        parsed.sparseLayers.push_back(std::move(layer));
     }
 
     if (p >= data.size()) return false;
     const uint8_t portalCount = data[p++];
     if (p + static_cast<size_t>(portalCount) * 6 > data.size()) return false;
     const uint8_t cappedPortals = (portalCount > 32) ? 32 : portalCount;
-    portals.resize(cappedPortals);
+    parsed.portals.resize(cappedPortals);
     for (uint8_t i = 0; i < portalCount; ++i) {
         const uint8_t px = data[p];
         const uint8_t py = data[p + 1];
@@ -243,17 +233,18 @@ bool MapData::parse(const std::vector<uint8_t>& data) {
         const uint16_t packed = static_cast<uint16_t>((static_cast<uint16_t>(data[p + 4]) << 8) | data[p + 5]);
         p += 6;
         if (i < cappedPortals) {
-            portals[i] = {
+            parsed.portals[i] = {
                 px, py,
                 static_cast<uint16_t>(packed & 0x03FFu),
                 dx, dy,
                 static_cast<uint8_t>(packed >> 10)
             };
-            if (px < width && py < height) {
-                attrGrid[static_cast<size_t>(py) * width + px] |= 0x80u;
+            if (px < parsed.width && py < parsed.height) {
+                parsed.attrGrid[static_cast<size_t>(py) * parsed.width + px] |= 0x80u;
             }
         }
     }
+    *this = std::move(parsed);
     return true;
 }
 

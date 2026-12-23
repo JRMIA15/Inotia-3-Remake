@@ -67,7 +67,7 @@ bool decodePngRgbaFromMemory(const uint8_t* data, size_t len,
         uint32_t chunkLen = readU32BE(&data[off]);
         const uint8_t* tag = &data[off + 4];
         size_t dataOff = off + 8;
-        if (dataOff + chunkLen + 4 > len) break;
+        if (chunkLen > len - dataOff || len - dataOff - chunkLen < 4u) break;
 
         if (std::memcmp(tag, "IHDR", 4) == 0 && chunkLen >= 13) {
             w = readU32BE(&data[dataOff]);

@@ -57,10 +57,25 @@ public:
     int activePartyIndex() const { return activePartyIdx_; }
     int shortcutPageIndex() const { return shortcutPage_; }
     int pauseTab() const { return pauseTab_; }
-    void setPauseTab(int t) { pauseTab_ = (t < 0) ? 0 : ((t > 5) ? 5 : t); }
+    void setPauseTab(int t) {
+        int clamped = (t < 0) ? 0 : ((t > 5) ? 5 : t);
+        if (clamped != pauseTab_) {
+            pauseTab_ = clamped;
+            pauseCursor_ = 0;
+            pauseDetailOpen_ = false;
+            pauseQuestScroll_ = 0;
+        }
+    }
     int pauseCursor() const { return pauseCursor_; }
     bool pauseDetailOpen() const { return pauseDetailOpen_; }
     bool isAudioMuted() const { return audioMuted_; }
+    int titleCursor() const { return titleCursor_; }
+    bool anySaveExists() const;
+    bool autoBattleEnabled() const { return autoBattleEnabled_; }
+    void setAutoBattleEnabled(bool en) { autoBattleEnabled_ = en; }
+    FocusOverlayRect getTopCursorOverlay() const;
+    bool consumeHelpRequest() { bool r = pauseHelpRequested_; pauseHelpRequested_ = false; return r; }
+    bool consumeDisplayCycleRequest() { bool r = pauseDisplayCycleRequested_; pauseDisplayCycleRequested_ = false; return r; }
     int menuCharIdx() const { return menuCharIdx_; }
     void setMenuCharIdx(int idx) { if (idx >= 0 && idx < 3 && partyPresent_[idx]) menuCharIdx_ = idx; }
     void advanceCutsceneDialog();
@@ -90,17 +105,29 @@ public:
 
 private:
     struct ActiveEffect {
+        bool active = false;
         Vec2 pos{};
-        uint16_t effectId = 0;
+        uint16_t animChunkIdx = 0;
+        uint8_t packId = 1;
+        uint8_t layer = 1;
+        uint32_t frameCount = 6;
+        bool flipH = false;
         float age = 0.0f;
         float duration = 0.45f;
     };
+    struct PooledFloatNumber {
+        bool active = false;
+        FloatingNumber fn{};
+    };
+    static constexpr size_t kMaxActiveEffects = 48;
+    static constexpr size_t kMaxFloatNums = 48;
     struct CachedSprite {
         TextureHandle tex = 0;
         int w = 0;
         int h = 0;
         int ax = 0;
         int ay = 0;
+        bool additive = false;
         uint64_t lastUsedFrame = 0;
     };
 
@@ -128,15 +155,24 @@ private:
     int pauseSubCursor_ = 0;
     int pauseQuestScroll_ = 0;
     int pauseSaveSlot_ = 0;
+    bool pauseQuestShowCompleted_ = false;
     bool pauseDetailOpen_ = false;
+    bool pauseHelpRequested_ = false;
+    bool pauseDisplayCycleRequested_ = false;
     bool audioMuted_ = false;
+    bool autoBattleEnabled_ = false;
+    int titleCursor_ = 0;
+    bool titleSavePickerOpen_ = false;
+    int titleSaveSlot_ = 0;
     float pauseNavCooldown_ = 0.0f;
-    int selectedClassId_ = 1;
+    int selectedClassId_ = 0;
     int shortcutPage_ = 0;
     bool prevAttack_ = false;
     bool prevBack_ = false;
     bool prevMenu_ = false;
     bool prevPageToggle_ = false;
+    bool prevTab_ = false;
+    bool prevAutoBattleToggle_ = false;
     bool prevCycleParty_ = false;
     float portalCooldownSec_ = 0.0f;
     float animTime_ = 0.0f;
@@ -148,6 +184,8 @@ private:
     int mapEffectMode_ = 0;
     uint32_t nextEntityId_ = 2000;
     Entity savedMainHero_{};
+    std::array<uint16_t, Inventory::kEquipSlots> savedHeroEquip_{};
+    std::array<ShortcutEntry, 12> savedHeroShortcuts_{};
     std::string eventTipToast_;
     float eventTipTimer_ = 0.0f;
     bool cameraOverrideActive_ = false;
@@ -161,8 +199,36 @@ private:
     std::vector<PersistentNpcRecord> persistentNpcs_;
     std::unordered_set<uint64_t> hiddenMapActors_;
     std::unordered_set<uint16_t> defeatedEventMonsters_;
-    std::vector<ActiveEffect> activeEffects_;
-    std::vector<FloatingNumber> floatNums_;
+    static constexpr size_t kMaxProjectiles = 32;
+    struct ActiveProjectile {
+        bool active = false;
+        Vec2 pos{};
+        Vec2 vel{};
+        uint32_t targetMonsterId = 0;
+        int attackerPartyIdx = 0;
+        uint16_t actId = 0;
+        int skillLv = 1;
+        bool isSkill = false;
+        int16_t effectId = -1;
+        bool flipH = false;
+        float age = 0.0f;
+        float maxAge = 1.2f;
+    };
+    struct PendingStrike {
+        bool active = false;
+        int attackerPartyIdx = 0;
+        uint32_t targetMonsterId = 0;
+        uint16_t actId = 0;
+        int skillLv = 1;
+        bool isSkill = false;
+        bool isDoubleAtk = false;
+        float timer = 0.0f;
+    };
+    std::array<ActiveEffect, kMaxActiveEffects> effectPool_{};
+    std::array<PooledFloatNumber, kMaxFloatNums> floatPool_{};
+    std::array<ActiveProjectile, kMaxProjectiles> projectilePool_{};
+    PendingStrike pendingStrike_{};
+    uint32_t lockedTargetMonsterId_ = 0;
 
     struct YDrawable {
         int sortKey = 0;
@@ -183,6 +249,10 @@ private:
     mutable std::vector<YDrawable> drawList_;
     mutable TextureHandle titleTex_ = 0;
     mutable int titleW_ = 0, titleH_ = 0;
+    mutable uint64_t cachedNpcBadgeStateHash_ = 0;
+    mutable std::unordered_map<uint16_t, uint8_t> cachedNpcQuestBadge_;
+    mutable std::unordered_map<uint16_t, MonsterDataInfo> monsterInfoCache_;
+    mutable std::vector<uint16_t> completedQuestScratch_;
     mutable std::unordered_map<uint64_t, CachedSprite> spriteTexCache_;
     mutable std::unordered_map<const RgbaImage*, TextureHandle> sheetTexCache_;
 
@@ -190,12 +260,22 @@ private:
     void populateMapEntities(int mapId);
     void dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill = nullptr, int skillLv = 1);
     void onCutsceneEnded(float portalGraceSec = 0.8f);
+    void enterLasielPrologue();
+    void exitLasielPrologue();
+    void spawnEffectById(Vec2 pos, int16_t effectId, bool flipH = false);
+    void spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade = false);
+    void spawnProjectile(Vec2 start, uint32_t targetId, int attackerIdx, uint16_t actId, int skillLv, bool isSkill, int16_t effectId,
+                         Vec2 fallbackDir = {0.0f, 1.0f});
+    void updateProjectiles(float dt);
+    void clearCombatPools();
     void renderPauseMenu(IRender2D& r) const;
     bool findSpeakerWorldPos(uint8_t spkType, uint16_t spkId, Vec2& outPos) const;
     static std::vector<std::string> wrapDialogLines(const std::string& text, int maxCols, int maxLines);
+    void drawBubbleFrame(IRender2D& r, float bx, float by, float bw, float bh,
+                         bool showTail, float tailX) const;
     void drawSpeechBubble(IRender2D& r, float anchorX, float anchorY, const std::string& speakerName,
                           const std::vector<std::string>& lines, bool showNextIndicator,
-                          float maxBottomY) const;
+                          float maxBottomY, bool showTail = true, int miniPortraitIdx = -1) const;
     void drawStoryDialog(IRender2D& r, const WorldView& wv) const;
     CachedSprite getPartySprite(IRender2D& r, int partyIdx, uint8_t actKind, int facing, uint32_t step) const;
     TextureHandle getSheetTex(IRender2D& r, const RgbaImage& img) const;

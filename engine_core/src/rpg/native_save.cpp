@@ -1,9 +1,14 @@
 #include "native_save.hpp"
 
 #include <zlib.h>
+#include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace inotia3::native {
 
@@ -35,6 +40,68 @@ bool readStr(const uint8_t* data, size_t size, size_t& off, std::string& out) {
     out.assign(reinterpret_cast<const char*>(data + off), n);
     off += n;
     return true;
+}
+
+bool writeBufferAtomicDurable(const std::string& path, const uint8_t* data, size_t size) {
+    std::error_code ec;
+    auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+
+    std::string tmp = path + ".tmp";
+    bool ok = false;
+#ifndef _WIN32
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        size_t written = 0;
+        ok = true;
+        while (written < size) {
+            ssize_t n = ::write(fd, data + written, size - written);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                ok = false;
+                break;
+            }
+            written += static_cast<size_t>(n);
+        }
+        if (ok) {
+#ifdef __APPLE__
+            ok = (::fcntl(fd, F_FULLFSYNC) == 0);
+#else
+            ok = (::fsync(fd) == 0);
+#endif
+        }
+        if (::close(fd) != 0) ok = false;
+    }
+    if (ok) {
+        std::filesystem::rename(tmp, path, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+        std::string dirPath = parent.empty() ? std::string(".") : parent.string();
+        int dirFd = ::open(dirPath.c_str(), O_RDONLY);
+        if (dirFd >= 0) {
+            ::fsync(dirFd);
+            ::close(dirFd);
+        }
+        return true;
+    }
+#else
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (ofs) {
+            ofs.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+            ofs.flush();
+            ok = static_cast<bool>(ofs);
+        }
+    }
+    if (ok) {
+        std::filesystem::rename(tmp, path, ec);
+        return !ec;
+    }
+#endif
+    std::filesystem::remove(tmp, ec);
+    return false;
 }
 
 } // namespace
@@ -119,34 +186,21 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
     for (const auto& q : state.quests) {
         for (int k = 0; k < 4; ++k) writeVal(payload, q.objProgress[k]);
     }
+    for (int i = 0; i < 3; ++i) {
+        writeVal(payload, state.party[i].refId);
+    }
 
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
-    std::error_code ec;
-    auto parent = std::filesystem::path(path).parent_path();
-    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-
-    std::string tmp = path + ".tmp";
-    bool ok = false;
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (ofs) {
-            ofs.write(reinterpret_cast<const char*>(&magic), 4);
-            ofs.write(reinterpret_cast<const char*>(&ver), 4);
-            ofs.write(reinterpret_cast<const char*>(&len), 4);
-            ofs.write(reinterpret_cast<const char*>(&crc), 4);
-            ofs.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-            ofs.flush();
-            ok = static_cast<bool>(ofs);
-        }
-    }
-    if (ok) {
-        std::filesystem::rename(tmp, path, ec);
-        return !ec;
-    }
-    std::filesystem::remove(tmp, ec);
-    return false;
+    std::vector<uint8_t> outBuf;
+    outBuf.reserve(16 + payload.size());
+    writeVal(outBuf, magic);
+    writeVal(outBuf, ver);
+    writeVal(outBuf, len);
+    writeVal(outBuf, crc);
+    outBuf.insert(outBuf.end(), payload.begin(), payload.end());
+    return writeBufferAtomicDurable(path, outBuf.data(), outBuf.size());
 }
 
 bool NativeSave::load(const std::string& path, NativeSaveState& out) {
@@ -263,6 +317,13 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
             for (auto& q : out.quests) {
                 for (int k = 0; k < 4; ++k) {
                     if (!readVal(p, len, po, q.objProgress[k])) break;
+                }
+            }
+            if (po < len) {
+                for (int i = 0; i < 3; ++i) {
+                    uint16_t rid = 0;
+                    if (!readVal(p, len, po, rid)) break;
+                    out.party[i].refId = rid;
                 }
             }
         }
@@ -454,26 +515,7 @@ bool NativeSave::saveOriginalSaveDat(const std::string& path, const NativeSaveSt
     setBlockDir(buf, 6, b6Start, 0);
 
     encryptInotia3Buffer(buf, key, 0x5Au);
-
-    std::error_code ec;
-    auto parent = std::filesystem::path(path).parent_path();
-    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-    std::string tmp = path + ".tmp";
-    bool ok = false;
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (ofs) {
-            ofs.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-            ofs.flush();
-            ok = static_cast<bool>(ofs);
-        }
-    }
-    if (ok) {
-        std::filesystem::rename(tmp, path, ec);
-        return !ec;
-    }
-    std::filesystem::remove(tmp, ec);
-    return false;
+    return writeBufferAtomicDurable(path, buf.data(), buf.size());
 }
 
 bool NativeSave::loadOriginalSaveDat(const std::string& path, NativeSaveState& out, const char* key) {

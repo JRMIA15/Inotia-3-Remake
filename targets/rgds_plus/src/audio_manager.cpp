@@ -50,7 +50,7 @@ bool AudioManager::openMixerWithFallback(int maxRetries) {
 
     bool opened = false;
     for (int attempt = 0; attempt < maxRetries; ++attempt) {
-        if (tryOpenFreq(44100)) {
+        if (tryOpenFreq(48000)) {
             opened = true;
             break;
         }
@@ -59,7 +59,7 @@ bool AudioManager::openMixerWithFallback(int maxRetries) {
         }
     }
     if (!opened) {
-        opened = tryOpenFreq(48000);
+        opened = tryOpenFreq(44100);
     }
     if (!opened) {
         const char* drivers[] = {"pipewire", "pulseaudio", "alsa", ""};

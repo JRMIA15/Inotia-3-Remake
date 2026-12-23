@@ -25,17 +25,22 @@ class SdlAudioSink final : public inotia3::native::IAudioSink {
 public:
     explicit SdlAudioSink(inotia3::AudioManager& mgr) : mgr_(mgr) {}
     void playBgm(const std::string& filename, bool loop) override {
+        if (bgmCreated_ && currentBgm_ == filename) return;
         if (bgmCreated_) mgr_.onSoundDestroy(1);
         mgr_.onSoundCreate(1, filename, true);
-        mgr_.onSoundPlay(1, loop ? -1 : 1);
+        mgr_.onSoundPlay(1, loop ? -1 : 0);
         bgmCreated_ = true;
+        currentBgm_ = filename;
     }
-    void stopBgm() override { mgr_.onSoundStop(1); }
+    void stopBgm() override {
+        mgr_.onSoundStop(1);
+        currentBgm_.clear();
+    }
     void playSfx(const std::string& filename) override {
         int id = nextSfx_++;
         if (nextSfx_ > 200) nextSfx_ = 10;
         mgr_.onSoundCreate(id, filename, false);
-        mgr_.onSoundPlay(id, 1);
+        mgr_.onSoundPlay(id, 0);
     }
     void setVolume(int bgmVol, int sfxVol) override {
         mgr_.onSoundStreamVolume(bgmVol, true);
@@ -45,6 +50,7 @@ public:
 private:
     inotia3::AudioManager& mgr_;
     bool bgmCreated_ = false;
+    std::string currentBgm_;
     int nextSfx_ = 10;
 };
 
@@ -236,6 +242,8 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
 
 int main(int argc, char** argv) {
     using namespace inotia3;
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::string resDir = (argc > 1 && argv[1][0]) ? argv[1]
                        : (std::getenv("INOTIA3_RES_DIR") ? std::getenv("INOTIA3_RES_DIR") : "./game_res");
     std::string saveDir = (argc > 2 && argv[2][0]) ? argv[2]
@@ -322,17 +330,25 @@ int main(int argc, char** argv) {
         in.back = st.btnB;
         in.menu = st.btnStartPressed;
         in.pageToggle = st.btnR1Pressed;
+        in.prevTab = st.btnL1JustPressed;
+        in.autoBattleToggle = (st.btnSelectPressed && !st.btnStart);
         in.cycleParty = st.btnL2Pressed;
         in.castSlot[bindings.slotForX] = st.btnXPressed;
         in.castSlot[bindings.slotForY] = st.btnYPressed;
         in.castSlot[bindings.slotForR2] = st.btnR2Pressed;
 
-        buildNativeHudState(app, partyState, uiSnap);
+        const int mapIdBeforeTick = app.worldMap().mapId();
+        const native::AppMode modeBeforeTick = app.mode();
+        const bool anyTouchEvent = firstBotDraw || st.touchJustPressed || st.touchDown || st.touchJustReleased;
+        if (anyTouchEvent || lastMapId != mapIdBeforeTick) {
+            buildNativeHudState(app, partyState, uiSnap);
+        }
         bool hudMutated = false;
 
         if (partyState.mapId != lastMapId) {
             lastMapId = partyState.mapId;
             hudBottom.onMapChanged();
+            hudMutated = true;
         }
 
         BottomScreenMode botMode = BottomScreenMode::CommandDeck;
@@ -438,11 +454,27 @@ int main(int argc, char** argv) {
 
         const float simDt = std::min(0.1f, dt * static_cast<float>(ffSpeed));
         app.tick(simDt, in);
+        if (in.attack || in.back || in.menu || in.pageToggle || in.prevTab ||
+            in.autoBattleToggle || in.cycleParty || st.btnXPressed || st.btnYPressed || st.btnR2Pressed ||
+            app.mode() != modeBeforeTick || app.worldMap().mapId() != mapIdBeforeTick) {
+            hudMutated = true;
+        }
+        if (app.consumeHelpRequest()) {
+            hudBottom.openHelpGuide();
+        }
+        if (app.consumeDisplayCycleRequest()) {
+            int next = (static_cast<int>(screen.graphicsScaleMode()) + 1) % 4;
+            screen.setGraphicsScaleMode(static_cast<GraphicsScaleMode>(next));
+            saveDisplayScale(displayCfgPath, next);
+            showToast(std::string("Display: ") + kScaleLabels[next]);
+        }
 
-        // Render top gameplay screen via ARM64 NEON DRM/KMS
+        // Render top gameplay screen via ARM64 NEON DRM/KMS with Single-Source-of-Truth hover overlay
         topFb.clear({20, 17, 15, 255});
         app.render(topFb);
-        screen.presentTop(topFb.rgbaData(), nullptr);
+        auto fo = app.getTopCursorOverlay();
+        TopCursorOverlay cursorOv{fo.active, fo.cx, fo.cy, fo.w, fo.h};
+        screen.presentTop(topFb.rgbaData(), fo.active ? &cursorOv : nullptr);
 
         // Event-driven dirty redraw for 2nd screen (single build per frame unless throttled refresh)
         const uint32_t sinceBotDraw = frameStart - lastBotDrawMs;

@@ -2,6 +2,7 @@
 #include "bitmap_font_data.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace inotia3::rgds {
@@ -53,7 +54,7 @@ void RgdsRender2D::destroyTexture(native::TextureHandle tex) {
 }
 
 void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& src, const native::Rect& dst,
-                               bool flipH, native::Color tint) {
+                               bool flipH, native::Color tint, bool additive) {
     auto it = textures_.find(tex);
     if (it == textures_.end() || dst.w <= 0 || dst.h <= 0 || src.w <= 0 || src.h <= 0) return;
     const Tex& t = it->second;
@@ -75,7 +76,7 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
     const bool whiteTint = (tint.r == 255 && tint.g == 255 && tint.b == 255 && tint.a == 255);
 
     // Fast Path A: 1:1 unscaled, unflipped, untinted integer blit (baked map & sprites)
-    if (!flipH && whiteTint && srcW == dstW && srcH == dstH) {
+    if (!flipH && !additive && whiteTint && srcW == dstW && srcH == dstH) {
         const int offX = srcX - dstX;
         const int offY = srcY - dstY;
         for (int y = y0; y < y1; ++y) {
@@ -104,13 +105,50 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
         return;
     }
 
-    // Fast Path B: 16.16 fixed-point scaled/flipped/tinted blit (zero floats in inner loop)
-    const int32_t du = (srcW << 16) / dstW;
-    const int32_t dv = (srcH << 16) / dstH;
-    int32_t vFixed = (y0 - dstY) * dv + (srcY << 16);
+    // Fast Path B: 16.16 fixed-point scaled blit with sub-pixel source precision
+    const int32_t srcXFixed = static_cast<int32_t>(std::lround(src.x * 65536.0f));
+    const int32_t srcYFixed = static_cast<int32_t>(std::lround(src.y * 65536.0f));
+    const int32_t du = static_cast<int32_t>(std::lround((src.w * 65536.0f) / static_cast<float>(dstW)));
+    const int32_t dv = static_cast<int32_t>(std::lround((src.h * 65536.0f) / static_cast<float>(dstH)));
+    int32_t vFixed = (y0 - dstY) * dv + srcYFixed;
+
+    // Ultra-fast unflipped untinted non-additive path (eliminates blendPixel/clamp overhead on ground layer)
+    if (!flipH && !additive && whiteTint) {
+        const int32_t uStart = srcXFixed + (x0 - dstX) * du;
+        const int maxSy = t.h - 1;
+        const int maxSx = t.w - 1;
+        for (int y = y0; y < y1; ++y, vFixed += dv) {
+            int sy = vFixed >> 16;
+            if (sy < 0) sy = 0; else if (sy > maxSy) sy = maxSy;
+            const uint32_t* srcRow32 = reinterpret_cast<const uint32_t*>(&t.rgba[static_cast<size_t>(sy) * t.w * 4u]);
+            uint32_t* dstRow32 = reinterpret_cast<uint32_t*>(&fb_[static_cast<size_t>(y) * w_ * 4u]);
+            int32_t uFixed = uStart;
+            for (int x = x0; x < x1; ++x, uFixed += du) {
+                int sx = uFixed >> 16;
+                if (sx < 0) sx = 0; else if (sx > maxSx) sx = maxSx;
+                const uint32_t px = srcRow32[sx];
+                const uint32_t sa = px >> 24;
+                if (sa == 0u) continue;
+                if (sa == 255u) {
+                    dstRow32[x] = px;
+                } else {
+                    const uint8_t* sp = reinterpret_cast<const uint8_t*>(&px);
+                    uint8_t* dp = reinterpret_cast<uint8_t*>(&dstRow32[x]);
+                    const uint32_t inv = 255u - sa;
+                    dp[0] = static_cast<uint8_t>((sp[0] * sa + dp[0] * inv) / 255u);
+                    dp[1] = static_cast<uint8_t>((sp[1] * sa + dp[1] * inv) / 255u);
+                    dp[2] = static_cast<uint8_t>((sp[2] * sa + dp[2] * inv) / 255u);
+                    dp[3] = 255u;
+                }
+            }
+        }
+        return;
+    }
+
     const int32_t uStep = flipH ? -du : du;
-    const int32_t uStartBase = flipH ? (((srcX + srcW - 1) << 16) - (x0 - dstX) * du)
-                                     : ((srcX << 16) + (x0 - dstX) * du);
+    const int32_t uStartBase = flipH
+        ? (static_cast<int32_t>(std::lround((src.x + src.w - 1.0f) * 65536.0f)) - (x0 - dstX) * du)
+        : (srcXFixed + (x0 - dstX) * du);
     for (int y = y0; y < y1; ++y, vFixed += dv) {
         const int sy = std::clamp(vFixed >> 16, 0, t.h - 1);
         const uint8_t* srcRow = &t.rgba[static_cast<size_t>(sy) * t.w * 4u];
@@ -123,7 +161,16 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
             uint8_t g = whiteTint ? sp[1] : static_cast<uint8_t>((sp[1] * tint.g) / 255u);
             uint8_t b = whiteTint ? sp[2] : static_cast<uint8_t>((sp[2] * tint.b) / 255u);
             uint8_t a = whiteTint ? sp[3] : static_cast<uint8_t>((sp[3] * tint.a) / 255u);
-            blendPixel(x, y, r, g, b, a);
+            if (additive) {
+                if (a == 0) continue;
+                size_t off = static_cast<size_t>(y * w_ + x) * 4u;
+                fb_[off]     = static_cast<uint8_t>(std::min<uint32_t>(255u, fb_[off] + (r * a) / 255u));
+                fb_[off + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, fb_[off + 1] + (g * a) / 255u));
+                fb_[off + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, fb_[off + 2] + (b * a) / 255u));
+                fb_[off + 3] = 255u;
+            } else {
+                blendPixel(x, y, r, g, b, a);
+            }
         }
     }
 }

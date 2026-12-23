@@ -10,14 +10,20 @@ targets/android_phone/app/.cxx/
 *.a
 *.so
 *.aarch64
+!targets/rgds_plus/Dockerfile.aarch64
 *.sav
 *.bak
 *.del
+*.i3ns
 
 # User-supplied copyrighted APK assets (never commit)
+game_res/
 apktool/
 resources/
 sources/
+*.jpg
+*.ogg
+*.dat
 targets/rgds_plus/dist_bananaos/
 targets/rgds_plus_port_old_libary/
 
