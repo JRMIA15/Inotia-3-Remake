@@ -168,17 +168,38 @@ void GameApp::spawnProjectile(Vec2 start, uint32_t targetId, int attackerIdx,
         if (!projectilePool_[i].active) { bestIdx = i; break; }
         if (projectilePool_[i].age > maxAge) { maxAge = projectilePool_[i].age; bestIdx = i; }
     }
-    const float speed = 240.0f;
+    // 1:1 ACTTRANSMITBASE (T27) + ACTTRANSMIT_ADDBASE (T30)
+    const ActTransmitData tx = db_.actTransmitInfo(actId);
+    const ActSkillData sk = db_.actSkillMeta(actId, skillLv);
+    const float speed = tx.valid ? tx.speedPxPerSec : 240.0f;
+    const float offY = (tx.valid && tx.spawnOffsetY != 0) ? std::clamp<float>(tx.spawnOffsetY, -28.0f, 8.0f) : -10.0f;
+    const float offX = tx.valid ? (static_cast<float>(tx.spawnOffsetX) * 0.25f) : 0.0f;
+    bool aoeImpact = false;
+    if (isSkill) {
+        std::array<ActUnitEntry, 8> units{};
+        const int uc = db_.actUnitsFor(actId, units);
+        for (int i = 0; i < uc; ++i) {
+            if (units[static_cast<size_t>(i)].scope == 3u) { aoeImpact = true; break; }
+        }
+    }
     ActiveProjectile& pr = projectilePool_[bestIdx];
     pr.active = true;
-    pr.pos = {start.x, start.y - 10.0f};
+    pr.pos = {start.x + offX, start.y + offY};
     pr.vel = {(dx / d) * speed, (dy / d) * speed};
+    pr.speed = speed;
+    pr.transmitMode = tx.valid ? tx.mode : 1u;
+    pr.transmitFlags = tx.valid ? tx.flags : 0u;
+    pr.transmitVisualId = tx.valid ? tx.visualId : 0u;
     pr.targetMonsterId = targetId;
     pr.attackerPartyIdx = std::clamp(attackerIdx, 0, 2);
     pr.actId = actId;
     pr.skillLv = std::max(1, skillLv);
     pr.isSkill = isSkill;
     pr.effectId = effectId;
+    pr.impactEffectId = (tx.valid && tx.impactEffectId >= 0) ? tx.impactEffectId : sk.hitEffectId;
+    pr.aoeOnImpact = aoeImpact;
+    pr.aoeRadiusPx = 64.0f;
+    pr.triggersShake = sk.triggersShake;
     pr.flipH = (dx < 0.0f);
     pr.age = 0.0f;
     pr.maxAge = 1.2f;
@@ -214,28 +235,42 @@ void GameApp::updateProjectiles(float dt) {
             if (d <= 20.0f) {
                 Entity& atk = party_[std::clamp(pr.attackerPartyIdx, 0, 2)];
                 ActSkillData sk = db_.actSkillMeta(pr.actId, pr.skillLv);
-                const int hits = pr.isSkill ? std::clamp<int>(sk.hitCount, 1, 5) : 1;
                 Vec2 hitPos = tgt->pos;
-                for (int h = 0; h < hits; ++h) {
-                    tgt = nullptr;
-                    for (auto& m : monsters_) {
-                        if (m.id == pr.targetMonsterId && m.alive) { tgt = &m; break; }
+                if (pr.isSkill && pr.aoeOnImpact) {
+                    std::array<uint32_t, 8> hitIds{};
+                    int hitCnt = 0;
+                    const float r2 = pr.aoeRadiusPx * pr.aoeRadiusPx;
+                    for (const auto& m : monsters_) {
+                        if (!m.alive || hitCnt >= 8) continue;
+                        float mdx = m.pos.x - hitPos.x;
+                        float mdy = m.pos.y - hitPos.y;
+                        if (mdx * mdx + mdy * mdy <= r2) hitIds[static_cast<size_t>(hitCnt++)] = m.id;
                     }
-                    if (!tgt) break;
-                    dealDamageToMonster(atk, *tgt, pr.isSkill ? &sk : nullptr, pr.skillLv);
+                    for (int hi = 0; hi < hitCnt; ++hi) {
+                        for (auto& m : monsters_) {
+                            if (m.id == hitIds[static_cast<size_t>(hi)] && m.alive) {
+                                executeActUnitsOnTarget(atk, m, pr.actId, pr.skillLv, true, true);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    // Routes both skills and basic ranged attacks (Bow=6, XBow=7, Priest=8, Wizard=9)
+                    executeActUnitsOnTarget(atk, *tgt, pr.actId, pr.skillLv, true, true);
                 }
-                if (pr.isSkill && tgt && tgt->alive && sk.stunSec > 0.0f) {
-                    tgt->stunTimer = std::max(tgt->stunTimer, sk.stunSec);
-                }
-                if (pr.isSkill && sk.hitEffectId >= 0) {
-                    spawnEffectById(hitPos, sk.hitEffectId, pr.flipH);
+                if (pr.impactEffectId >= 0) {
+                    spawnEffectById(hitPos, pr.impactEffectId, pr.flipH);
                 } else if (pr.effectId >= 0) {
                     spawnEffectById(hitPos, pr.effectId, pr.flipH);
                 }
+                if (pr.isSkill && sk.hitEffectId >= 0 && sk.hitEffectId != pr.impactEffectId) {
+                    spawnEffectById(hitPos, sk.hitEffectId, pr.flipH);
+                }
+                if (pr.triggersShake) map_.triggerShake(0.18f, 2.5f);
                 pr.active = false;
                 continue;
             }
-            const float speed = 240.0f;
+            const float speed = (pr.speed > 1.0f) ? pr.speed : 240.0f;
             pr.vel = {(dx / d) * speed, (dy / d) * speed};
             pr.flipH = (dx < 0.0f);
         }
@@ -262,14 +297,16 @@ void GameApp::spawnEffectById(Vec2 pos, int16_t effectId, bool flipH) {
     ef.pos = pos;
     ef.animChunkIdx = ei.animChunkIdx;
     ef.packId = pk;
-    ef.layer = (ei.layer == 0) ? 0u : 1u;
+    ef.layer = (ei.layer == 0) ? 0u : static_cast<uint8_t>(ei.layer);
+    ef.flags = ei.flags;
     ef.frameCount = fc;
     ef.flipH = flipH;
     ef.age = 0.0f;
     ef.duration = std::max(0.32f, static_cast<float>(fc) / 14.0f);
 }
 
-void GameApp::spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade) {
+void GameApp::spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade,
+                            CombatOutcome outcome, bool isPartyHit) {
     size_t bestIdx = 0;
     float minTtl = 1e9f;
     for (size_t i = 0; i < kMaxFloatNums; ++i) {
@@ -277,7 +314,119 @@ void GameApp::spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl
         if (floatPool_[i].fn.ttl < minTtl) { minTtl = floatPool_[i].fn.ttl; bestIdx = i; }
     }
     floatPool_[bestIdx].active = true;
-    floatPool_[bestIdx].fn = {pos, value, crit, heal, ttl, evade};
+    floatPool_[bestIdx].fn = {pos, value, crit, heal, ttl, evade, outcome, isPartyHit, std::max(0.01f, ttl)};
+}
+
+Color GameApp::computeEntityColorFilter(const Entity& e) const {
+    // 1:1 CHAR_Draw @0x7bc58 + .rodata filter table @0x11fc0c
+    Color c{255, 255, 255, 255};
+    const int p3 = static_cast<int>(animTime_ * 8.0f) % 3;
+    const int p4 = static_cast<int>(animTime_ * 8.0f) % 4;
+    if (e.hasState(1) || e.hasState(14)) {
+        static constexpr Color kToxic[3] = {{168, 255, 120, 255}, {138, 255, 38, 255}, {148, 242, 146, 255}};
+        c = kToxic[p3];
+    } else if (e.hasState(8)) {
+        static constexpr Color kBlood[3] = {{240, 112, 106, 255}, {255, 20, 0, 255}, {255, 136, 130, 255}};
+        c = kBlood[p3];
+    } else if (e.hasState(15) || e.hasState(19) || e.stunTimer > 0.0f) {
+        static constexpr Color kDestr[3] = {{112, 136, 255, 255}, {70, 115, 255, 255}, {148, 96, 255, 255}};
+        c = kDestr[p3];
+    } else if (e.bossTetherTargetId != 0) {
+        static constexpr uint8_t kDark[4] = {195, 165, 135, 165};
+        const uint8_t d = kDark[p4];
+        c = {d, static_cast<uint8_t>(d - 15), static_cast<uint8_t>(std::min(255, d + 20)), 255};
+    } else if (e.hitstunTimer > 0.07f) {
+        c = {255, 210, 190, 255};
+    }
+    if (e.isStealthed() || e.hasState(10)) c.a = 128;
+    return c;
+}
+
+void GameApp::drawEntityOngoingAuras(IRender2D& r, const Entity& e, const WorldView& wv, bool groundPass) const {
+    if (!e.alive) return;
+    auto drawAuraFx = [&](int8_t fxId) {
+        if (fxId < 0) return;
+        const EffectInfoData ei = db_.effectInfo(static_cast<uint16_t>(fxId));
+        if (!ei.valid || ((ei.layer == 0) != groundPass)) return;
+        const uint8_t pk = static_cast<uint8_t>(std::max<int8_t>(0, ei.packId));
+        const uint32_t fc = std::max(1u, sprites_.effectFrameCount(ei.animChunkIdx, pk));
+        const uint32_t step = static_cast<uint32_t>(animTime_ * 12.0f) % fc;
+        const CachedSprite cs = getEntitySprite(r, static_cast<uint8_t>(10u + pk), ei.animChunkIdx, step, nullptr, -1, false, true);
+        if (cs.tex && cs.w > 0 && cs.h > 0) {
+            const float cx = (e.pos.x - wv.camX) * wv.scale;
+            const float cy = (e.pos.y - wv.camY) * wv.scale;
+            const bool add = cs.additive || ((ei.flags & 0x04u) != 0u);
+            r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
+                          {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale),
+                           cs.w * wv.scale, cs.h * wv.scale},
+                          false, {255, 255, 255, 215}, add);
+        }
+    };
+    for (const auto& b : e.buffs) {
+        if (b.remainingSec <= 0.0f) continue;
+        const BuffMetaInfo bm = db_.buffMeta(b.buffId);
+        drawAuraFx(bm.bodyEffectId);
+        drawAuraFx(bm.topEffectId);
+    }
+    for (size_t s = 0; s < Entity::kMaxCharStates; ++s) {
+        if (e.stateTimers[s] <= 0.0f) continue;
+        const BuffMetaInfo sm = db_.charStateMeta(static_cast<uint8_t>(s));
+        drawAuraFx(sm.bodyEffectId);
+    }
+}
+
+GameApp::CachedSprite GameApp::getCombatDigitSprite(IRender2D& r, int digit0to9, int style0to2) const {
+    if (digit0to9 < 0 || digit0to9 > 9) return {};
+    const int st = std::clamp(style0to2, 0, 2);
+    CachedSprite& slot = imgFontDigitCache_[static_cast<size_t>(st * 10 + digit0to9)];
+    if (slot.tex != 0 || slot.lastUsedFrame != 0) return slot;
+    slot.lastUsedFrame = 1;
+    RgbaImage img;
+    if (sprites_.decodeCombatDigit(digit0to9, st, img) && img.valid()) {
+        slot.tex = r.createTexture(img.width, img.height, img.rgba.data(), false);
+        slot.w = img.width;
+        slot.h = img.height;
+        slot.ax = img.anchorX;
+        slot.ay = img.anchorY;
+        slot.additive = false;
+    }
+    return slot;
+}
+
+void GameApp::playCombatHitSound(const Entity& attacker, int attackerPartyIdx, uint16_t actId, CombatOutcome outcome) const {
+    // 1:1 CHAR_PlayHitSound @0x7dda0
+    if (!audio_ || audioMuted_) return;
+    int16_t sfxId = -1;
+    if (outcome == CombatOutcome::WeaponBlock) {
+        sfxId = 56; // Common_Buckler_Defense
+    } else if (outcome == CombatOutcome::ShieldBlock) {
+        sfxId = 57; // Common_Iron_Defense
+    } else if (attacker.kind == EntityKind::Monster || attacker.kind == EntityKind::Boss) {
+        if (outcome == CombatOutcome::Miss || outcome == CombatOutcome::Evade || outcome == CombatOutcome::PerfectEvade) {
+            sfxId = 55;
+        } else {
+            const MonsterDataInfo msi = db_.monsterStats(attacker.refId);
+            sfxId = (msi.sfxHit > 0) ? static_cast<int16_t>(msi.sfxHit) : 58;
+        }
+    } else {
+        const bool missed = (outcome == CombatOutcome::Miss || outcome == CombatOutcome::Evade || outcome == CombatOutcome::PerfectEvade);
+        const int eqSlot = (actId == 11) ? 7 : 6;
+        const uint16_t weap = (attackerPartyIdx >= 0 && attackerPartyIdx < 3)
+            ? inventory_.equipped[static_cast<size_t>(attackerPartyIdx)][static_cast<size_t>(eqSlot)]
+            : 0;
+        if (missed) {
+            sfxId = db_.weaponHitSfxId(weap, attacker.classId, false, true);
+        } else {
+            sfxId = db_.actHitSfxId(actId);
+            if (sfxId < 0) {
+                sfxId = db_.weaponHitSfxId(weap, attacker.classId, outcome == CombatOutcome::Critical, false);
+            }
+        }
+    }
+    if (sfxId >= 0) {
+        const std::string fn = db_.sfxFilename(sfxId);
+        if (!fn.empty()) audio_->playSfx(fn);
+    }
 }
 
 void GameApp::enterLasielPrologue() {
@@ -490,6 +639,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
             e.pos = pos;
             e.prevPos = pos;
             e.spawnPos = pos;
+            rebuildCharAttrs(e, nullptr, nullptr, db_);
             monsters_.push_back(std::move(e));
             eventCombatActive_ = true;
         } else {
@@ -556,6 +706,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
             e.pos = dest;
             e.prevPos = dest;
             e.spawnPos = dest;
+            rebuildCharAttrs(e, nullptr, nullptr, db_);
             monsters_.push_back(std::move(e));
             eventCombatActive_ = true;
         } else {
@@ -811,7 +962,7 @@ void GameApp::startNewGame(int classId) {
     hero.portraitIdx = ci.portraitIdx;
     hero.name = "Lucio";
     hero.level = 1;
-    hero.baseStats = {ci.str, ci.dex, ci.vit, ci.intel, ci.men};
+    hero.baseStats = {ci.str, ci.dex, ci.vit, ci.intel, ci.men, ci.luk};
     hero.pos = map_.collision().findNearestWalkable({256.0f, 752.0f});
     hero.prevPos = hero.pos;
 
@@ -875,35 +1026,7 @@ void GameApp::startNewGame(int classId) {
 void GameApp::recomputePartyStats() {
     for (int i = 0; i < 3; ++i) {
         if (!partyPresent_[i]) continue;
-        int gd = 0, gf = 0, gm = 0;
-        inventory_.computeGearBonuses(i, db_, gd, gf, gm);
-        int buffAtkPct = 0, buffDefPct = 0, buffCritBonus = 0;
-        int buffEvadeBonus = 0, buffFlatHp = 0, buffFlatMp = 0;
-        for (const auto& b : party_[i].buffs) {
-            BuffEffectSummary eff = db_.evalBuffEffect(b.buffId, b.skillLevel);
-            buffAtkPct += eff.atkPct;
-            buffDefPct += eff.defPct;
-            buffCritBonus += eff.critBonus;
-            buffEvadeBonus += eff.evadeBonus;
-            buffFlatHp += eff.flatHp;
-            buffFlatMp += eff.flatMp;
-        }
-        const auto& passives = db_.passiveSkillsForClass(static_cast<uint8_t>(party_[i].classId));
-        for (const auto& psk : passives) {
-            const int lv = party_[i].skillLevel(psk.actId);
-            if (lv <= 0) continue;
-            BuffEffectSummary pe = db_.evalPassiveSkillBonus(psk.actId, lv);
-            buffAtkPct += pe.atkPct;
-            buffDefPct += pe.defPct;
-            buffCritBonus += pe.critBonus;
-            buffEvadeBonus += pe.evadeBonus;
-            buffFlatHp += pe.flatHp;
-            buffFlatMp += pe.flatMp;
-        }
-        party_[i].stats = computeStats(party_[i].classId, party_[i].level,
-                                       party_[i].baseStats, party_[i].bonusStats,
-                                       gd, gf, gm, buffAtkPct, buffDefPct, buffCritBonus,
-                                       buffEvadeBonus, buffFlatHp, buffFlatMp);
+        rebuildCharAttrs(party_[i], &inventory_.equipped[i], &inventory_.equippedItems[i], db_);
         party_[i].hp = std::min(party_[i].hp, party_[i].stats.maxHp);
         party_[i].mp = std::min(party_[i].mp, party_[i].stats.maxMp);
     }
@@ -1000,6 +1123,7 @@ void GameApp::populateMapEntities(int mapId) {
             m.pos = map_.collision().isWalkable(rawPos.x, rawPos.y) ? rawPos : map_.collision().findNearestWalkable(rawPos);
             m.prevPos = m.pos;
             m.spawnPos = m.pos;
+            rebuildCharAttrs(m, nullptr, nullptr, db_);
             monsters_.push_back(std::move(m));
             ++idx;
         }
@@ -1014,21 +1138,398 @@ void GameApp::switchPartyMember(int idx0to2) {
     }
 }
 
-void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill, int /*skillLv*/) {
-    bool crit = false, ev = false;
-    rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
-    const bool isMagic = (skill && skill->isMagic);
-    const int statAtk = isMagic ? attacker.stats.magDmg : attacker.stats.physDmg;
-    const int def = isMagic ? m.stats.magDef : m.stats.physDef;
-    const int rawAtk = skill ? (utilCalculate(skill->scaleOp, statAtk, skill->scalePermille) + skill->flatBonus) : statAtk;
-    int dmg = computeDamage(rawAtk, def, attacker.stats.critPct, m.stats.evadePct, crit, ev, rngSeed_, attacker.level, m.level);
-    if (ev) {
-        spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, 0, false, false, 0.8f, true);
+void GameApp::applyBuffToEntity(Entity& target, uint16_t buffId, uint8_t skillLv) {
+    if (buffId == 0) return;
+    BuffMetaInfo bm = db_.buffMeta(buffId);
+    std::array<BuffUnitEntry, 6> bUnits{};
+    uint8_t bFlags = 0;
+    float dur = 12.0f;
+    const int bc = db_.buffUnitsFor(buffId, bUnits, &bFlags, &dur, skillLv);
+    bool refreshed = false;
+    for (auto& b : target.buffs) {
+        if (b.buffId == buffId) {
+            b.skillLevel = std::max(b.skillLevel, skillLv);
+            b.remainingSec = dur;
+            b.durationSec = dur;
+            refreshed = true;
+            break;
+        }
+    }
+    if (!refreshed) {
+        target.buffs.push_back({buffId, skillLv, bm.name, bm.isDebuff, dur, dur});
+    }
+    // 1:1 CHAR_InitializeFromBuff @0x79aca: BUFFUNITBASE type==4 links status state
+    for (int k = 0; k < bc; ++k) {
+        if (bUnits[static_cast<size_t>(k)].type == 4u) {
+            const uint8_t stId = bUnits[static_cast<size_t>(k)].attrOrState;
+            if (stId < Entity::kMaxCharStates) {
+                target.stateTimers[stId] = std::max(target.stateTimers[stId], dur);
+                if (stId == 3u) target.stunTimer = std::max(target.stunTimer, dur);
+            }
+        }
+    }
+    if (target.kind == EntityKind::Monster || target.kind == EntityKind::Boss) {
+        rebuildCharAttrs(target, nullptr, nullptr, db_);
+    } else {
+        recomputePartyStats();
+    }
+}
+
+bool GameApp::applyCharStateToEntity(Entity& caster, Entity& target, uint8_t stateId, float durationSec,
+                                     int chancePermille, bool hostile) {
+    // 1:1 CHAR_Act_State @0x79e88
+    if (!target.alive || stateId >= Entity::kMaxCharStates) return false;
+    int effChance = chancePermille;
+    if (hostile) {
+        effChance = (chancePermille * std::max<int>(0, 1000 - target.getAttr(20))) / 1000;
+    }
+    if (effChance < 1000) {
+        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+        const int r = 1 + static_cast<int>(rngSeed_ % 999u);
+        if (r >= effChance) return false;
+    }
+    const float dur = std::max(1.0f, durationSec);
+    target.stateTimers[stateId] = std::max(target.stateTimers[stateId], dur);
+    if (stateId == 3u) target.stunTimer = std::max(target.stunTimer, dur);
+    if (stateId == 13u && (target.kind == EntityKind::Monster || target.kind == EntityKind::Boss)) {
+        // 1:1 Taunt/Provoke: burst threat and force aggro
+        addHateToMonster(target, caster, std::max(50, caster.level * 50));
+        target.aggroed = true;
+    } else if (stateId == 11u && !hostile) {
+        // 1:1 Diversion: clear caster/target threat on all monsters
+        const int slot = entityHateSlot(target);
+        if (slot >= 0) {
+            for (auto& m : monsters_) m.hateTable[static_cast<size_t>(slot)] = 0;
+        }
+    }
+    if ((stateId == 6u || stateId == 10u) &&
+        (target.kind == EntityKind::Hero || target.kind == EntityKind::Ally)) {
+        recomputePartyStats();
+    }
+    return true;
+}
+
+void GameApp::executeActUnitsOnTarget(Entity& caster, Entity& target, uint16_t actId, int skillLv,
+                                      bool casterIsParty, bool targetIsMonster) {
+    // 1:1 CHAR_ProcessActUnit @0x7e58d
+    std::array<ActUnitEntry, 8> units{};
+    uint8_t unlockLv = 1;
+    const int uc = db_.actUnitsFor(actId, units, &unlockLv);
+    if (uc <= 0) {
+        if (targetIsMonster && target.alive) {
+            ActSkillData sk = db_.actSkillMeta(actId, skillLv);
+            dealDamageToMonster(caster, target, &sk, skillLv);
+        }
         return;
     }
-    m.hp = std::max(0, m.hp - dmg);
+
+    bool pushedTempAttr = false;
+    auto restoreCasterAttrs = [&]() {
+        if (!pushedTempAttr) return;
+        pushedTempAttr = false;
+        if (casterIsParty) recomputePartyStats();
+        else rebuildCharAttrs(caster, nullptr, nullptr, db_);
+    };
+
+    const int lv = std::max(1, skillLv);
+    for (int i = 0; i < uc; ++i) {
+        const auto& u = units[static_cast<size_t>(i)];
+        const std::string& f1 = db_.engineTextString(u.f1Tid);
+        const std::string& f2 = db_.engineTextString(u.f2Tid);
+        if (u.utype == 10u) {
+            if (u.param < kNumCharAttrs) {
+                const int32_t v = f1.empty() ? 0 : evalInotiaFormula(f1, lv, unlockLv);
+                caster.attrs[u.param] = utilCalculate(u.op, caster.attrs[u.param], v);
+                pushedTempAttr = true;
+            }
+        } else if (u.utype == 11u) {
+            restoreCasterAttrs();
+        } else if (u.utype == 0u || u.utype == 1u) {
+            if (!target.alive) break;
+            const bool isMagic = (u.utype == 1u);
+            const int baseRoll = rollAttackBaseDamage(caster, isMagic, rngSeed_);
+            const int32_t v1 = f1.empty() ? 1000 : evalInotiaFormula(f1, lv, unlockLv);
+            const int32_t v2 = f2.empty() ? 0 : evalInotiaFormula(f2, lv, unlockLv);
+            const int dmgIn = f1.empty()
+                ? std::max(1, baseRoll + static_cast<int>(v2))
+                : std::max(1, static_cast<int>(utilCalculate(u.op, baseRoll, v1)) + static_cast<int>(v2));
+            const CombatResolveResult res = isMagic
+                ? resolveMagicAttack(caster, target, dmgIn, actId, db_, rngSeed_)
+                : resolvePhysicalAttack(caster, target, dmgIn, actId, db_, rngSeed_);
+
+            if (res.outcome == CombatOutcome::Miss || res.outcome == CombatOutcome::Evade || res.outcome == CombatOutcome::PerfectEvade) {
+                playCombatHitSound(caster, entityHateSlot(caster), actId, res.outcome);
+                spawnFloatNum({target.pos.x, target.pos.y - 16.0f}, 0, false, false, 0.8f, true, res.outcome);
+                applyCombatSideEffects(caster, target, res, targetIsMonster);
+                continue;
+            }
+            if (res.outcome == CombatOutcome::WeaponBlock) {
+                playCombatHitSound(caster, entityHateSlot(caster), actId, res.outcome);
+                spawnFloatNum({target.pos.x, target.pos.y - 16.0f}, 0, false, false, 0.8f, false, CombatOutcome::WeaponBlock);
+                applyCombatSideEffects(caster, target, res, targetIsMonster);
+                if (targetIsMonster && res.counterDamage > 0) {
+                    if (applyDamageToPartyMember(target, caster, res.counterDamage, CombatOutcome::Normal)) break;
+                }
+                continue;
+            }
+
+            playCombatHitSound(caster, entityHateSlot(caster), actId, res.outcome);
+            target.clearSleepStates();
+            int totalDmg = res.damage + res.bonusProcDamage;
+            if (targetIsMonster) {
+                target.hp = std::max(0, target.hp - totalDmg);
+                target.hitstunTimer = 0.14f;
+                target.aggroed = true;
+                addHateToMonster(target, caster, totalDmg);
+                if (res.outcome == CombatOutcome::Critical) map_.triggerShake(0.16f, 2.5f);
+                spawnFloatNum({target.pos.x, target.pos.y - 16.0f}, totalDmg, res.outcome == CombatOutcome::Critical, false, 0.85f, false, res.outcome);
+                applyCombatSideEffects(caster, target, res, true);
+                if (res.reflectDamage > 0 && caster.alive) {
+                    if (applyDamageToPartyMember(target, caster, res.reflectDamage, CombatOutcome::Normal)) break;
+                }
+                if (target.hp == 0) {
+                    handleMonsterKilled(caster, target);
+                    break;
+                }
+            } else {
+                applyCombatSideEffects(caster, target, res, false);
+                if (applyDamageToPartyMember(caster, target, totalDmg, res.outcome)) break;
+            }
+
+            // 1:1 Weapon Specialization bonus strike (0x7e600..0x7e628)
+            if (u.utype == 0u && res.damage > 0 && target.alive && targetIsMonster && caster.getAttr(48) > 0) {
+                rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                if ((1 + static_cast<int>(rngSeed_ % 999u)) < caster.getAttr(48)) {
+                    const CombatResolveResult res2 = resolvePhysicalAttack(caster, target, dmgIn, actId, db_, rngSeed_);
+                    if (res2.damage > 0) {
+                        target.hp = std::max(0, target.hp - res2.damage);
+                        spawnFloatNum({target.pos.x + 6.0f, target.pos.y - 24.0f}, res2.damage, res2.outcome == CombatOutcome::Critical, false, 0.8f, false, res2.outcome);
+                        if (target.hp == 0) {
+                            handleMonsterKilled(caster, target);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (u.utype == 2u) {
+            const int bLv = f1.empty() ? lv : std::max(1, static_cast<int>(evalInotiaFormula(f1, lv, unlockLv)));
+            const int ch = f2.empty() ? 1000 : static_cast<int>(evalInotiaFormula(f2, lv, unlockLv));
+            bool ok = (ch >= 1000);
+            if (!ok) {
+                rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                ok = ((1 + static_cast<int>(rngSeed_ % 999u)) < ch);
+            }
+            if (ok) {
+                Entity& buffTgt = (u.scope == 1u) ? caster : target;
+                if (buffTgt.alive) {
+                    applyBuffToEntity(buffTgt, u.param, static_cast<uint8_t>(std::min(255, bLv)));
+                }
+            }
+        } else if (u.utype == 3u) {
+            const int ch = f1.empty() ? 1000 : static_cast<int>(evalInotiaFormula(f1, lv, unlockLv));
+            const int dur = f2.empty() ? 2 : std::max(1, static_cast<int>(evalInotiaFormula(f2, lv, unlockLv)));
+            const bool isHostile = (u.scope != 1u && u.scope != 4u && u.scope != 5u);
+            Entity& stTgt = (u.scope == 1u) ? caster : target;
+            if (stTgt.alive) {
+                applyCharStateToEntity(caster, stTgt, u.param, static_cast<float>(dur), ch, isHostile);
+                // 1:1 Group Hiding + Concentration bonus buff (0x7e68a)
+                if (actId == 69 && caster.skillLevel(76) > 0) {
+                    applyBuffToEntity(stTgt, 63, static_cast<uint8_t>(caster.skillLevel(76)));
+                }
+            }
+        } else if (u.utype == 5u) {
+            if (!target.alive) continue;
+            int baseAttr = caster.getAttr(u.param);
+            if (u.param == 2u && baseAttr < 5) baseAttr = caster.stats.magDmg;
+            const int32_t v1 = f1.empty() ? 1500 : evalInotiaFormula(f1, lv, unlockLv);
+            const int32_t v2 = f2.empty() ? 0 : evalInotiaFormula(f2, lv, unlockLv);
+            const int rawHeal = static_cast<int>(utilCalculate(u.op, baseAttr, v1)) + static_cast<int>(v2);
+            const int finalHeal = std::max(20, (rawHeal * std::max<int>(100, caster.getAttr(63))) / 1000);
+            target.hp = std::min(target.stats.maxHp, target.hp + finalHeal);
+            addHealHateToCombatMonsters(caster, finalHeal);
+            spawnFloatNum({target.pos.x, target.pos.y - 18.0f}, finalHeal, false, true, 0.85f, false);
+            if (u.hitEffectId >= 0) spawnEffectById(target.pos, u.hitEffectId, false);
+            if (caster.getAttr(65) > 0) {
+                rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                if ((1 + static_cast<int>(rngSeed_ % 999u)) < caster.getAttr(65)) {
+                    applyBuffToEntity(target, 29, static_cast<uint8_t>(std::max(1, caster.getAttr(66))));
+                }
+            }
+        } else if (u.utype == 12u) {
+            const int ch = f1.empty() ? 0 : static_cast<int>(evalInotiaFormula(f1, lv, unlockLv));
+            if (ch > 0) {
+                rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                if ((1 + static_cast<int>(rngSeed_ % 999u)) < ch) {
+                    for (auto& sc : inventory_.shortcuts) {
+                        if (sc.kind == 1 && sc.id == u.param) sc.cooldownSec = 0.0f;
+                    }
+                }
+            }
+        }
+    }
+    restoreCasterAttrs();
+}
+
+void GameApp::tickEntityStatesAndDots(Entity& e, float dt, bool isMonster) {
+    if (!e.alive) return;
+    bool stateExpiredAffectingAttrs = false;
+    for (size_t i = 0; i < Entity::kMaxCharStates; ++i) {
+        if (e.stateTimers[i] <= 0.0f) continue;
+        e.stateTimers[i] = std::max(0.0f, e.stateTimers[i] - dt);
+        if (e.stateTimers[i] <= 0.0f && (i == 6u || i == 10u)) {
+            stateExpiredAffectingAttrs = true;
+        }
+    }
+    if (isMonster && !e.buffs.empty()) {
+        const size_t before = e.buffs.size();
+        for (auto& b : e.buffs) b.remainingSec -= dt;
+        e.buffs.erase(std::remove_if(e.buffs.begin(), e.buffs.end(),
+                                     [](const ActiveBuff& b) { return b.remainingSec <= 0.0f; }),
+                      e.buffs.end());
+        if (e.buffs.size() != before) rebuildCharAttrs(e, nullptr, nullptr, db_);
+    }
+    if (!isMonster && stateExpiredAffectingAttrs) recomputePartyStats();
+
+    e.dotTickAccum += dt;
+    if (e.dotTickAccum >= 1.0f) {
+        e.dotTickAccum -= 1.0f;
+        const DotTickResult dr = evalEntityDotTick(e, db_);
+        if (dr.hpHeal > 0) {
+            e.hp = std::min(e.stats.maxHp, e.hp + dr.hpHeal);
+            spawnFloatNum({e.pos.x, e.pos.y - 18.0f}, dr.hpHeal, false, true, 0.75f, false);
+        }
+        if (dr.mpDelta != 0 && !isMonster) {
+            e.mp = std::clamp(e.mp + dr.mpDelta, 0, e.stats.maxMp);
+        }
+        if (dr.hpDamage > 0) {
+            if (isMonster) {
+                e.hp = std::max(0, e.hp - dr.hpDamage);
+                spawnFloatNum({e.pos.x, e.pos.y - 18.0f}, dr.hpDamage, false, false, 0.75f, false);
+                if (e.hp == 0) handleMonsterKilled(party_[activePartyIdx_], e);
+            } else {
+                applyDamageToPartyMember(e, e, dr.hpDamage, CombatOutcome::Normal);
+            }
+        }
+    }
+}
+
+bool GameApp::applyDamageToPartyMember(Entity&, Entity& target, int dmg, CombatOutcome outcome) {
+    if (!target.alive || dmg <= 0) return false;
+    target.hp = std::max(0, target.hp - dmg);
+    spawnFloatNum({target.pos.x, target.pos.y - 20.0f}, dmg,
+                  outcome == CombatOutcome::Critical, false, 0.85f, false, outcome, true);
+    if (target.hp == 0) {
+        if (target.isSummon) {
+            dismissSummon();
+            return true;
+        }
+        // 1:1 CharState::Dead & WIPEOUT_GoToTheWipeOut @ 0x066ac8
+        target.alive = false;
+        target.state = CharState::Dead;
+        target.stateTimer = 0.0f;
+        target.buffs.clear();
+        for (int pi = 1; pi < 3; ++pi) {
+            if (&target == &party_[pi]) {
+                groundLoot_.addDeadMercenary(map_.mapId(), static_cast<int8_t>(pi), target.pos);
+                break;
+            }
+        }
+        if (&target == &party_[activePartyIdx_]) {
+            for (int step = 1; step <= 3; ++step) {
+                int next = (activePartyIdx_ + step) % 3;
+                if (partyPresent_[next] && party_[next].alive && party_[next].hp > 0) {
+                    activePartyIdx_ = next;
+                    break;
+                }
+            }
+        }
+        if (isPartyWiped()) {
+            clearCombatPools();
+            wipeOutCursor_ = (inventory_.itemCount(kResurrectionScrollItemId) > 0) ? 1 : 0;
+            mode_ = AppMode::GameOver;
+            return true;
+        }
+    }
+    return false;
+}
+
+void GameApp::applyCombatSideEffects(Entity& attacker, Entity& defender,
+                                     const CombatResolveResult& res, bool defenderIsMonster) {
+    if (res.hpSteal > 0 && attacker.alive) {
+        attacker.hp = std::min(attacker.stats.maxHp, attacker.hp + res.hpSteal);
+        spawnFloatNum({attacker.pos.x, attacker.pos.y - 18.0f}, res.hpSteal, false, true, 0.7f, false);
+    }
+    if (res.mpSteal > 0 && attacker.alive) {
+        attacker.mp = std::min(attacker.stats.maxMp, attacker.mp + res.mpSteal);
+    }
+    if (res.critManaRestore > 0 && attacker.alive) {
+        attacker.mp = std::min(attacker.stats.maxMp, attacker.mp + res.critManaRestore);
+    }
+    if (res.triggerEvasionBuff && defender.alive) {
+        applyBuffToEntity(defender, 20, res.evasionBuffLv);
+        if (!defenderIsMonster) recomputePartyStats();
+    }
+    if (res.triggerCritAtkBuff && attacker.alive) {
+        applyBuffToEntity(attacker, 19, res.critAtkBuffLv);
+        if (defenderIsMonster) recomputePartyStats();
+    }
+    if (res.triggerCritDefBuff && defender.alive) {
+        applyBuffToEntity(defender, 21, res.critDefBuffLv);
+        if (!defenderIsMonster) recomputePartyStats();
+    }
+    if (res.defenderProcBuffId > 0 && defender.alive) {
+        applyBuffToEntity(defender, res.defenderProcBuffId, res.defenderProcBuffLv);
+        if (!defenderIsMonster) recomputePartyStats();
+    }
+    if (res.triggerCooldownReset && defenderIsMonster) {
+        for (auto& sc : inventory_.shortcuts) sc.cooldownSec = 0.0f;
+    }
+    if (res.triggerStun && defender.alive) {
+        defender.stunTimer = std::max(defender.stunTimer, static_cast<float>(res.stunSec));
+    }
+    if (res.triggerKnockback && defender.alive) {
+        const float kx = defender.pos.x - attacker.pos.x;
+        const float ky = defender.pos.y - attacker.pos.y;
+        const float kd = std::sqrt(kx * kx + ky * ky);
+        if (kd > 0.5f) defender.knockbackVel = {(kx / kd) * 65.0f, (ky / kd) * 65.0f};
+    }
+    if (res.procEffectId >= 0) {
+        spawnEffectById(defender.pos, res.procEffectId, false);
+    }
+}
+
+void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill, int /*skillLv*/) {
+    const bool isMagic = (skill && skill->isMagic);
+    const int baseRoll = rollAttackBaseDamage(attacker, isMagic, rngSeed_);
+    const int skillBase = skill ? (utilCalculate(skill->scaleOp, baseRoll, skill->scalePermille) + skill->flatBonus) : baseRoll;
+    const uint16_t actId = skill ? skill->actId : attacker.activeSkillActId;
+    const CombatResolveResult res = isMagic
+        ? resolveMagicAttack(attacker, m, skillBase, actId, db_, rngSeed_)
+        : resolvePhysicalAttack(attacker, m, skillBase, actId, db_, rngSeed_);
+
+    if (res.outcome == CombatOutcome::Miss || res.outcome == CombatOutcome::Evade || res.outcome == CombatOutcome::PerfectEvade) {
+        playCombatHitSound(attacker, entityHateSlot(attacker), actId, res.outcome);
+        spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, 0, false, false, 0.8f, true, res.outcome);
+        applyCombatSideEffects(attacker, m, res, true);
+        return;
+    }
+    if (res.outcome == CombatOutcome::WeaponBlock) {
+        playCombatHitSound(attacker, entityHateSlot(attacker), actId, res.outcome);
+        spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, 0, false, false, 0.8f, false, CombatOutcome::WeaponBlock);
+        applyCombatSideEffects(attacker, m, res, true);
+        if (res.counterDamage > 0) {
+            applyDamageToPartyMember(m, attacker, res.counterDamage, CombatOutcome::Normal);
+        }
+        return;
+    }
+
+    int totalDmg = res.damage + res.bonusProcDamage;
+    const bool crit = (res.outcome == CombatOutcome::Critical);
+    playCombatHitSound(attacker, entityHateSlot(attacker), actId, res.outcome);
+    m.hp = std::max(0, m.hp - totalDmg);
     m.hitstunTimer = 0.14f;
     m.aggroed = true;
+    addHateToMonster(m, attacker, totalDmg);
     float kx = m.pos.x - attacker.pos.x;
     float ky = m.pos.y - attacker.pos.y;
     float kd = std::sqrt(kx * kx + ky * ky);
@@ -1036,10 +1537,22 @@ void GameApp::dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillDat
         m.knockbackVel = {(kx / kd) * 65.0f, (ky / kd) * 65.0f};
     }
     if (crit) map_.triggerShake(0.16f, 2.5f);
-    spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, dmg, crit, false, 0.85f, false);
+    spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, totalDmg, crit, false, 0.85f, false, res.outcome);
+    applyCombatSideEffects(attacker, m, res, true);
+    if (res.reflectDamage > 0 && attacker.alive) {
+        if (applyDamageToPartyMember(m, attacker, res.reflectDamage, CombatOutcome::Normal)) return;
+    }
     if (m.hp == 0) {
+        handleMonsterKilled(attacker, m);
+    }
+}
+
+void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
+    if (!m.alive && m.state == CharState::Dead) return;
+    {
         m.alive = false;
         m.state = CharState::Dead;
+        m.clearHate();
         defeatedEventMonsters_.insert(m.refId);
         if (audio_ && !audioMuted_) {
             MonsterDataInfo msi = db_.monsterStats(m.refId);
@@ -1157,11 +1670,14 @@ bool GameApp::triggerAttack() {
     }
 
     bool isDoubleAtk = false;
-    if (!isRanged && (hero.classId == 0 || hero.classId == 2)) {
-        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
-        if ((rngSeed_ % 100u) < 15u) {
-            atkAct = 11;
-            isDoubleAtk = true;
+    if (!isRanged && db_.isDoubleAttackReady(hero.classId, inventory_.equipped[activePartyIdx_][7])) {
+        const int dblPermille = std::clamp<int>(hero.getAttr(41), 0, 950);
+        if (dblPermille > 0) {
+            rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+            if (static_cast<int>(rngSeed_ % 1000u) < dblPermille) {
+                atkAct = 11;
+                isDoubleAtk = true;
+            }
         }
     }
     AnimTypeInfo ai{};
@@ -1182,6 +1698,230 @@ bool GameApp::triggerAttack() {
     if (!best) return false;
     pendingStrike_ = {true, activePartyIdx_, best->id, atkAct, 1, false, isDoubleAtk, animDur * 0.35f};
     return true;
+}
+
+int GameApp::entityHateSlot(const Entity& e) const {
+    if (e.isSummon) return 3;
+    for (int i = 0; i < 3; ++i) {
+        if (&e == &party_[static_cast<size_t>(i)] || (e.id != 0 && e.id == party_[static_cast<size_t>(i)].id)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void GameApp::addHateToMonster(Entity& m, const Entity& source, int32_t rawAmount) {
+    // 1:1 HATESYSTEM_Add @0x8b218
+    const int slot = entityHateSlot(source);
+    if (slot < 0 || rawAmount <= 0 || !m.alive) return;
+    int32_t mult = source.getAttr(78);
+    if (mult <= 0) mult = 1000;
+    const int64_t delta = (static_cast<int64_t>(rawAmount) * mult) / 1000;
+    m.hateTable[static_cast<size_t>(slot)] = static_cast<int32_t>(
+        std::min<int64_t>(100000000LL, static_cast<int64_t>(m.hateTable[static_cast<size_t>(slot)]) + std::max<int64_t>(1, delta)));
+}
+
+void GameApp::addHealHateToCombatMonsters(const Entity& healer, int healedAmount) {
+    if (healedAmount <= 0) return;
+    const int32_t raw = std::max(1, (healedAmount * 50) / 100);
+    for (auto& m : monsters_) {
+        if (m.alive && m.aggroed) addHateToMonster(m, healer, raw);
+    }
+}
+
+void GameApp::decayMonsterHate() {
+    // 1:1 HATESYSTEM_Process @0x8b31c (called every 3.0s inside regen timer block)
+    for (auto& m : monsters_) {
+        if (!m.alive) continue;
+        const float r2 = m.aggroRangePx * m.aggroRangePx;
+        for (int slot = 0; slot < 4; ++slot) {
+            int32_t& h = m.hateTable[static_cast<size_t>(slot)];
+            if (h <= 0) continue;
+            const Entity* pe = (slot < 3)
+                ? (partyPresent_[static_cast<size_t>(slot)] ? &party_[static_cast<size_t>(slot)] : nullptr)
+                : (summonActive_ ? &summon_ : nullptr);
+            if (!pe || !pe->alive || pe->isStealthed()) { h = 0; continue; }
+            const float dx = pe->pos.x - m.pos.x;
+            const float dy = pe->pos.y - m.pos.y;
+            if (dx * dx + dy * dy > r2) {
+                h = std::max<int32_t>(0, (h >> 1) - 10);
+            }
+        }
+    }
+}
+
+Entity* GameApp::selectMonsterTarget(const Entity& m, float& outDistSq) {
+    // 1:1 HATESYSTEM_GetMaxHateSlot @0x8b374
+    Entity* bestHate = nullptr;
+    int32_t maxHate = 0;
+    float bestHateD2 = 1e9f;
+    Entity* nearest = nullptr;
+    float nearestD2 = 1e9f;
+    for (int slot = 0; slot < 4; ++slot) {
+        Entity* pe = (slot < 3)
+            ? (partyPresent_[static_cast<size_t>(slot)] ? &party_[static_cast<size_t>(slot)] : nullptr)
+            : (summonActive_ ? &summon_ : nullptr);
+        if (!pe || !pe->alive || pe->isStealthed() || pe->hasState(11)) continue;
+        const float dx = pe->pos.x - m.pos.x;
+        const float dy = pe->pos.y - m.pos.y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < nearestD2) { nearestD2 = d2; nearest = pe; }
+        const int32_t h = m.hateTable[static_cast<size_t>(slot)];
+        if (h > maxHate) { maxHate = h; bestHate = pe; bestHateD2 = d2; }
+    }
+    if (bestHate) { outDistSq = bestHateD2; return bestHate; }
+    outDistSq = nearestD2;
+    return nearest;
+}
+
+bool GameApp::summonGolem(Entity& caster, int casterPartyIdx, int skillLv) {
+    // 1:1 CHAR_Act_Summon @0x7cacc
+    dismissSummon();
+    const int lv = std::max(1, skillLv);
+    const uint16_t monId = (lv > 15) ? 325 : (lv > 12) ? 324 : (lv > 8) ? 323 : (lv >= 5) ? 322 : 321;
+    summon_ = {};
+    summon_.id = nextEntityId_++;
+    summon_.kind = EntityKind::Ally;
+    summon_.refId = monId;
+    summon_.name = "Summoned Golem";
+    summon_.level = caster.level;
+    summon_.isSummon = true;
+    summon_.summonOwnerPartyIdx = static_cast<uint8_t>(std::clamp(casterPartyIdx, 0, 2));
+    summon_.summonRemainSec = 30.0f + 2.0f * static_cast<float>(lv);
+    summon_.alive = true;
+    summon_.state = CharState::Idle;
+    summon_.facing = caster.facing;
+    summon_.moveSpeedPx = 68.0f;
+    summon_.atkDelaySec = 1.1f;
+    const Vec2 dir = (caster.facing == 1) ? Vec2{-1.0f, 0.0f} : (caster.facing == 3 ? Vec2{1.0f, 0.0f} : (caster.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
+    summon_.pos = map_.collision().moveWithSlide(caster.pos, {dir.x * 28.0f, dir.y * 28.0f});
+    summon_.prevPos = summon_.pos;
+    applySummonMasterAttrs(summon_, caster, db_);
+    summon_.hp = summon_.stats.maxHp;
+    summon_.mp = summon_.stats.maxMp;
+    summonActive_ = true;
+    spawnEffectById(summon_.pos, 29, false);
+    return true;
+}
+
+void GameApp::dismissSummon() {
+    if (!summonActive_) return;
+    summonActive_ = false;
+    summon_.alive = false;
+    summon_.hp = 0;
+    summon_.buffs.clear();
+    for (auto& m : monsters_) m.hateTable[3] = 0;
+}
+
+void GameApp::explodeGolem(Entity& caster, int skillLv) {
+    // 1:1 CHAR_Act_SummonBomb @0x7e1d8
+    if (!hasSummon()) return;
+    const Vec2 bombPos = summon_.pos;
+    const int lv = std::max(1, skillLv);
+    const int baseDmg = std::max(10, (summon_.stats.maxHp * (3 * lv)) / 100);
+    const float stunSec = static_cast<float>(2 + lv / 5);
+    std::array<uint32_t, 8> hitIds{};
+    int hitCnt = 0;
+    constexpr float kBombR2 = 112.0f * 112.0f;
+    for (const auto& m : monsters_) {
+        if (!m.alive || hitCnt >= 8) continue;
+        const float dx = m.pos.x - bombPos.x;
+        const float dy = m.pos.y - bombPos.y;
+        if (dx * dx + dy * dy <= kBombR2) hitIds[static_cast<size_t>(hitCnt++)] = m.id;
+    }
+    for (int i = 0; i < hitCnt; ++i) {
+        for (auto& m : monsters_) {
+            if (m.id != hitIds[static_cast<size_t>(i)] || !m.alive) continue;
+            const CombatResolveResult res = resolveMagicAttack(caster, m, baseDmg, 101, db_, rngSeed_);
+            const int totalDmg = res.damage + res.bonusProcDamage;
+            m.hp = std::max(0, m.hp - totalDmg);
+            m.hitstunTimer = 0.14f;
+            m.aggroed = true;
+            addHateToMonster(m, caster, totalDmg);
+            spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, totalDmg, res.outcome == CombatOutcome::Critical, false, 0.85f, false, res.outcome);
+            applyCombatSideEffects(caster, m, res, true);
+            if (m.alive) applyCharStateToEntity(caster, m, 3u, stunSec, 1000, true);
+            if (m.hp == 0) handleMonsterKilled(caster, m);
+            break;
+        }
+    }
+    applyBuffToEntity(caster, 61, static_cast<uint8_t>(lv));
+    recomputePartyStats();
+    spawnEffectById(bombPos, 87, false);
+    map_.triggerShake(0.24f, 3.5f);
+    dismissSummon();
+}
+
+void GameApp::updateSummon(float dt) {
+    if (!summonActive_) return;
+    summon_.summonRemainSec -= dt;
+    if (!summon_.alive || summon_.hp <= 0 || summon_.summonRemainSec <= 0.0f) {
+        dismissSummon();
+        return;
+    }
+    summon_.prevPos = summon_.pos;
+    if (summon_.atkCooldown > 0.0f) summon_.atkCooldown = std::max(0.0f, summon_.atkCooldown - dt);
+    if (summon_.attackAnimTimer > 0.0f) summon_.attackAnimTimer = std::max(0.0f, summon_.attackAnimTimer - dt);
+    if (summon_.hitstunTimer > 0.0f) summon_.hitstunTimer = std::max(0.0f, summon_.hitstunTimer - dt);
+    if (summon_.invulnTimer > 0.0f) summon_.invulnTimer = std::max(0.0f, summon_.invulnTimer - dt);
+    if (summon_.stunTimer > 0.0f) summon_.stunTimer = std::max(0.0f, summon_.stunTimer - dt);
+
+    bool expiredBuff = false;
+    for (auto& b : summon_.buffs) {
+        b.remainingSec -= dt;
+        if (b.remainingSec <= 0.0f) expiredBuff = true;
+    }
+    if (expiredBuff) {
+        summon_.buffs.erase(std::remove_if(summon_.buffs.begin(), summon_.buffs.end(),
+                                           [](const ActiveBuff& b) { return b.remainingSec <= 0.0f; }),
+                            summon_.buffs.end());
+        applySummonMasterAttrs(summon_, party_[std::min<int>(summon_.summonOwnerPartyIdx, 2)], db_);
+    }
+    tickEntityStatesAndDots(summon_, dt, false);
+    if (!summonActive_ || !summon_.alive) return;
+
+    const Entity& owner = party_[std::min<int>(summon_.summonOwnerPartyIdx, 2)];
+    if (!summon_.isImmobilized() && summon_.hitstunTimer <= 0.0f) {
+        Entity* target = nullptr;
+        float bestD2 = 150.0f * 150.0f;
+        for (auto& m : monsters_) {
+            if (!m.alive) continue;
+            const float dx = m.pos.x - owner.pos.x;
+            const float dy = m.pos.y - owner.pos.y;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) { bestD2 = d2; target = &m; }
+        }
+        if (target) {
+            const float dx = target->pos.x - summon_.pos.x;
+            const float dy = target->pos.y - summon_.pos.y;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 > 34.0f * 34.0f) {
+                const float d = std::sqrt(d2);
+                summon_.pos = map_.collision().moveWithSlide(summon_.pos, {(dx / d) * summon_.moveSpeedPx * dt, (dy / d) * summon_.moveSpeedPx * dt});
+                summon_.facing = (std::abs(dx) > std::abs(dy)) ? ((dx < 0.0f) ? 1 : 3) : ((dy < 0.0f) ? 2 : 0);
+            } else if (summon_.atkCooldown <= 0.0f) {
+                summon_.atkCooldown = summon_.atkDelaySec;
+                summon_.attackAnimTimer = 0.28f;
+                summon_.state = CharState::Attack;
+                summon_.stateTimer = 0.28f;
+                summon_.animTimer = 0.0f;
+                dealDamageToMonster(summon_, *target, nullptr, 1);
+            }
+        } else {
+            const float dx = owner.pos.x - summon_.pos.x;
+            const float dy = owner.pos.y - summon_.pos.y;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 > 38.0f * 38.0f) {
+                const float d = std::sqrt(d2);
+                summon_.pos = map_.collision().moveWithSlide(summon_.pos, {(dx / d) * summon_.moveSpeedPx * dt, (dy / d) * summon_.moveSpeedPx * dt});
+                summon_.facing = (std::abs(dx) > std::abs(dy)) ? ((dx < 0.0f) ? 1 : 3) : ((dy < 0.0f) ? 2 : 0);
+            }
+        }
+    }
+    const float mdx = summon_.pos.x - summon_.prevPos.x;
+    const float mdy = summon_.pos.y - summon_.prevPos.y;
+    summon_.isMoving = (mdx * mdx + mdy * mdy) > (0.08f * 0.08f);
+    summon_.animTimer += dt;
 }
 
 bool GameApp::openShop(uint16_t npcId, bool isStall) {
@@ -1458,6 +2198,11 @@ bool GameApp::castShortcutSlot(int slot0to5) {
         }
         ActSkillData sk = db_.actSkillMeta(sc.id, slv);
         if (hero.mp < sk.mpCost) return false;
+        if (hero.isSilenced()) {
+            eventTipToast_ = "Silenced!";
+            eventTipTimer_ = 1.2f;
+            return false;
+        }
         hero.mp -= sk.mpCost;
         AnimTypeInfo ai{};
         uint8_t effAct = static_cast<uint8_t>(sc.id);
@@ -1505,39 +2250,83 @@ bool GameApp::castShortcutSlot(int slot0to5) {
             recomputePartyStats();
         }
         if (sk.isHeal) {
-            int targetIdx = activePartyIdx_;
-            float lowFrac = 2.0f;
+            if (sk.actId == 78) {
+                // 1:1 Prayer of Light (scope == 5): heal all alive party members
+                for (int i = 0; i < 3; ++i) {
+                    if (!partyPresent_[i] || !party_[i].alive) continue;
+                    executeActUnitsOnTarget(hero, party_[i], sc.id, slv, true, false);
+                }
+            } else {
+                int targetIdx = activePartyIdx_;
+                float lowFrac = 2.0f;
+                for (int i = 0; i < 3; ++i) {
+                    if (!partyPresent_[i] || !party_[i].alive) continue;
+                    float frac = static_cast<float>(party_[i].hp) / std::max(1, party_[i].stats.maxHp);
+                    if (frac < lowFrac) { lowFrac = frac; targetIdx = i; }
+                }
+                executeActUnitsOnTarget(hero, party_[targetIdx], sc.id, slv, true, false);
+            }
+            return true;
+        }
+        if (sk.actId == 46 || sk.actId == 63 || sk.actId == 80) {
+            // Self-state skills (Hiding, Sniping, True Vision)
+            executeActUnitsOnTarget(hero, hero, sc.id, slv, true, false);
+            return true;
+        }
+        if (sk.actId == 35 || sk.actId == 67 || sk.actId == 69 || sk.actId == 83 || sk.actId == 84) {
+            // All-party buff/state skills (Barrier of Light, Weakness Exposed, Group Hiding, Darkness Blade, Holy Ground)
             for (int i = 0; i < 3; ++i) {
                 if (!partyPresent_[i] || !party_[i].alive) continue;
-                float frac = static_cast<float>(party_[i].hp) / std::max(1, party_[i].stats.maxHp);
-                if (frac < lowFrac) { lowFrac = frac; targetIdx = i; }
+                executeActUnitsOnTarget(hero, party_[i], sc.id, slv, true, false);
             }
-            Entity& tgt = party_[targetIdx];
-            int heal = std::max(40, static_cast<int>(utilCalculate(6, hero.stats.magDmg, sk.healPermille > 0 ? sk.healPermille : 1500)) + sk.healFlat);
-            tgt.hp = std::min(tgt.stats.maxHp, tgt.hp + heal);
-            spawnFloatNum({tgt.pos.x, tgt.pos.y - 18.0f}, heal, false, true, 0.85f, false);
-            spawnEffectById(tgt.pos, sk.hitEffectId >= 0 ? sk.hitEffectId : static_cast<int16_t>(43), false);
             return true;
         }
         bool hitAny = false;
-        // Task 13: special skill trajectories (MultiShot, ArrowRain, CrazyRush)
-        const bool isMultiShot = (sk.actId == 62 || sk.name.find("Multi") != std::string::npos);
-        const bool isArrowRain = (sk.name.find("Arrow Rain") != std::string::npos || sk.name.find("Rain") != std::string::npos);
-        const bool isCrazyRush = (sk.name.find("Crazy Rush") != std::string::npos || sk.name.find("Rush") != std::string::npos ||
-                                  sk.name.find("Charge") != std::string::npos);
-        if (isMultiShot) {
-            // 1:1 CHAR_ProcessMultiShot @ 0x07a758: collect up to 8 targets in range and fire cycling volley
-            std::vector<uint32_t> targets;
+        // Phase B-3: exact actId special skill processors (1:1 libgame.so)
+        if (sk.actId == 95) {
+            // 1:1 CHAR_Act_Summon @0x7cacc (Summon Golem)
+            return summonGolem(hero, activePartyIdx_, slv);
+        }
+        if (sk.actId == 97) {
+            // 1:1 Infuse Essence (sc=10 -> buffId=32 on active summon)
+            if (!hasSummon()) {
+                hero.mp += sk.mpCost;
+                sc.cooldownSec = 0.0f;
+                eventTipToast_ = "No active Golem";
+                eventTipTimer_ = 1.4f;
+                return false;
+            }
+            applyBuffToEntity(summon_, 32, static_cast<uint8_t>(slv));
+            applySummonMasterAttrs(summon_, hero, db_);
+            spawnEffectById(summon_.pos, 17, false);
+            return true;
+        }
+        if (sk.actId == 101) {
+            // 1:1 CHAR_Act_SummonBomb @0x7e1d8 (Explode Golem)
+            if (!hasSummon()) {
+                hero.mp += sk.mpCost;
+                sc.cooldownSec = 0.0f;
+                eventTipToast_ = "No active Golem";
+                eventTipTimer_ = 1.4f;
+                return false;
+            }
+            explodeGolem(hero, slv);
+            return true;
+        }
+        if (sk.actId == 62) {
+            // 1:1 CHAR_ProcessMultiShot @0x7a758: volley count from attr(81) (3 + lv/5)
+            std::array<uint32_t, 8> targets{};
+            int tgtCount = 0;
             for (const auto& m : monsters_) {
-                if (!m.alive || targets.size() >= 8u) continue;
+                if (!m.alive || tgtCount >= 8) continue;
                 float dx = m.pos.x - hero.pos.x;
                 float dy = m.pos.y - hero.pos.y;
-                if (dx * dx + dy * dy <= 180.0f * 180.0f) targets.push_back(m.id);
+                if (dx * dx + dy * dy <= 180.0f * 180.0f) targets[static_cast<size_t>(tgtCount++)] = m.id;
             }
-            const int shots = std::clamp(2 + slv / 3, 3, 6);
+            const int shots = std::clamp<int>(hero.getAttr(81) > 0 ? hero.getAttr(81) : (3 + slv / 5), 3, 8);
             Vec2 baseDir = (hero.facing == 1) ? Vec2{-1.0f, 0.0f} : (hero.facing == 3 ? Vec2{1.0f, 0.0f} : (hero.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
             for (int si = 0; si < shots; ++si) {
-                uint32_t tid = targets.empty() ? 0u : targets[static_cast<size_t>(si) % targets.size()];
+                uint32_t tid = (tgtCount == 0) ? 0u : targets[static_cast<size_t>(si % tgtCount)];
                 const float angle = (shots > 1) ? (-0.30f + 0.60f * static_cast<float>(si) / static_cast<float>(shots - 1)) : 0.0f;
                 const float c = std::cos(angle), s = std::sin(angle);
                 Vec2 dir{baseDir.x * c - baseDir.y * s, baseDir.x * s + baseDir.y * c};
@@ -1545,8 +2334,29 @@ bool GameApp::castShortcutSlot(int slot0to5) {
             }
             return true;
         }
-        if (isArrowRain) {
-            // 1:1 CHAR_ProcessArrowRain @ 0x07ec1c: 3x3 volley grid (42px spacing) + AoE hit
+        if (sk.actId == 99) {
+            // 1:1 CHAR_ProcessMissileStorm @0x78da0: volley count from attr(81) (4 + lv/4) + lateral cycle 0/-24/+24
+            std::array<uint32_t, 8> targets{};
+            int tgtCount = 0;
+            for (const auto& m : monsters_) {
+                if (!m.alive || tgtCount >= 8) continue;
+                float dx = m.pos.x - hero.pos.x;
+                float dy = m.pos.y - hero.pos.y;
+                if (dx * dx + dy * dy <= 180.0f * 180.0f) targets[static_cast<size_t>(tgtCount++)] = m.id;
+            }
+            const int shots = std::clamp<int>(hero.getAttr(81) > 0 ? hero.getAttr(81) : (4 + slv / 4), 3, 10);
+            Vec2 baseDir = (hero.facing == 1) ? Vec2{-1.0f, 0.0f} : (hero.facing == 3 ? Vec2{1.0f, 0.0f} : (hero.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
+            const float perpX = -baseDir.y;
+            const float perpY = baseDir.x;
+            for (int si = 0; si < shots; ++si) {
+                const uint32_t tid = (tgtCount == 0) ? 0u : targets[static_cast<size_t>(si % tgtCount)];
+                const float lat = (si % 3 == 1) ? -24.0f : ((si % 3 == 2) ? 24.0f : 0.0f);
+                spawnProjectile({hero.pos.x + perpX * lat, hero.pos.y + perpY * lat}, tid, activePartyIdx_, sk.actId, slv, true, sk.hitEffectId, baseDir);
+            }
+            return true;
+        }
+        if (sk.actId == 68) {
+            // 1:1 CHAR_ProcessArrowRain @0x7ec1c: 3x3 volley grid (42px spacing) + executeActUnitsOnTarget AoE
             Vec2 baseDir = (hero.facing == 1) ? Vec2{-1.0f, 0.0f} : (hero.facing == 3 ? Vec2{1.0f, 0.0f} : (hero.facing == 2 ? Vec2{0.0f, -1.0f} : Vec2{0.0f, 1.0f}));
             Vec2 center{hero.pos.x + baseDir.x * 64.0f, hero.pos.y + baseDir.y * 64.0f};
             for (const auto& m : monsters_) {
@@ -1564,18 +2374,26 @@ bool GameApp::castShortcutSlot(int slot0to5) {
                     spawnEffectById({center.x + gx * 42.0f + jx, center.y + gy * 42.0f + jy}, fxId, hFlip);
                 }
             }
-            for (auto& m : monsters_) {
-                if (!m.alive) continue;
+            std::array<uint32_t, 8> hitIds{};
+            int hitCnt = 0;
+            for (const auto& m : monsters_) {
+                if (!m.alive || hitCnt >= 8) continue;
                 float dx = m.pos.x - center.x;
                 float dy = m.pos.y - center.y;
-                if (dx * dx + dy * dy <= 72.0f * 72.0f) {
-                    dealDamageToMonster(hero, m, &sk, slv);
+                if (dx * dx + dy * dy <= 72.0f * 72.0f) hitIds[static_cast<size_t>(hitCnt++)] = m.id;
+            }
+            for (int hi = 0; hi < hitCnt; ++hi) {
+                for (auto& m : monsters_) {
+                    if (m.id == hitIds[static_cast<size_t>(hi)] && m.alive) {
+                        executeActUnitsOnTarget(hero, m, sk.actId, slv, true, true);
+                        break;
+                    }
                 }
             }
             return true;
         }
-        if (isCrazyRush) {
-            // 1:1 CHAR_ProcessCrazyRush @ 0x07edac: dash up to 48px (3 tiles) toward target and strike
+        if (sk.actId == 14) {
+            // 1:1 CHAR_ProcessCrazyRush @0x7edac: collision-safe dash toward target and execute units
             Entity* tgt = nullptr;
             float bestD2 = 140.0f * 140.0f;
             for (auto& m : monsters_) {
@@ -1590,15 +2408,114 @@ bool GameApp::castShortcutSlot(int slot0to5) {
                 float dy = tgt->pos.y - hero.pos.y;
                 float d = std::sqrt(bestD2);
                 if (d > 14.0f) {
-                    float step = std::min(48.0f, d - 12.0f);
+                    float step = std::min(64.0f, d - 12.0f);
                     hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * step, (dy / d) * step});
                 }
                 if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
                 else hero.facing = (dy < 0.0f) ? 2 : 0;
                 if (sk.hitEffectId >= 0) spawnEffectById(tgt->pos, sk.hitEffectId, hFlip);
-                dealDamageToMonster(hero, *tgt, &sk, slv);
+                executeActUnitsOnTarget(hero, *tgt, sk.actId, slv, true, true);
                 return true;
             }
+        }
+        if (sk.actId == 48) {
+            // 1:1 CHAR_ProcessShadowAttack @0x7eb5c: teleport behind target, face target, execute units
+            Entity* tgt = nullptr;
+            if (lockedTargetMonsterId_ != 0) {
+                for (auto& m : monsters_) {
+                    if (m.id == lockedTargetMonsterId_ && m.alive) {
+                        float dx = m.pos.x - hero.pos.x;
+                        float dy = m.pos.y - hero.pos.y;
+                        if (dx * dx + dy * dy <= 160.0f * 160.0f) tgt = &m;
+                        break;
+                    }
+                }
+            }
+            if (!tgt) {
+                float bestD2 = 160.0f * 160.0f;
+                for (auto& m : monsters_) {
+                    if (!m.alive) continue;
+                    float dx = m.pos.x - hero.pos.x;
+                    float dy = m.pos.y - hero.pos.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestD2) { bestD2 = d2; tgt = &m; }
+                }
+            }
+            if (tgt) {
+                const Vec2 backOff = (tgt->facing == 0) ? Vec2{0.0f, -18.0f}
+                                   : (tgt->facing == 1) ? Vec2{18.0f, 0.0f}
+                                   : (tgt->facing == 2) ? Vec2{0.0f, 18.0f}
+                                   : Vec2{-18.0f, 0.0f};
+                const Vec2 behind{tgt->pos.x + backOff.x, tgt->pos.y + backOff.y};
+                hero.pos = map_.collision().isWalkable(behind.x, behind.y)
+                    ? behind
+                    : map_.collision().moveWithSlide(tgt->pos, backOff);
+                const float dx = tgt->pos.x - hero.pos.x;
+                const float dy = tgt->pos.y - hero.pos.y;
+                hero.facing = (std::abs(dx) > std::abs(dy)) ? ((dx < 0.0f) ? 1 : 3) : ((dy < 0.0f) ? 2 : 0);
+                if (sk.hitEffectId >= 0) spawnEffectById(tgt->pos, sk.hitEffectId, hero.facing == 1);
+                executeActUnitsOnTarget(hero, *tgt, 48, slv, true, true);
+                return true;
+            }
+        }
+        if (sk.actId == 52) {
+            // 1:1 CHAR_ProcessPoisonKill @0x7eebc: spread Poisoning (49) within 6 tiles (96px) if target is poisoned
+            Entity* tgt = nullptr;
+            if (lockedTargetMonsterId_ != 0) {
+                for (auto& m : monsters_) {
+                    if (m.id == lockedTargetMonsterId_ && m.alive) {
+                        float dx = m.pos.x - hero.pos.x;
+                        float dy = m.pos.y - hero.pos.y;
+                        if (dx * dx + dy * dy <= 64.0f * 64.0f) tgt = &m;
+                        break;
+                    }
+                }
+            }
+            if (!tgt) {
+                float bestD2 = 64.0f * 64.0f;
+                for (auto& m : monsters_) {
+                    if (!m.alive) continue;
+                    float dx = m.pos.x - hero.pos.x;
+                    float dy = m.pos.y - hero.pos.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestD2) { bestD2 = d2; tgt = &m; }
+                }
+            }
+            if (tgt) {
+                const bool wasPoisoned = tgt->hasState(1) || tgt->hasState(14);
+                const Vec2 spreadCenter = tgt->pos;
+                const uint32_t primaryId = tgt->id;
+                executeActUnitsOnTarget(hero, *tgt, 52, slv, true, true);
+                const int poisonLv = hero.skillLevel(49);
+                if (wasPoisoned && poisonLv > 0) {
+                    std::array<uint32_t, 8> spreadIds{};
+                    int spreadCnt = 0;
+                    for (const auto& m : monsters_) {
+                        if (!m.alive || m.id == primaryId || spreadCnt >= 8) continue;
+                        float dx = m.pos.x - spreadCenter.x;
+                        float dy = m.pos.y - spreadCenter.y;
+                        if (dx * dx + dy * dy <= 96.0f * 96.0f) spreadIds[static_cast<size_t>(spreadCnt++)] = m.id;
+                    }
+                    for (int si = 0; si < spreadCnt; ++si) {
+                        for (auto& m : monsters_) {
+                            if (m.id == spreadIds[static_cast<size_t>(si)] && m.alive) {
+                                executeActUnitsOnTarget(hero, m, 49, poisonLv, true, true);
+                                break;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        if (sk.actId == 20) {
+            // 1:1 CHAR_ProcessStormSwhirl @0x7ecec: spinning multi-tick AoE (3 ticks over ~0.85s)
+            hero.state = CharState::SkillChannel;
+            hero.stateTimer = 0.85f;
+            hero.whirlTimer = 0.85f;
+            hero.whirlTickAccum = 0.28f; // immediate first pulse
+            hero.whirlSkillLv = slv;
+            return true;
         }
         float rSq = sk.rangePx * sk.rangePx;
         std::vector<uint32_t> targetIds;
@@ -1620,7 +2537,6 @@ bool GameApp::castShortcutSlot(int slot0to5) {
             for (auto& m : monsters_) if (m.id == id) return &m;
             return nullptr;
         };
-        const int hits = std::clamp<int>(sk.hitCount, 1, 5);
         if (sk.isAoe) {
             for (uint32_t tid : targetIds) {
                 if (mode_ != AppMode::Gameplay) break;
@@ -1631,13 +2547,7 @@ bool GameApp::castShortcutSlot(int slot0to5) {
                 if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
                 else hero.facing = (dy < 0.0f) ? 2 : 0;
                 Vec2 hitPos = mp->pos;
-                for (int h = 0; h < hits; ++h) {
-                    mp = findMonsterById(tid);
-                    if (!mp || !mp->alive) break;
-                    dealDamageToMonster(hero, *mp, &sk, slv);
-                }
-                mp = findMonsterById(tid);
-                if (mp && mp->alive && sk.stunSec > 0.0f) mp->stunTimer = std::max(mp->stunTimer, sk.stunSec);
+                executeActUnitsOnTarget(hero, *mp, sc.id, slv, true, true);
                 if (sk.hitEffectId >= 0) spawnEffectById(hitPos, sk.hitEffectId, hFlip);
                 hitAny = true;
             }
@@ -1655,13 +2565,7 @@ bool GameApp::castShortcutSlot(int slot0to5) {
                     hitAny = true;
                 } else {
                     Vec2 hitPos = mp->pos;
-                    for (int h = 0; h < hits; ++h) {
-                        mp = findMonsterById(nearestId);
-                        if (!mp || !mp->alive) break;
-                        dealDamageToMonster(hero, *mp, &sk, slv);
-                    }
-                    mp = findMonsterById(nearestId);
-                    if (mp && mp->alive && sk.stunSec > 0.0f) mp->stunTimer = std::max(mp->stunTimer, sk.stunSec);
+                    executeActUnitsOnTarget(hero, *mp, sc.id, slv, true, true);
                     if (sk.hitEffectId >= 0) spawnEffectById(hitPos, sk.hitEffectId, hFlip);
                     hitAny = true;
                 }
@@ -1799,41 +2703,33 @@ void GameApp::executeBossSkill(Entity& boss, Entity& primaryTarget, uint16_t act
         }
         if (tgt.invulnTimer > 0.0f) continue;
         tgt.invulnTimer = 0.25f;
-        bool crit = false, ev = false;
-        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
-        const int atk = std::max(1, static_cast<int>(std::round(boss.stats.physDmg * dmgMult)));
-        const int dmg = computeDamage(atk, tgt.stats.physDef, 8, tgt.stats.evadePct, crit, ev, rngSeed_, boss.level, tgt.level);
-        if (ev) {
-            spawnFloatNum({tgt.pos.x, tgt.pos.y - 20.0f}, 0, false, false, 0.8f, true);
-        } else {
-            tgt.hp = std::max(0, tgt.hp - dmg);
-            spawnFloatNum({tgt.pos.x, tgt.pos.y - 20.0f}, dmg, crit, false, 0.85f, false);
-            if (stun && tgt.hp > 0) {
-                tgt.stunTimer = std::max(tgt.stunTimer, 1.0f);
+        const int baseRoll = rollAttackBaseDamage(boss, false, rngSeed_);
+        const int atk = std::max(1, static_cast<int>(std::round(baseRoll * dmgMult)));
+        const CombatResolveResult res = resolvePhysicalAttack(boss, tgt, atk, actId, db_, rngSeed_);
+        if (res.outcome == CombatOutcome::Miss || res.outcome == CombatOutcome::Evade || res.outcome == CombatOutcome::PerfectEvade) {
+            spawnFloatNum({tgt.pos.x, tgt.pos.y - 20.0f}, 0, false, false, 0.8f, true, res.outcome);
+            applyCombatSideEffects(boss, tgt, res, false);
+            continue;
+        }
+        if (res.outcome == CombatOutcome::WeaponBlock) {
+            spawnFloatNum({tgt.pos.x, tgt.pos.y - 20.0f}, 0, false, false, 0.8f, false, CombatOutcome::WeaponBlock);
+            applyCombatSideEffects(boss, tgt, res, false);
+            if (res.counterDamage > 0 && boss.alive) {
+                boss.hp = std::max(0, boss.hp - res.counterDamage);
+                spawnFloatNum({boss.pos.x, boss.pos.y - 16.0f}, res.counterDamage, false, false, 0.75f, false);
             }
-            if (tgt.hp == 0) {
-                tgt.alive = false;
-                tgt.state = CharState::Dead;
-                tgt.buffs.clear();
-                if (pi >= 1) {
-                    groundLoot_.addDeadMercenary(map_.mapId(), static_cast<int8_t>(pi), tgt.pos);
-                }
-                if (pi == activePartyIdx_) {
-                    for (int step = 1; step <= 3; ++step) {
-                        int next = (activePartyIdx_ + step) % 3;
-                        if (partyPresent_[next] && party_[next].alive && party_[next].hp > 0) {
-                            activePartyIdx_ = next;
-                            break;
-                        }
-                    }
-                }
-                if (isPartyWiped()) {
-                    clearCombatPools();
-                    wipeOutCursor_ = (inventory_.itemCount(kResurrectionScrollItemId) > 0) ? 1 : 0;
-                    mode_ = AppMode::GameOver;
-                    return;
-                }
-            }
+            continue;
+        }
+        applyCombatSideEffects(boss, tgt, res, false);
+        if (res.reflectDamage > 0 && boss.alive) {
+            boss.hp = std::max(0, boss.hp - res.reflectDamage);
+            spawnFloatNum({boss.pos.x, boss.pos.y - 16.0f}, res.reflectDamage, false, false, 0.75f, false);
+        }
+        if (stun && tgt.hp > res.damage) {
+            tgt.stunTimer = std::max(tgt.stunTimer, 1.0f);
+        }
+        if (applyDamageToPartyMember(boss, tgt, res.damage, res.outcome)) {
+            return;
         }
     }
 }
@@ -2555,7 +3451,7 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         eventTipTimer_ = 1.6f;
     }
 
-    // Tick timed active buffs on party members
+    // Tick timed active buffs, states & periodic DoT/HoT on party members
     for (int i = 0; i < 3; ++i) {
         if (!partyPresent_[i]) continue;
         auto& buffs = party_[i].buffs;
@@ -2563,6 +3459,22 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         buffs.erase(std::remove_if(buffs.begin(), buffs.end(),
                                    [](const ActiveBuff& b) { return b.remainingSec <= 0.0f; }),
                     buffs.end());
+        tickEntityStatesAndDots(party_[i], dt, false);
+        if (mode_ != AppMode::Gameplay) return;
+    }
+
+    // 1:1 CHARSYSTEM_Process @0x8435e + CHARSYSTEM_ProcessAttributeRegen @0x841ac (every 30 frames / ~3.0s)
+    regenTimerSec_ += dt;
+    if (regenTimerSec_ >= 3.0f) {
+        regenTimerSec_ -= 3.0f;
+        for (int i = 0; i < 3; ++i) {
+            if (!partyPresent_[i] || !party_[i].alive || party_[i].hp <= 0) continue;
+            const int hpR = party_[i].getAttr(23);
+            const int mpR = party_[i].getAttr(24);
+            if (hpR > 0) party_[i].hp = std::min(party_[i].stats.maxHp, party_[i].hp + hpR);
+            if (mpR > 0) party_[i].mp = std::min(party_[i].stats.maxMp, party_[i].mp + mpR);
+        }
+        decayMonsterHate();
     }
 
     if (cycleJust) {
@@ -2632,9 +3544,45 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         }
     }
     updateProjectiles(dt);
+    updateSummon(dt);
+
+    // 1:1 CHAR_ProcessStormSwhirl @0x7ecec: multi-tick spinning AoE channel (actId=20)
+    for (int pi = 0; pi < 3; ++pi) {
+        if (!partyPresent_[pi]) continue;
+        Entity& pe = party_[pi];
+        if (pe.whirlTimer <= 0.0f) continue;
+        if (!pe.alive || pe.isImmobilized()) {
+            pe.whirlTimer = 0.0f;
+            pe.whirlTickAccum = 0.0f;
+            continue;
+        }
+        pe.whirlTimer = std::max(0.0f, pe.whirlTimer - dt);
+        pe.whirlTickAccum += dt;
+        if (pe.whirlTickAccum >= 0.28f) {
+            pe.whirlTickAccum -= 0.28f;
+            pe.facing = (pe.facing + 1) & 3;
+            std::array<uint32_t, 8> hitIds{};
+            int hitCnt = 0;
+            for (const auto& m : monsters_) {
+                if (!m.alive || hitCnt >= 8) continue;
+                const float dx = m.pos.x - pe.pos.x;
+                const float dy = m.pos.y - pe.pos.y;
+                if (dx * dx + dy * dy <= 64.0f * 64.0f) hitIds[static_cast<size_t>(hitCnt++)] = m.id;
+            }
+            for (int hi = 0; hi < hitCnt; ++hi) {
+                for (auto& m : monsters_) {
+                    if (m.id == hitIds[static_cast<size_t>(hi)] && m.alive) {
+                        executeActUnitsOnTarget(pe, m, 20, pe.whirlSkillLv, true, true);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     const bool moveLocked = (hero.state == CharState::SkillCast || hero.state == CharState::Hitstun ||
-                             hero.state == CharState::Dead || hero.state == CharState::EventPose);
+                             hero.state == CharState::Dead || hero.state == CharState::EventPose ||
+                             hero.isImmobilized());
     const bool manualMove = (std::abs(input.moveX) > 0.15f || std::abs(input.moveY) > 0.15f);
     if (!moveLocked && manualMove) {
         float mx = input.moveX;
@@ -2753,6 +3701,7 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     ally.state = CharState::SkillCast;
                     ally.stateTimer = 0.28f;
                     party_[p].hp = std::min(party_[p].stats.maxHp, party_[p].hp + heal);
+                    addHealHateToCombatMonsters(ally, heal);
                     spawnFloatNum({party_[p].pos.x, party_[p].pos.y - 18.0f}, heal, false, true, 0.85f, false);
                     spawnEffectById(party_[p].pos, 49, false);
                     assisted = true;
@@ -2830,22 +3779,17 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
         if (m.actorActionTimer > 0.0f) m.actorActionTimer = std::max(0.0f, m.actorActionTimer - dt);
         if (m.hitstunTimer > 0.0f) m.hitstunTimer = std::max(0.0f, m.hitstunTimer - dt);
         if (m.stunTimer > 0.0f) m.stunTimer = std::max(0.0f, m.stunTimer - dt);
+        tickEntityStatesAndDots(m, dt, true);
+        if (!m.alive || mode_ != AppMode::Gameplay) continue;
         if (std::abs(m.knockbackVel.x) > 1.0f || std::abs(m.knockbackVel.y) > 1.0f) {
             m.pos = map_.collision().moveWithSlide(m.pos, {m.knockbackVel.x * dt, m.knockbackVel.y * dt});
             m.knockbackVel.x *= std::max(0.0f, 1.0f - dt * 10.0f);
             m.knockbackVel.y *= std::max(0.0f, 1.0f - dt * 10.0f);
         }
-        if (m.stunTimer <= 0.0f && m.hitstunTimer <= 0.0f) {
-            // Find nearest alive party member within aggro radius (144px)
-            Entity* target = &hero;
+        if (!m.isImmobilized() && m.hitstunTimer <= 0.0f) {
+            // 1:1 HATESYSTEM_GetMaxHateSlot @0x8b374: highest hate, skip stealthed/diverted, include summon
             float distSq = 1e9f;
-            for (int p = 0; p < 3; ++p) {
-                if (!partyPresent_[p] || !party_[p].alive) continue;
-                float pdx = party_[p].pos.x - m.pos.x;
-                float pdy = party_[p].pos.y - m.pos.y;
-                float d2 = pdx * pdx + pdy * pdy;
-                if (d2 < distSq) { distSq = d2; target = &party_[p]; }
-            }
+            Entity* target = selectMonsterTarget(m, distSq);
             float sdx = m.spawnPos.x - m.pos.x;
             float sdy = m.spawnPos.y - m.pos.y;
             float spawnDistSq = sdx * sdx + sdy * sdy;
@@ -2855,7 +3799,7 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                 if (std::abs(sdx) > std::abs(sdy)) m.facing = (sdx < 0.0f) ? 1 : 3;
                 else m.facing = (sdy < 0.0f) ? 2 : 0;
                 if (spawnDistSq < 32.0f * 32.0f) m.aggroed = false;
-            } else if (distSq <= 26.0f * 26.0f) {
+            } else if (target && distSq <= 26.0f * 26.0f) {
                 float dx = target->pos.x - m.pos.x;
                 float dy = target->pos.y - m.pos.y;
                 if (std::abs(dx) > std::abs(dy)) m.facing = (dx < 0.0f) ? 1 : 3;
@@ -2866,50 +3810,33 @@ void GameApp::tick(float dt, const InputSnapshot& input) {
                     m.animTimer = 0.0f;
                     if (target->invulnTimer <= 0.0f) {
                         target->invulnTimer = 0.25f;
-                        bool crit = false, ev = false;
-                        rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
-                        int dmg = computeDamage(m.stats.physDmg, target->stats.physDef, 5, target->stats.evadePct, crit, ev, rngSeed_, m.level, target->level);
-                        if (ev) {
-                            spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, 0, false, false, 0.8f, true);
+                        const int baseRoll = rollAttackBaseDamage(m, false, rngSeed_);
+                        const CombatResolveResult res = resolvePhysicalAttack(m, *target, baseRoll, 2, db_, rngSeed_);
+                        if (res.outcome == CombatOutcome::Miss || res.outcome == CombatOutcome::Evade || res.outcome == CombatOutcome::PerfectEvade) {
+                            spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, 0, false, false, 0.8f, true, res.outcome);
+                            applyCombatSideEffects(m, *target, res, false);
+                        } else if (res.outcome == CombatOutcome::WeaponBlock) {
+                            spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, 0, false, false, 0.8f, false, CombatOutcome::WeaponBlock);
+                            applyCombatSideEffects(m, *target, res, false);
+                            if (res.counterDamage > 0 && m.alive) {
+                                m.hp = std::max(0, m.hp - res.counterDamage);
+                                spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, res.counterDamage, false, false, 0.75f, false);
+                            }
                         } else {
-                            target->hp = std::max(0, target->hp - dmg);
-                            spawnFloatNum({target->pos.x, target->pos.y - 20.0f}, dmg, crit, false, 0.8f, false);
-                            if (target->hp == 0) {
-                                // 1:1 CharState::Dead & WIPEOUT_GoToTheWipeOut @ 0x066ac8
-                                target->alive = false;
-                                target->state = CharState::Dead;
-                                target->stateTimer = 0.0f;
-                                target->buffs.clear();
-                                if (target != &party_[0]) {
-                                    for (int pi = 1; pi < 3; ++pi) {
-                                        if (target == &party_[pi]) {
-                                            groundLoot_.addDeadMercenary(map_.mapId(), static_cast<int8_t>(pi), target->pos);
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (target == &party_[activePartyIdx_]) {
-                                    for (int step = 1; step <= 3; ++step) {
-                                        int next = (activePartyIdx_ + step) % 3;
-                                        if (partyPresent_[next] && party_[next].alive && party_[next].hp > 0) {
-                                            activePartyIdx_ = next;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (isPartyWiped()) {
-                                    clearCombatPools();
-                                    wipeOutCursor_ = (inventory_.itemCount(kResurrectionScrollItemId) > 0) ? 1 : 0;
-                                    mode_ = AppMode::GameOver;
-                                    return;
-                                }
+                            applyCombatSideEffects(m, *target, res, false);
+                            if (res.reflectDamage > 0 && m.alive) {
+                                m.hp = std::max(0, m.hp - res.reflectDamage);
+                                spawnFloatNum({m.pos.x, m.pos.y - 16.0f}, res.reflectDamage, false, false, 0.75f, false);
+                            }
+                            if (applyDamageToPartyMember(m, *target, res.damage, res.outcome)) {
+                                return;
                             }
                         }
                     }
                 }
             } else {
                 const float aggroR = m.aggroed ? std::max(m.aggroRangePx, 192.0f) : m.aggroRangePx;
-                if (distSq < aggroR * aggroR) {
+                if (target && distSq < aggroR * aggroR) {
                     m.aggroed = true;
                     bool handledByBoss = false;
                     if (m.isBoss && BossAi::isNamedBoss(m.refId)) {
@@ -3145,6 +4072,7 @@ void GameApp::onRenderContextLost(IRender2D* r) {
     titleW_ = titleH_ = 0;
     titleUploaded_ = false;
     spriteTexCache_.clear();
+    imgFontDigitCache_.fill({});
     sheetTexCache_.clear();
 }
 
@@ -3390,6 +4318,7 @@ void GameApp::render(IRender2D& r) const {
             if (kv.second.tex) r.destroyTexture(kv.second.tex);
         }
         spriteTexCache_.clear();
+        imgFontDigitCache_.fill({});
         pendingSpriteClear_ = false;
     }
     if (spriteTexCache_.size() > 512) {
@@ -3716,11 +4645,19 @@ void GameApp::render(IRender2D& r) const {
         if (cs.tex && cs.w > 0 && cs.h > 0) {
             float cx = (ef.pos.x - wv.camX) * wv.scale;
             float cy = (ef.pos.y - wv.camY) * wv.scale;
+            const bool add = cs.additive || ((ef.flags & 0x04u) != 0u);
             r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
                           {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale),
                            cs.w * wv.scale, cs.h * wv.scale},
-                          false, {255, 255, 255, 220}, cs.additive);
+                          false, {255, 255, 255, 220}, add);
         }
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (partyPresent_[i]) drawEntityOngoingAuras(r, party_[i], wv, true);
+    }
+    if (summonActive_ && summon_.alive) drawEntityOngoingAuras(r, summon_, wv, true);
+    for (const auto& m : monsters_) {
+        if (m.alive) drawEntityOngoingAuras(r, m, wv, true);
     }
 
     renderProps_.clear();
@@ -3736,7 +4673,7 @@ void GameApp::render(IRender2D& r) const {
     for (const auto& pr : props) {
         int sk = pr.sortKey != 0 ? pr.sortKey : ((static_cast<int>(std::lround(pr.sortY)) << 8) | 1);
         drawList.push_back({sk, pr.tex, {0.0f, 0.0f, pr.srcW, pr.srcH},
-                            {pr.dstX, pr.dstY, pr.dstW, pr.dstH}, pr.flipH, false, 0.0f, 0.0f, -1.0f, false});
+                            {pr.dstX, pr.dstY, pr.dstW, pr.dstH}, pr.flipH, false, 0.0f, 0.0f, -1.0f, {255, 255, 255, 255}});
     }
 
     for (const auto& n : npcs_) {
@@ -3772,7 +4709,7 @@ void GameApp::render(IRender2D& r) const {
             drawList.push_back({(static_cast<int>(std::lround(n.pos.y)) << 8) | 2, cs.tex,
                                 {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
                                 {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale), cs.w * wv.scale, cs.h * wv.scale},
-                                false, true, std::round(cx), std::round(cy), -1.0f, false});
+                                false, true, std::round(cx), std::round(cy), -1.0f, {255, 255, 255, 255}});
         }
     }
 
@@ -3818,7 +4755,7 @@ void GameApp::render(IRender2D& r) const {
             drawList.push_back({(static_cast<int>(std::lround(m.pos.y)) << 8) | 2, cs.tex,
                                 {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
                                 {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale), cs.w * wv.scale, cs.h * wv.scale},
-                                false, true, std::round(cx), std::round(cy), hpFrac, m.stunTimer > 0.0f});
+                                false, true, std::round(cx), std::round(cy), hpFrac, computeEntityColorFilter(m)});
         } else {
             r.drawRect({cx - 8.0f * wv.scale, cy - 16.0f * wv.scale, 16.0f * wv.scale, 16.0f * wv.scale}, {198, 56, 48, 255});
         }
@@ -3864,9 +4801,34 @@ void GameApp::render(IRender2D& r) const {
             drawList.push_back({(static_cast<int>(std::lround(p.pos.y)) << 8) | 2, cs.tex,
                                 {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
                                 {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale), cs.w * wv.scale, cs.h * wv.scale},
-                                false, true, std::round(cx), std::round(cy), -1.0f, p.stunTimer > 0.0f});
+                                false, true, std::round(cx), std::round(cy), -1.0f, computeEntityColorFilter(p)});
         } else {
             r.drawRect({cx - 9.0f * wv.scale, cy - 20.0f * wv.scale, 18.0f * wv.scale, 20.0f * wv.scale}, {229, 169, 60, 255});
+        }
+    }
+
+    if (summonActive_ && summon_.alive) {
+        auto sIt = monsterInfoCache_.find(summon_.refId);
+        if (sIt == monsterInfoCache_.end()) {
+            sIt = monsterInfoCache_.emplace(summon_.refId, db_.monsterStats(summon_.refId)).first;
+        }
+        const MonsterDataInfo& ms = sIt->second;
+        uint8_t actKind = (summon_.attackAnimTimer > 0.0f) ? 2 : (summon_.isMoving ? 1 : 0);
+        uint32_t step = static_cast<uint32_t>(summon_.animTimer * (summon_.attackAnimTimer > 0.0f ? 10.0f : 6.0f));
+        CachedSprite cs = (ms.displayType == 0 && ms.packIdx == 7)
+            ? getEntitySprite(r, 7, ms.animIdx, step, nullptr, ms.paletteId, false, true)
+            : getAnimSprite(r, ms.animTypeId, actKind, 0, 0, 0,
+                            ms.displayType, ms.displayInfo, summon_.facing, step, ms.paletteId, nullptr);
+        float cx = (summon_.pos.x - wv.camX) * wv.scale;
+        float cy = (summon_.pos.y - wv.camY) * wv.scale;
+        float hpFrac = summon_.stats.maxHp > 0 ? static_cast<float>(summon_.hp) / summon_.stats.maxHp : 0.0f;
+        if (cs.tex && cs.w > 0 && cs.h > 0) {
+            drawList.push_back({(static_cast<int>(std::lround(summon_.pos.y)) << 8) | 2, cs.tex,
+                                {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
+                                {std::round(cx - cs.ax * wv.scale), std::round(cy - cs.ay * wv.scale), cs.w * wv.scale, cs.h * wv.scale},
+                                false, true, std::round(cx), std::round(cy), hpFrac, computeEntityColorFilter(summon_)});
+        } else {
+            r.drawRect({cx - 10.0f * wv.scale, cy - 22.0f * wv.scale, 20.0f * wv.scale, 22.0f * wv.scale}, {110, 145, 195, 255});
         }
     }
 
@@ -3885,7 +4847,7 @@ void GameApp::render(IRender2D& r) const {
                 r.drawRect({d.shadowCx - 7.0f * wv.scale, d.shadowCy + 1.0f * wv.scale, 14.0f * wv.scale, 5.0f * wv.scale}, {0, 0, 0, 100});
             }
         }
-        r.drawTexture(d.tex, d.src, d.dst, d.flipH, d.stunned ? Color{200, 210, 255, 255} : Color{255, 255, 255, 255});
+        r.drawTexture(d.tex, d.src, d.dst, d.flipH, d.tint);
         if (d.hpFrac >= 0.0f) {
             r.drawRect({d.shadowCx - 9.0f * wv.scale, d.dst.y - 4.0f, 18.0f * wv.scale, 3.0f}, {20, 17, 15, 200});
             r.drawRect({d.shadowCx - 9.0f * wv.scale, d.dst.y - 4.0f, 18.0f * wv.scale * d.hpFrac, 3.0f}, {255, 90, 80, 255});
@@ -3977,24 +4939,37 @@ void GameApp::render(IRender2D& r) const {
         }
     }
 
-    // Active projectiles (arrows, magic bolts)
+    // Active projectiles (1:1 ACTTRANSSYSTEM_Draw @0x70ed4: rotated i_ui sprites + animated effects)
     for (const auto& pr : projectilePool_) {
         if (!pr.active) continue;
-        float px = std::round((pr.pos.x - wv.camX) * wv.scale);
-        float py = std::round((pr.pos.y - wv.camY) * wv.scale);
+        const float px = std::round((pr.pos.x - wv.camX) * wv.scale);
+        const float py = std::round((pr.pos.y - wv.camY) * wv.scale);
         bool drew = false;
-        if (pr.effectId >= 0) {
-            EffectInfoData ei = db_.effectInfo(static_cast<uint16_t>(pr.effectId));
-            if (ei.valid) {
-                uint8_t pk = static_cast<uint8_t>(std::max<int8_t>(0, ei.packId));
-                uint32_t fc = std::max(1u, sprites_.effectFrameCount(ei.animChunkIdx, pk));
-                uint32_t step = static_cast<uint32_t>(pr.age * 14.0f) % fc;
-                CachedSprite cs = getEntitySprite(r, static_cast<uint8_t>(10u + pk), ei.animChunkIdx, step, nullptr, -1, pr.flipH, true);
-                if (cs.tex && cs.w > 0 && cs.h > 0) {
-                    r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
-                                  {std::round(px - cs.ax * wv.scale), std::round(py - cs.ay * wv.scale),
-                                   cs.w * wv.scale, cs.h * wv.scale}, false, {255, 255, 255, 240}, cs.additive);
-                    drew = true;
+        if ((pr.transmitFlags & 0x01u) != 0u && pr.transmitVisualId > 0) {
+            const CachedSprite cs = getEntitySprite(r, 19, pr.transmitVisualId, 0, nullptr, -1, false, false);
+            if (cs.tex && cs.w > 0 && cs.h > 0) {
+                const float angle = std::atan2(pr.vel.y, pr.vel.x);
+                const bool glow = ((pr.transmitFlags & 0x04u) != 0u) || cs.additive;
+                r.drawTextureRotated(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
+                                     px, py, cs.w * wv.scale, cs.h * wv.scale, angle, {255, 255, 255, 245}, glow);
+                drew = true;
+            }
+        } else {
+            const int16_t visFx = (pr.transmitVisualId > 0) ? static_cast<int16_t>(pr.transmitVisualId) : pr.effectId;
+            if (visFx >= 0) {
+                const EffectInfoData ei = db_.effectInfo(static_cast<uint16_t>(visFx));
+                if (ei.valid) {
+                    const uint8_t pk = static_cast<uint8_t>(std::max<int8_t>(0, ei.packId));
+                    const uint32_t fc = std::max(1u, sprites_.effectFrameCount(ei.animChunkIdx, pk));
+                    const uint32_t step = static_cast<uint32_t>(pr.age * 14.0f) % fc;
+                    const CachedSprite cs = getEntitySprite(r, static_cast<uint8_t>(10u + pk), ei.animChunkIdx, step, nullptr, -1, pr.flipH, true);
+                    if (cs.tex && cs.w > 0 && cs.h > 0) {
+                        const bool add = cs.additive || ((ei.flags & 0x04u) != 0u);
+                        r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
+                                      {std::round(px - cs.ax * wv.scale), std::round(py - cs.ay * wv.scale),
+                                       cs.w * wv.scale, cs.h * wv.scale}, false, {255, 255, 255, 240}, add);
+                        drew = true;
+                    }
                 }
             }
         }
@@ -4004,7 +4979,14 @@ void GameApp::render(IRender2D& r) const {
         }
     }
 
-    // Top-layer VFX (EFFECTINFOBASE layer != 0)
+    // Top-layer VFX (EFFECTINFOBASE layer != 0) + ongoing buff/state auras
+    for (int i = 0; i < 3; ++i) {
+        if (partyPresent_[i]) drawEntityOngoingAuras(r, party_[i], wv, false);
+    }
+    if (summonActive_ && summon_.alive) drawEntityOngoingAuras(r, summon_, wv, false);
+    for (const auto& m : monsters_) {
+        if (m.alive) drawEntityOngoingAuras(r, m, wv, false);
+    }
     for (const auto& ef : effectPool_) {
         if (!ef.active || ef.layer == 0) continue;
         uint32_t step = static_cast<uint32_t>((ef.age / std::max(0.01f, ef.duration)) * static_cast<float>(ef.frameCount));
@@ -4013,21 +4995,68 @@ void GameApp::render(IRender2D& r) const {
         if (cs.tex && cs.w > 0 && cs.h > 0) {
             float cx = (ef.pos.x - wv.camX) * wv.scale;
             float cy = (ef.pos.y - wv.camY) * wv.scale;
+            const bool add = cs.additive || ((ef.flags & 0x04u) != 0u);
             r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
                           {std::round(cx - cs.ax * wv.scale), std::round(cy - (cs.ay + 6.0f) * wv.scale),
                            cs.w * wv.scale, cs.h * wv.scale},
-                          false, {255, 255, 255, 230}, cs.additive);
+                          false, {255, 255, 255, 230}, add);
         }
     }
 
+    // 1:1 EFFECTDAMAGE_Draw @0x8608c + i_imgfont.dat.jpg (SY=104, BY=84, SR=94)
     for (const auto& pf : floatPool_) {
         if (!pf.active) continue;
         const auto& fn = pf.fn;
-        std::string txt = fn.evade ? "MISS" : std::to_string(fn.value);
-        Color col = fn.evade ? Color{150, 225, 255, 255}
-                  : (fn.heal ? Color{110, 240, 130, 255}
-                  : (fn.crit ? Color{255, 215, 70, 255} : Color{255, 255, 255, 255}));
-        r.drawText(std::round((fn.pos.x - wv.camX) * wv.scale), std::round((fn.pos.y - wv.camY) * wv.scale), 1, txt, col);
+        const float fx = std::round((fn.pos.x - wv.camX) * wv.scale);
+        const float fy = std::round((fn.pos.y - wv.camY) * wv.scale);
+        const float frac = (fn.maxTtl > 0.01f) ? (fn.ttl / fn.maxTtl) : 1.0f;
+        const uint8_t alpha = (frac < 0.30f) ? static_cast<uint8_t>(std::clamp(255.0f * (frac / 0.30f), 0.0f, 255.0f)) : 255u;
+
+        if (fn.outcome == CombatOutcome::WeaponBlock || fn.evade ||
+            (fn.outcome == CombatOutcome::ShieldBlock && fn.value <= 0)) {
+            const char* txt = (fn.outcome == CombatOutcome::WeaponBlock) ? "BLOCK"
+                            : (fn.outcome == CombatOutcome::ShieldBlock) ? "GUARD"
+                            : (fn.outcome == CombatOutcome::Evade || fn.outcome == CombatOutcome::PerfectEvade) ? "EVADE"
+                            : "MISS";
+            const Color col = (fn.outcome == CombatOutcome::WeaponBlock || fn.outcome == CombatOutcome::ShieldBlock)
+                ? Color{220, 210, 145, alpha} : Color{150, 225, 255, alpha};
+            r.drawText(fx, fy, 1, txt, col);
+            continue;
+        }
+
+        const int style = fn.crit ? 1 : (fn.isPartyHit ? 2 : 0);
+        int digits[10]{};
+        int dCnt = 0;
+        int v = std::abs(fn.value);
+        if (v == 0) {
+            digits[dCnt++] = 0;
+        } else {
+            while (v > 0 && dCnt < 10) { digits[dCnt++] = v % 10; v /= 10; }
+        }
+        bool canUseImgFont = true;
+        const float dScale = std::max(0.85f, wv.scale * (fn.crit ? 1.0f : 0.9f));
+        float totalW = 0.0f;
+        CachedSprite ds[10]{};
+        for (int i = dCnt - 1; i >= 0; --i) {
+            ds[i] = getCombatDigitSprite(r, digits[i], style);
+            if (!ds[i].tex || ds[i].w <= 0) { canUseImgFont = false; break; }
+            totalW += static_cast<float>(ds[i].w) * dScale;
+        }
+        if (canUseImgFont) {
+            const Color tint = fn.heal ? Color{110, 255, 130, alpha} : Color{255, 255, 255, alpha};
+            float cx = std::round(fx - totalW * 0.5f);
+            for (int i = dCnt - 1; i >= 0; --i) {
+                const float dw = static_cast<float>(ds[i].w) * dScale;
+                const float dh = static_cast<float>(ds[i].h) * dScale;
+                r.drawTexture(ds[i].tex, {0.0f, 0.0f, static_cast<float>(ds[i].w), static_cast<float>(ds[i].h)},
+                              {cx, fy, dw, dh}, false, tint, false);
+                cx += dw;
+            }
+        } else {
+            const Color col = fn.heal ? Color{110, 240, 130, alpha}
+                            : (fn.crit ? Color{255, 215, 70, alpha} : Color{255, 255, 255, alpha});
+            r.drawText(fx, fy, 1, std::to_string(fn.value), col);
+        }
     }
 
     {

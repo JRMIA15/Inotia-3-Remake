@@ -25,6 +25,10 @@ public:
     void drawTexture(native::TextureHandle tex, const native::Rect& src, const native::Rect& dst,
                      bool flipH = false, native::Color tint = {255, 255, 255, 255},
                      bool additive = false) override;
+    void drawTextureRotated(native::TextureHandle tex, const native::Rect& src,
+                            float cx, float cy, float dstW, float dstH,
+                            float angleRad, native::Color tint = {255, 255, 255, 255},
+                            bool additive = false) override;
     void drawRect(const native::Rect& dst, native::Color c) override;
     void drawBorder(const native::Rect& dst, float thickness, native::Color c) override;
     void drawText(float x, float y, int scale, const std::string& text, native::Color c) override;

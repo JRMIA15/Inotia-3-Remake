@@ -310,6 +310,34 @@ void Gpu2dRenderer::drawTextureRegion(GLuint tex, int texW, int texH,
     drawPrimitives(GL_TRIANGLES, q, 6, tex, true);
 }
 
+void Gpu2dRenderer::drawTextureRegionRotated(GLuint tex, int texW, int texH,
+                                             int sx, int sy, int sw, int sh,
+                                             float cx, float cy, float dw, float dh,
+                                             float angleRad, Color4 tint) {
+    if (!tex || texW <= 0 || texH <= 0 || dw <= 0.0f || dh <= 0.0f) return;
+    const float u0 = static_cast<float>(sx) / static_cast<float>(texW);
+    const float v0 = static_cast<float>(sy) / static_cast<float>(texH);
+    const float u1 = static_cast<float>(sx + sw) / static_cast<float>(texW);
+    const float v1 = static_cast<float>(sy + sh) / static_cast<float>(texH);
+    const float ca = std::cos(angleRad);
+    const float sa = std::sin(angleRad);
+    const float hw = dw * 0.5f;
+    const float hh = dh * 0.5f;
+    auto rx = [&](float px, float py) { return px * ca - py * sa + cx; };
+    auto ry = [&](float px, float py) { return px * sa + py * ca + cy; };
+    float r, g, b, a;
+    fillColor(r, g, b, a, tint);
+    Vertex2D q[6] = {
+        {rx(-hw, -hh), ry(-hw, -hh), u0, v0, r, g, b, a},
+        {rx( hw, -hh), ry( hw, -hh), u1, v0, r, g, b, a},
+        {rx(-hw,  hh), ry(-hw,  hh), u0, v1, r, g, b, a},
+        {rx( hw, -hh), ry( hw, -hh), u1, v0, r, g, b, a},
+        {rx( hw,  hh), ry( hw,  hh), u1, v1, r, g, b, a},
+        {rx(-hw,  hh), ry(-hw,  hh), u0, v1, r, g, b, a},
+    };
+    drawPrimitives(GL_TRIANGLES, q, 6, tex, true);
+}
+
 int Gpu2dRenderer::measureText(const std::string& text, int scale) const {
     return measureTextWidth5x8(text, scale);
 }

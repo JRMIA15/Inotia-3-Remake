@@ -40,6 +40,10 @@ public:
                            int sx, int sy, int sw, int sh,
                            float dx, float dy, float dw, float dh,
                            Color4 tint = {255, 255, 255, 255});
+    void drawTextureRegionRotated(GLuint tex, int texW, int texH,
+                                  int sx, int sy, int sw, int sh,
+                                  float cx, float cy, float dw, float dh,
+                                  float angleRad, Color4 tint = {255, 255, 255, 255});
 
     void drawText(float x, float y, int scale, const std::string& text, Color4 c);
     void drawTextCentered(float cx, float y, int scale, const std::string& text, Color4 c);

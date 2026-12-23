@@ -46,6 +46,8 @@ bool GameDatabase::load(const std::string& resDir) {
             BuffMetaInfo sm;
             sm.isDebuff = (sr[3] & 0x02u) != 0u;
             sm.iconIdx = static_cast<int8_t>(sr[4]);
+            sm.bodyEffectId = static_cast<int8_t>(sr[0]);
+            sm.topEffectId = -1;
             sm.name = sm.isDebuff ? "Status" : "Aura";
             stateMeta_[s] = std::move(sm);
         }
@@ -218,6 +220,8 @@ void GameDatabase::rebuildTextCaches() {
             BuffMetaInfo bm;
             bm.isDebuff = (br[0] & 0x01u) != 0u;
             bm.iconIdx = static_cast<int8_t>(br[8]);
+            bm.bodyEffectId = static_cast<int8_t>(br[6]);
+            bm.topEffectId = static_cast<int8_t>(br[7]);
             if (!skillNameForBuff[b].empty()) {
                 bm.name = skillNameForBuff[b];
             } else if (tBuffUnit && tBuffUnit->rowSize >= 2 && br[5] > 0u && br[4] < tBuffUnit->rowCount) {
@@ -298,7 +302,7 @@ BuffEffectSummary GameDatabase::evalPassiveSkillBonus(uint16_t actId, int skillL
                 out.flatMp += be.flatMp;
             }
         }
-        // UNVERIFIED: non-buff passive ACTUNITBASE opcodes are left as 0 rather than guessed.
+        // Note: rebuildCharAttrs() executes the full 85-row utype==4 CHAR_UpdateAttrFromSkill @0x77014 directly.
     }
     return out;
 }
@@ -716,8 +720,14 @@ MonsterDataInfo GameDatabase::monsterStats(uint16_t monId) const {
     m.maxHp = std::max<int>(20, rawHp > 0 ? static_cast<int>(rawHp) : (40 + m.level * 22));
     uint16_t rawDmg = readU16LE(r + 11);
     m.physDmg = std::max<int>(2, rawDmg > 0 ? static_cast<int>(rawDmg) : (2 + m.level * 2));
+    m.atkRating = readU16LE(r + 13);
+    m.defRating = readU16LE(r + 15);
     uint16_t rawDef = readU16LE(r + 17);
     m.physDef = std::max<int>(1, static_cast<int>(rawDef));
+    m.magResPermille = static_cast<int>(r[19]) * 10;
+    m.critPermille = static_cast<int>(r[20]) * 10;
+    m.evadePermille = static_cast<int>(r[21]) * 10;
+    m.bossResist = (m.grade == 2) ? 800 : 0;
     m.sightTiles = (r[22] > 0) ? r[22] : 6u;
     // 1:1 EXPRESSBASE[22]: "40 15a*+aa*10/+" scaled by monster grade
     const int lvExp = 40 + 15 * m.level + (m.level * m.level) / 10;
@@ -796,11 +806,7 @@ int32_t evalRpnLocal(const std::string& rpn, int32_t a, int32_t b = 0, int32_t c
             while (i < n && rpn[i] >= '0' && rpn[i] <= '9') { v = v * 10 + (rpn[i] - '0'); ++i; }
             push(v); continue;
         }
-        if (ch == '-' && i + 1 < n && rpn[i + 1] >= '0' && rpn[i + 1] <= '9') {
-            ++i; int32_t v = 0;
-            while (i < n && rpn[i] >= '0' && rpn[i] <= '9') { v = v * 10 + (rpn[i] - '0'); ++i; }
-            push(-v); continue;
-        }
+        // 1:1 CAL_GetType @0x73d54: '-' is ALWAYS binary subtraction, never a negative literal prefix
         int32_t rhs = pop(), lhs = pop();
         switch (ch) {
             case '+': push(lhs + rhs); break;
@@ -894,6 +900,74 @@ BuffEffectSummary GameDatabase::evalBuffEffect(uint16_t buffId, int skillLevel) 
     return out;
 }
 
+int GameDatabase::actUnitsFor(uint16_t actId, std::array<ActUnitEntry, 8>& out,
+                              uint8_t* outUnlockLevel, uint8_t* outActCondId) const {
+    if (outUnlockLevel) *outUnlockLevel = 1;
+    if (outActCondId) *outActCondId = 0;
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    const GameTable* tU = table(TableId::ACTUNITBASE);
+    if (!tAct || !tU || actId >= tAct->rowCount || tAct->rowSize < 23 || tU->rowSize < 11) return 0;
+    const uint8_t* ar = &tAct->data[static_cast<size_t>(actId) * tAct->rowSize];
+    if (outActCondId) *outActCondId = ar[6];
+    if (outUnlockLevel) {
+        const GameTable* tTr = table(TableId::SKILLTRAINBASE);
+        const int8_t tid = static_cast<int8_t>(ar[22]);
+        if (tTr && tid >= 0 && static_cast<uint32_t>(tid) < tTr->rowCount && tTr->rowSize >= 5) {
+            *outUnlockLevel = (tTr->data[static_cast<size_t>(tid) * tTr->rowSize + 4] > 0)
+                            ? tTr->data[static_cast<size_t>(tid) * tTr->rowSize + 4] : 1;
+        }
+    }
+    const uint16_t uStart = readU16LE(ar + 16);
+    const uint8_t uCnt = std::min<uint8_t>(ar[18], static_cast<uint8_t>(out.size()));
+    int count = 0;
+    for (uint8_t k = 0; k < uCnt; ++k) {
+        const uint32_t idx = static_cast<uint32_t>(uStart) + k;
+        if (idx >= tU->rowCount) break;
+        const uint8_t* ur = &tU->data[static_cast<size_t>(idx) * tU->rowSize];
+        ActUnitEntry e{};
+        e.utype = ur[0];
+        e.scope = ur[1];
+        e.condId = ur[2];
+        e.param = ur[3];
+        e.op = ur[4];
+        e.f1Tid = readU16LE(ur + 5);
+        e.f2Tid = readU16LE(ur + 7);
+        e.hitEffectId = static_cast<int8_t>(ur[9]);
+        e.hitSfxId = ur[10];
+        out[static_cast<size_t>(count++)] = e;
+    }
+    return count;
+}
+
+int GameDatabase::buffUnitsFor(uint16_t buffId, std::array<BuffUnitEntry, 6>& out,
+                               uint8_t* outFlags, float* outDurationSec,
+                               int skillLevel) const {
+    if (outFlags) *outFlags = 0;
+    if (outDurationSec) *outDurationSec = 12.0f;
+    const GameTable* tBuff = table(TableId::BUFFDATABASE);
+    const GameTable* tBu = table(TableId::BUFFUNITBASE);
+    if (!tBuff || !tBu || buffId >= tBuff->rowCount || tBuff->rowSize < 9 || tBu->rowSize < 5) return 0;
+    const uint8_t* br = &tBuff->data[static_cast<size_t>(buffId) * tBuff->rowSize];
+    if (outFlags) *outFlags = br[0];
+    if (outDurationSec) {
+        const std::string& durExpr = textEng_.get(readU16LE(br + 2));
+        if (!durExpr.empty()) {
+            const int32_t d = evalRpnLocal(durExpr, std::max(1, skillLevel));
+            if (d > 0) *outDurationSec = static_cast<float>(std::clamp<int32_t>(d, 1, 180));
+        }
+    }
+    const uint32_t uStart = br[4];
+    const uint32_t uCnt = std::min<uint32_t>(br[5], static_cast<uint32_t>(out.size()));
+    int count = 0;
+    for (uint32_t k = 0; k < uCnt; ++k) {
+        const uint32_t idx = uStart + k;
+        if (idx >= tBu->rowCount) break;
+        const uint8_t* ur = &tBu->data[static_cast<size_t>(idx) * tBu->rowSize];
+        out[static_cast<size_t>(count++)] = {ur[0], ur[1], ur[2], readU16LE(ur + 3)};
+    }
+    return count;
+}
+
 ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
     // 1:1 with ACTDATABASE (T25) + ACTUNITBASE (T26) + SKILLTRAINBASE (T32)
     ActSkillData s;
@@ -918,6 +992,7 @@ ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
         uint8_t dist = r[5];
         s.rangePx = (dist > 0) ? std::max<float>(44.0f, static_cast<float>(dist) * 16.0f) : 48.0f;
         s.isProjectile = (r[7] == 2);
+        s.transmitId = static_cast<int8_t>(r[8]);
         uint8_t targetType = r[2];
         s.isAoe = (targetType == 3);
         s.effectId = readU16LE(r + 28);
@@ -978,6 +1053,41 @@ ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
     return s;
 }
 
+ActTransmitData GameDatabase::actTransmitInfo(uint16_t actId) const {
+    // 1:1 with ACTDATABASE[+8] -> T27 ACTTRANSMITBASE (41x8B) & T30 ACTTRANSMIT_ADDBASE (14x13B)
+    ActTransmitData out{};
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    const GameTable* tTx = table(TableId::ACTTRANSMITBASE);
+    if (!tAct || !tTx || actId >= tAct->rowCount || tAct->rowSize < 30 || tTx->rowSize < 8) return out;
+    const uint8_t* ar = tAct->data.data() + static_cast<size_t>(actId) * tAct->rowSize;
+    const int8_t tid = static_cast<int8_t>(ar[8]);
+    if (tid < 0 || static_cast<uint32_t>(tid) >= tTx->rowCount) return out;
+    const uint8_t* tr = tTx->data.data() + static_cast<size_t>(tid) * tTx->rowSize;
+    out.valid = true;
+    out.transmitId = tid;
+    out.mode = tr[0];
+    out.flags = tr[1];
+    out.visualId = readU16LE(tr + 2);
+    out.param4 = tr[4];
+    out.impactEffectId = static_cast<int8_t>(tr[5]);
+    out.param6 = tr[6];
+    out.addIdx = static_cast<int8_t>(tr[7]);
+    out.spawnOffsetX = 0;
+    out.spawnOffsetY = -12;
+    out.speedPxPerSec = 240.0f;
+    const GameTable* tAdd = table(TableId::ACTTRANSMIT_ADDBASE);
+    if (out.addIdx >= 0 && tAdd && static_cast<uint32_t>(out.addIdx) < tAdd->rowCount && tAdd->rowSize >= 13) {
+        const uint8_t* addr = tAdd->data.data() + static_cast<size_t>(out.addIdx) * tAdd->rowSize;
+        out.spawnOffsetX = readI16LE(addr + 1);
+        out.spawnOffsetY = readI16LE(addr + 3);
+        const uint8_t stepSpd = addr[10];
+        if (stepSpd > 0) {
+            out.speedPxPerSec = std::clamp(static_cast<float>(stepSpd) * 16.0f, 96.0f, 640.0f);
+        }
+    }
+    return out;
+}
+
 EffectInfoData GameDatabase::effectInfo(uint16_t effectId) const {
     EffectInfoData out;
     const GameTable* t = table(TableId::EFFECTINFOBASE);
@@ -1003,6 +1113,39 @@ uint8_t GameDatabase::basicAttackActId(int classId, uint16_t weaponItemId) const
     if (classId == 4) return 8;
     if (classId == 5) return 9;
     return 2;
+}
+
+int16_t GameDatabase::weaponHitSfxId(uint16_t weaponItemId, int classId, bool crit, bool miss) const {
+    // 1:1 CHAR_PlayHitSound @0x7dda0 + T13 ITEMCLASSBASE[+8/+10/+12]
+    if (classId == 4 || classId == 5) return miss ? 55 : (crit ? 43 : 42);
+    if (weaponItemId == 0) return miss ? 55 : (crit ? 44 : 45);
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    const GameTable* tCls = table(TableId::ITEMCLASSBASE);
+    if (!tItem || !tCls || weaponItemId >= tItem->rowCount || tItem->rowSize < 3 || tCls->rowSize < 14) {
+        return miss ? 55 : (crit ? 44 : 45);
+    }
+    const uint8_t itemCls = tItem->data[static_cast<size_t>(weaponItemId) * tItem->rowSize + 2];
+    if (itemCls >= tCls->rowCount) return miss ? 55 : (crit ? 44 : 45);
+    const uint8_t* cr = tCls->data.data() + static_cast<size_t>(itemCls) * tCls->rowSize;
+    const int16_t sfx = miss ? readI16LE(cr + 12) : (crit ? readI16LE(cr + 10) : readI16LE(cr + 8));
+    return (sfx >= 0) ? sfx : (miss ? 55 : (crit ? 44 : 45));
+}
+
+int16_t GameDatabase::actHitSfxId(uint16_t actId) const {
+    // 1:1 ACTUNITBASE[+10] hit SFX (255 = none)
+    const GameTable* tAct = table(TableId::ACTDATABASE);
+    const GameTable* tU = table(TableId::ACTUNITBASE);
+    if (!tAct || !tU || actId >= tAct->rowCount || tAct->rowSize < 19 || tU->rowSize < 11) return -1;
+    const uint8_t* ar = tAct->data.data() + static_cast<size_t>(actId) * tAct->rowSize;
+    const uint16_t uStart = readU16LE(ar + 16);
+    const uint8_t uCnt = ar[18];
+    for (uint8_t k = 0; k < uCnt; ++k) {
+        const uint32_t idx = static_cast<uint32_t>(uStart) + k;
+        if (idx >= tU->rowCount) break;
+        const uint8_t sfx = tU->data[static_cast<size_t>(idx) * tU->rowSize + 10];
+        if (sfx != 255u) return static_cast<int16_t>(sfx);
+    }
+    return -1;
 }
 
 QuestRewardInfo GameDatabase::questRewards(uint16_t questId) const {
@@ -1450,6 +1593,141 @@ std::string GameDatabase::formulaText(uint16_t formulaIdx) const {
     return textEng_.get(tid);
 }
 
+int GameDatabase::itemAbilityLevel(uint16_t itemId) const {
+    // 1:1 ITEMSYSTEM_GetAbilityLevel @0x8db6c
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 6) return 1;
+    const uint8_t* r = &t->data[static_cast<size_t>(itemId) * t->rowSize];
+    int lv = static_cast<int>(r[4]);
+    if ((r[5] & 0x04u) != 0u) lv += 10;
+    else if ((r[5] & 0x08u) != 0u) lv += 5;
+    return std::max(1, lv);
+}
+
+int GameDatabase::itemGradeScale(int baseVal, uint8_t grade) const {
+    // 1:1 ITEMSYSTEM_GetGradeValue @0x8ded8
+    if (baseVal <= 0) return baseVal;
+    const GameTable* tGrade = table(TableId::ITEMGRADEBASE);
+    if (!tGrade || tGrade->rowCount == 0 || tGrade->rowSize < 3) return baseVal;
+    const uint8_t g = (grade < tGrade->rowCount) ? grade : static_cast<uint8_t>(tGrade->rowCount - 1);
+    const int pct = static_cast<int>(static_cast<int8_t>(tGrade->data[static_cast<size_t>(g) * tGrade->rowSize + 2]));
+    int delta = (baseVal * pct) / 100;
+    const int minStep = static_cast<int>(g) - 2;
+    if ((delta > minStep && delta < 0) || (delta < minStep && delta >= 0)) {
+        delta = minStep;
+    }
+    return baseVal + delta;
+}
+
+int GameDatabase::itemEnchantScale(int baseVal, uint8_t enchantLevel) const {
+    // 1:1 ITEMSYSTEM_GetEnchantValue @0x8df20
+    if (baseVal <= 0 || enchantLevel == 0) return baseVal;
+    const int rate = static_cast<int>(constBaseValue(8, 5));
+    int v = baseVal;
+    for (uint8_t i = 0; i < enchantLevel; ++i) {
+        v = (v * (100 + rate)) / 100;
+    }
+    const int gain = std::max(v - baseVal, static_cast<int>(enchantLevel));
+    return baseVal + gain;
+}
+
+bool GameDatabase::isShieldItem(uint16_t itemId) const {
+    if (itemId == 0) return false;
+    return (itemClassFlags(itemId) & 0x40u) != 0u;
+}
+
+bool GameDatabase::isDoubleAttackReady(int classId, uint16_t offhandItemId) const {
+    // 1:1 CHAR_IsDoubleAttackOn @0x743f4: only class 0 (Black Knight) or 2 (Shadow Hunter) with offhand weapon
+    if ((classId != 0 && classId != 2) || offhandItemId == 0) return false;
+    return (itemClassFlags(offhandItemId) & 0x02u) != 0u;
+}
+
+int GameDatabase::itemWeaponDamage(uint16_t itemId, uint8_t grade, uint8_t enchantLevel,
+                                   int* outMinDmg, int* outHitMod,
+                                   int* outCritBonus, int* outDualBonus) const {
+    if (outMinDmg) *outMinDmg = 0;
+    if (outHitMod) *outHitMod = 0;
+    if (outCritBonus) *outCritBonus = 0;
+    if (outDualBonus) *outDualBonus = 0;
+    if (itemId == 0 || (itemClassFlags(itemId) & 0x02u) == 0u) return 0;
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    const GameTable* tWeap = table(TableId::ITEMWEAPONBASE);
+    if (!tItem || !tWeap || itemId >= tItem->rowCount || tItem->rowSize < 16 || tWeap->rowSize < 13) return 0;
+    const uint8_t* ir = &tItem->data[static_cast<size_t>(itemId) * tItem->rowSize];
+    const int8_t wIdx = static_cast<int8_t>(ir[15]);
+    if (wIdx < 0 || static_cast<uint32_t>(wIdx) >= tWeap->rowCount) return 0;
+    const uint8_t* wr = &tWeap->data[static_cast<size_t>(wIdx) * tWeap->rowSize];
+    const std::string& expr = textEng_.get(readU16LE(wr + 5));
+    int val = expr.empty() ? (8 + itemAbilityLevel(itemId) * 3)
+                           : static_cast<int>(evalRpnLocal(expr, itemAbilityLevel(itemId)));
+    val = itemGradeScale(val, grade);
+    val = itemEnchantScale(val, enchantLevel);
+    const int maxDmg = std::max(1, val);
+    if (outMinDmg) *outMinDmg = std::max(1, (maxDmg * static_cast<int>(wr[12])) / 100);
+    if (outHitMod) *outHitMod = static_cast<int>(static_cast<int8_t>(wr[3]));
+    if (outCritBonus) *outCritBonus = static_cast<int>(wr[4]);
+    if (outDualBonus) *outDualBonus = static_cast<int>(readU16LE(wr + 10));
+    return maxDmg;
+}
+
+int GameDatabase::itemArmorDefense(uint16_t itemId, uint8_t grade, uint8_t enchantLevel,
+                                   int* outMagDef, int* outEvadeMod) const {
+    if (outMagDef) *outMagDef = 0;
+    if (outEvadeMod) *outEvadeMod = 0;
+    if (itemId == 0 || (itemClassFlags(itemId) & 0x04u) == 0u) return 0;
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    const GameTable* tDef = table(TableId::ITEMDEFENSEBASE);
+    if (!tItem || !tDef || itemId >= tItem->rowCount || tItem->rowSize < 16 || tDef->rowSize < 7) return 0;
+    const uint8_t* ir = &tItem->data[static_cast<size_t>(itemId) * tItem->rowSize];
+    const int8_t dIdx = static_cast<int8_t>(ir[15]);
+    if (dIdx < 0 || static_cast<uint32_t>(dIdx) >= tDef->rowCount) return 0;
+    const uint8_t* dr = &tDef->data[static_cast<size_t>(dIdx) * tDef->rowSize];
+    const int aLv = itemAbilityLevel(itemId);
+    int defVal = 0;
+    const std::string& defExpr = textEng_.get(readU16LE(dr + 2));
+    if (!defExpr.empty()) {
+        defVal = static_cast<int>(evalRpnLocal(defExpr, aLv));
+        defVal = itemGradeScale(defVal, grade);
+        defVal = itemEnchantScale(defVal, enchantLevel);
+    }
+    if (outMagDef) {
+        const std::string& mdefExpr = textEng_.get(readU16LE(dr + 4));
+        if (!mdefExpr.empty()) {
+            int md = static_cast<int>(evalRpnLocal(mdefExpr, aLv));
+            md = itemGradeScale(md, grade);
+            md = itemEnchantScale(md, enchantLevel);
+            *outMagDef = std::max(0, md);
+        }
+    }
+    if (outEvadeMod) *outEvadeMod = static_cast<int>(static_cast<int8_t>(dr[6]));
+    return std::max(0, defVal);
+}
+
+GameDatabase::ItemOptionMeta GameDatabase::itemOptionMeta(uint8_t optType) const {
+    ItemOptionMeta out{};
+    const GameTable* t = table(TableId::ITEMOPTINFOBASE);
+    if (!t || optType >= t->rowCount || t->rowSize < 4) return out;
+    const uint8_t* r = &t->data[static_cast<size_t>(optType) * t->rowSize];
+    out.kind = static_cast<int8_t>(r[2]);
+    out.targetId = static_cast<int8_t>(r[3]);
+    return out;
+}
+
+int GameDatabase::itemStaticOptions(uint16_t itemId, std::array<ItemStaticOpt, 8>& out) const {
+    int count = 0;
+    const GameTable* t = table(TableId::ITEMSTATICOPTBASE);
+    if (!t || itemId == 0 || t->rowSize < 7) return 0;
+    for (uint32_t i = 0; i < t->rowCount && count < static_cast<int>(out.size()); ++i) {
+        const uint8_t* r = &t->data[static_cast<size_t>(i) * t->rowSize];
+        if (readU16LE(r) != itemId) continue;
+        if (r[2] == 255u) continue;
+        const int vMin = static_cast<int>(readU16LE(r + 3));
+        const int vMax = static_cast<int>(readU16LE(r + 5));
+        out[static_cast<size_t>(count++)] = {r[2], static_cast<uint16_t>((vMin + vMax) / 2)};
+    }
+    return count;
+}
+
 int GameDatabase::itemBasePower(uint16_t itemId, int& outDef, int& outMagDef) const {
     outDef = 0;
     outMagDef = 0;
@@ -1460,9 +1738,17 @@ int GameDatabase::itemBasePower(uint16_t itemId, int& outDef, int& outMagDef) co
     int lv = std::max<int>(1, r[4]); // Real equip level at +4 (CHAR_CanEquipItem @0x07b6e0)
     int slot = itemEquipSlot(itemId);
     if (slot == 6) {
-        return 8 + lv * 3;
+        int wd = itemWeaponDamage(itemId, 2, 0);
+        return (wd > 0) ? wd : (8 + lv * 3);
     }
     if (slot >= 0 && slot < 8) {
+        int md = 0;
+        int ad = itemArmorDefense(itemId, 2, 0, &md);
+        if (ad > 0 || md > 0) {
+            outDef = ad;
+            outMagDef = md;
+            return 0;
+        }
         outDef = 4 + lv * 2;
         outMagDef = 2 + lv;
     }

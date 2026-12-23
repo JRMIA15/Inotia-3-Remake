@@ -42,6 +42,20 @@ void AndroidRender2D::drawTexture(native::TextureHandle tex, const native::Rect&
     if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
+void AndroidRender2D::drawTextureRotated(native::TextureHandle tex, const native::Rect& src,
+                                         float cx, float cy, float dstW, float dstH,
+                                         float angleRad, native::Color tint, bool additive) {
+    auto it = texDims_.find(tex);
+    if (it == texDims_.end()) return;
+    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    r_.drawTextureRegionRotated(tex, it->second.w, it->second.h,
+                                static_cast<int>(src.x), static_cast<int>(src.y),
+                                static_cast<int>(src.w), static_cast<int>(src.h),
+                                ox_ + cx * sx_, oy_ + cy * sy_, dstW * sx_, dstH * sy_,
+                                angleRad, {tint.r, tint.g, tint.b, tint.a});
+    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 void AndroidRender2D::drawRect(const native::Rect& dst, native::Color c) {
     r_.drawRect(ox_ + dst.x * sx_, oy_ + dst.y * sy_, dst.w * sx_, dst.h * sy_, {c.r, c.g, c.b, c.a});
 }

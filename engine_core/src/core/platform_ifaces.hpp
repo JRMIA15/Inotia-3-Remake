@@ -2,6 +2,7 @@
 
 #include "engine_types.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -20,6 +21,13 @@ public:
     virtual void drawTexture(TextureHandle tex, const Rect& src, const Rect& dst,
                              bool flipH = false, Color tint = {255, 255, 255, 255},
                              bool additive = false) = 0;
+    virtual void drawTextureRotated(TextureHandle tex, const Rect& src,
+                                    float cx, float cy, float dstW, float dstH,
+                                    float angleRad, Color tint = {255, 255, 255, 255},
+                                    bool additive = false) {
+        drawTexture(tex, src, {cx - dstW * 0.5f, cy - dstH * 0.5f, dstW, dstH},
+                    std::cos(angleRad) < 0.0f, tint, additive);
+    }
     virtual void drawRect(const Rect& dst, Color c) = 0;
     virtual void drawBorder(const Rect& dst, float thickness, Color c) = 0;
     virtual void drawText(float x, float y, int scale, const std::string& text, Color c) = 0;

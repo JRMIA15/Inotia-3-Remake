@@ -679,11 +679,18 @@ bool SpritePack::decodeUiSprite(uint16_t chunkIdx, RgbaImage& out) const {
 }
 
 bool SpritePack::decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const {
+    return decodeCombatDigit(digit0to9, crit ? 1 : 0, out);
+}
+
+bool SpritePack::decodeCombatDigit(int digit0to9, int style0to2, RgbaImage& out) const {
     if (digit0to9 < 0 || digit0to9 > 9) return false;
-    uint32_t base = crit ? 10u : 0u;
-    uint32_t idx = base + static_cast<uint32_t>(digit0to9);
+    // 1:1 IMGFONT_GetCombatNumberSY/BY/SR (@0xaacac/@0xaac98/@0xaacc0): 24B sprite stride
+    static constexpr uint32_t kBase[3] = {104u, 84u, 94u};
+    const uint32_t idx = kBase[std::clamp(style0to2, 0, 2)] + static_cast<uint32_t>(digit0to9);
     if (idx >= imgFontPack_.counts[0]) return false;
-    return imgFontPack_.decodeBitmapRgba(idx, nullptr, out);
+    std::vector<uint16_t> pal;
+    if (imgFontPack_.counts[5] > 0) imgFontPack_.decodePackPalette(0, pal);
+    return imgFontPack_.decodeBitmapRgba(idx, pal.empty() ? nullptr : &pal, out);
 }
 
 bool SpritePack::getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const {

@@ -184,6 +184,8 @@ struct BuffMetaInfo {
     std::string name;
     bool isDebuff = false;
     int8_t iconIdx = -1;
+    int8_t bodyEffectId = -1; // BUFFDATABASE[+6] or CHARACTERSTATEBASE[+0]
+    int8_t topEffectId = -1;  // BUFFDATABASE[+7]
 };
 
 struct PortraitDrawSpec {
@@ -221,6 +223,13 @@ struct MonsterDataInfo {
     int16_t paletteId = -1;
     uint16_t sfxHit = 0;
     uint16_t sfxDeath = 0;
+    // 1:1 CHAR_UpdateAttrFromMonster @0x787e4
+    uint16_t atkRating = 0;    // r[13..14] -> attr(0)
+    uint16_t defRating = 0;    // r[15..16] -> attr(1)
+    int magResPermille = 0;    // r[19] * 10 -> attr(16)
+    int critPermille = 0;      // r[20] * 10 -> attr(10)
+    int evadePermille = 0;     // r[21] * 10 -> attr(6)
+    int bossResist = 0;        // (r[3] == 2) ? 800 : 0 -> attr(20)
     std::array<int16_t, 20> costume{};
     MonsterDataInfo() { costume.fill(-1); }
 };
@@ -262,6 +271,25 @@ struct NpcAbilityData {
     std::vector<std::pair<uint16_t, uint8_t>> skills;
 };
 
+struct ActUnitEntry {
+    uint8_t utype = 0;       // r[0]: 0=PhysDD, 1=MagDD, 2=Buff, 3=State, 4=PassiveAttr, 5=Heal, 6=AtkUnlock, 8=Summon, 10=TempAttrPush, 11=TempAttrPop, 12=ResetCd, 13=SummonBomb
+    uint8_t scope = 0;       // r[1]: 0=passive, 1=self, 2=single enemy, 3=AoE enemy, 4=single ally, 5=all party, 6=diversion, 9=cone/cleave enemy, 10=summon
+    uint8_t condId = 0;      // r[2]: CONDITIONBASE id (for utype 4)
+    uint8_t param = 0;       // r[3]: attrId / buffId / stateId / actId
+    uint8_t op = 0;          // r[4]: UTIL_Calculate op
+    uint16_t f1Tid = 0;      // u16[5]: memorytext_e formula 1
+    uint16_t f2Tid = 0;      // u16[7]: memorytext_e formula 2
+    int8_t hitEffectId = -1; // i8[9]
+    uint8_t hitSfxId = 255;  // u8[10]
+};
+
+struct BuffUnitEntry {
+    uint8_t type = 0;        // r[0]: 0=attr, 1=primary stat, 2=HP DoT/HoT, 3=MP tick, 4=state link
+    uint8_t attrOrState = 0; // r[1]: attrId / statId / stateId
+    uint8_t op = 0;          // r[2]: UTIL_Calculate op
+    uint16_t exprTid = 0;    // u16[3]: memorytext_e formula
+};
+
 struct ActSkillData {
     uint16_t actId = 0;
     std::string name;
@@ -293,6 +321,22 @@ struct ActSkillData {
     int16_t castSfxId = -1;
     int16_t hitEffectId = -1;
     uint16_t buffId = 0;
+    int8_t transmitId = -1;
+};
+
+struct ActTransmitData {
+    bool valid = false;
+    int8_t transmitId = -1;       // ACTDATABASE[+8]
+    uint8_t mode = 1;             // T27 r[0]: 0=ground/fixed, 1=straight/homing, 2=radiate
+    uint8_t flags = 0;            // T27 r[1]
+    uint16_t visualId = 0;        // T27 u16[2]: sprite/effect visual index
+    uint8_t param4 = 0;           // T27 r[4]
+    int8_t impactEffectId = -1;   // T27 i8[5]: impact effectId (ACTTRANS_ProcessAction @0x70932)
+    uint8_t param6 = 0;           // T27 r[6]
+    int8_t addIdx = -1;           // T27 i8[7]: index into T30 ACTTRANSMIT_ADDBASE
+    int16_t spawnOffsetX = 0;     // T30 i16[1]
+    int16_t spawnOffsetY = -12;   // T30 i16[3]
+    float speedPxPerSec = 240.0f; // T30 u8[10] * 16.0f (default 240)
 };
 
 struct QuestRewardInfo {
@@ -428,9 +472,19 @@ public:
     int weaponAttackDelay(uint16_t weaponItemId) const;
     int neededLevelForSkill(uint16_t actId, int targetSkillLevel) const;
     int evalActManaCost(uint16_t actId, int skillLevel = 1) const;
+    int actUnitsFor(uint16_t actId, std::array<ActUnitEntry, 8>& out,
+                    uint8_t* outUnlockLevel = nullptr, uint8_t* outActCondId = nullptr) const;
+    int buffUnitsFor(uint16_t buffId, std::array<BuffUnitEntry, 6>& out,
+                     uint8_t* outFlags = nullptr, float* outDurationSec = nullptr,
+                     int skillLevel = 1) const;
     ActSkillData actSkillMeta(uint16_t actId, int skillLevel = 1) const;
+    ActTransmitData actTransmitInfo(uint16_t actId) const;
     EffectInfoData effectInfo(uint16_t effectId) const;
     uint8_t basicAttackActId(int classId, uint16_t weaponItemId) const;
+    /// 1:1 CHAR_PlayHitSound @0x7dda0 + T13 ITEMCLASSBASE[+8/+10/+12]
+    int16_t weaponHitSfxId(uint16_t weaponItemId, int classId, bool crit, bool miss) const;
+    /// 1:1 ACTUNITBASE[+10] hit SFX (255 = none)
+    int16_t actHitSfxId(uint16_t actId) const;
     QuestRewardInfo questRewards(uint16_t questId) const;
     NpcDataInfo npcInfo(uint16_t npcId) const;
     AnimTypeInfo animTypeInfo(uint16_t animTypeId) const;
@@ -455,6 +509,21 @@ public:
     std::vector<MonsterDropEntry> monsterDropTable(uint16_t monId) const;
     std::vector<MonsterSkillEntry> monsterSkillsFor(uint16_t monId) const;
     std::string formulaText(uint16_t formulaIdx) const;
+    const std::string& engineTextString(uint16_t id) const { return textEng_.get(id); }
+    int itemAbilityLevel(uint16_t itemId) const;
+    int itemGradeScale(int baseVal, uint8_t grade) const;
+    int itemEnchantScale(int baseVal, uint8_t enchantLevel) const;
+    bool isShieldItem(uint16_t itemId) const;
+    bool isDoubleAttackReady(int classId, uint16_t offhandItemId) const;
+    int itemWeaponDamage(uint16_t itemId, uint8_t grade = 2, uint8_t enchantLevel = 0,
+                         int* outMinDmg = nullptr, int* outHitMod = nullptr,
+                         int* outCritBonus = nullptr, int* outDualBonus = nullptr) const;
+    int itemArmorDefense(uint16_t itemId, uint8_t grade = 2, uint8_t enchantLevel = 0,
+                         int* outMagDef = nullptr, int* outEvadeMod = nullptr) const;
+    struct ItemOptionMeta { int8_t kind = -1; int8_t targetId = -1; };
+    struct ItemStaticOpt { uint8_t optType = 0; uint16_t optValue = 0; };
+    ItemOptionMeta itemOptionMeta(uint8_t optType) const;
+    int itemStaticOptions(uint16_t itemId, std::array<ItemStaticOpt, 8>& out) const;
     int itemBasePower(uint16_t itemId, int& outDef, int& outMagDef) const;
     std::string rawTextString(uint16_t id) const { return textEn_.get(id); }
     std::string textString(uint16_t id) const { return cleanGameText(textEn_.get(id)); }

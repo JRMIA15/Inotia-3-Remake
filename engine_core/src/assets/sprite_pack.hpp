@@ -158,6 +158,9 @@ public:
     bool decodeUiSprite(uint16_t chunkIdx, RgbaImage& out) const;
     static int infoStateSpriteId(uint8_t infoState);
     bool decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const;
+    /// 1:1 IMGFONT_GetCombatNumberSY/BY/SR (@0xaacac/@0xaac98/@0xaacc0, 24B Sprite stride):
+    /// style 0 = Small Yellow (104..113), style 1 = Big Yellow Crit (84..93), style 2 = Small Red Party Hit (94..103).
+    bool decodeCombatDigit(int digit0to9, int style0to2, RgbaImage& out) const;
     bool getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
     bool getPortraitPiece(int sheetIdx, int pieceIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;
     bool getMiniPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const;

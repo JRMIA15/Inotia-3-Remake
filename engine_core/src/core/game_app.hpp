@@ -81,6 +81,8 @@ public:
     bool reviveNearestTombstone();
     const std::array<Entity, 3>& partyEntities() const { return party_; }
     const std::array<bool, 3>& partyPresentFlags() const { return partyPresent_; }
+    bool hasSummon() const { return summonActive_ && summon_.alive; }
+    const Entity& summonEntity() const { return summon_; }
     int activePartyIndex() const { return activePartyIdx_; }
     int shortcutPageIndex() const { return shortcutPage_; }
     int pauseTab() const { return pauseTab_; }
@@ -143,6 +145,7 @@ private:
         uint16_t animChunkIdx = 0;
         uint8_t packId = 1;
         uint8_t layer = 1;
+        uint8_t flags = 0;
         uint32_t frameCount = 6;
         bool flipH = false;
         float age = 0.0f;
@@ -221,6 +224,7 @@ private:
     bool prevCycleParty_ = false;
     float portalCooldownSec_ = 0.0f;
     float cutsceneWaitTimer_ = 0.0f;
+    float regenTimerSec_ = 0.0f;
     float animTime_ = 0.0f;
     float fadeAlpha_ = 0.0f;
     float fadeTarget_ = 0.0f;
@@ -240,6 +244,8 @@ private:
 
     std::array<Entity, 3> party_{};
     std::array<bool, 3> partyPresent_{};
+    Entity summon_{};
+    bool summonActive_ = false;
     std::vector<Entity> npcs_;
     std::vector<Entity> monsters_;
     std::vector<PersistentNpcRecord> persistentNpcs_;
@@ -250,12 +256,20 @@ private:
         bool active = false;
         Vec2 pos{};
         Vec2 vel{};
+        float speed = 240.0f;
+        uint8_t transmitMode = 1;
+        uint8_t transmitFlags = 0;
+        uint16_t transmitVisualId = 0;
         uint32_t targetMonsterId = 0;
         int attackerPartyIdx = 0;
         uint16_t actId = 0;
         int skillLv = 1;
         bool isSkill = false;
         int16_t effectId = -1;
+        int16_t impactEffectId = -1;
+        bool aoeOnImpact = false;
+        float aoeRadiusPx = 64.0f;
+        bool triggersShake = false;
         bool flipH = false;
         float age = 0.0f;
         float maxAge = 1.2f;
@@ -286,7 +300,7 @@ private:
         float shadowCx = 0.0f;
         float shadowCy = 0.0f;
         float hpFrac = -1.0f;
-        bool stunned = false;
+        Color tint = {255, 255, 255, 255};
     };
     mutable std::array<SaveSlotSummary, 4> saveSlotSummaries_{};
     mutable bool titleUploaded_ = false;
@@ -302,6 +316,7 @@ private:
     mutable std::vector<uint16_t> completedQuestScratch_;
     mutable std::unordered_map<uint64_t, CachedSprite> spriteTexCache_;
     mutable std::unordered_map<const RgbaImage*, TextureHandle> sheetTexCache_;
+    mutable std::array<CachedSprite, 30> imgFontDigitCache_{};
 
     void recomputePartyStats();
     void populateMapEntities(int mapId);
@@ -309,13 +324,36 @@ private:
     void snapCutsceneActorsToTargets();
     void resolvePartyAnimParams(int partyIdx, uint8_t reqActKind, AnimTypeInfo& outAi, uint8_t& outEffectiveActKind) const;
     void dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill = nullptr, int skillLv = 1);
+    void handleMonsterKilled(Entity& killer, Entity& m);
+    int entityHateSlot(const Entity& e) const;
+    void addHateToMonster(Entity& m, const Entity& source, int32_t rawAmount);
+    void addHealHateToCombatMonsters(const Entity& healer, int healedAmount);
+    void decayMonsterHate();
+    Entity* selectMonsterTarget(const Entity& m, float& outDistSq);
+    bool summonGolem(Entity& caster, int casterPartyIdx, int skillLv);
+    void dismissSummon();
+    void explodeGolem(Entity& caster, int skillLv);
+    void updateSummon(float dt);
+    void applyBuffToEntity(Entity& target, uint16_t buffId, uint8_t skillLv);
+    bool applyCharStateToEntity(Entity& caster, Entity& target, uint8_t stateId, float durationSec,
+                                int chancePermille, bool hostile);
+    void executeActUnitsOnTarget(Entity& caster, Entity& target, uint16_t actId, int skillLv,
+                                 bool casterIsParty, bool targetIsMonster);
+    void tickEntityStatesAndDots(Entity& e, float dt, bool isMonster);
+    bool applyDamageToPartyMember(Entity& attacker, Entity& target, int dmg, CombatOutcome outcome);
+    void applyCombatSideEffects(Entity& attacker, Entity& defender, const CombatResolveResult& res, bool defenderIsMonster);
     void executeBossSkill(Entity& boss, Entity& target, uint16_t actId, float dmgMult, bool isAoe, float aoeRadiusPx, bool stun);
     void drawBossInternalDarkness(IRender2D& r, const Entity& boss, const WorldView& wv) const;
     void onCutsceneEnded(float portalGraceSec = 0.8f);
     void enterLasielPrologue();
     void exitLasielPrologue();
     void spawnEffectById(Vec2 pos, int16_t effectId, bool flipH = false);
-    void spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade = false);
+    void spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade = false,
+                       CombatOutcome outcome = CombatOutcome::Normal, bool isPartyHit = false);
+    Color computeEntityColorFilter(const Entity& e) const;
+    void drawEntityOngoingAuras(IRender2D& r, const Entity& e, const WorldView& wv, bool groundPass) const;
+    CachedSprite getCombatDigitSprite(IRender2D& r, int digit0to9, int style0to2) const;
+    void playCombatHitSound(const Entity& attacker, int attackerPartyIdx, uint16_t actId, CombatOutcome outcome) const;
     void spawnProjectile(Vec2 start, uint32_t targetId, int attackerIdx, uint16_t actId, int skillLv, bool isSkill, int16_t effectId,
                          Vec2 fallbackDir = {0.0f, 1.0f});
     void updateProjectiles(float dt);

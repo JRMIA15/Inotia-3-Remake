@@ -175,6 +175,63 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
     }
 }
 
+void RgdsRender2D::drawTextureRotated(native::TextureHandle tex, const native::Rect& src,
+                                      float cx, float cy, float dstW, float dstH,
+                                      float angleRad, native::Color tint, bool additive) {
+    auto it = textures_.find(tex);
+    if (it == textures_.end() || dstW <= 0.0f || dstH <= 0.0f || src.w <= 0.0f || src.h <= 0.0f) return;
+    const Tex& t = it->second;
+    const float ca = std::cos(angleRad);
+    const float sa = std::sin(angleRad);
+    const float hw = dstW * 0.5f;
+    const float hh = dstH * 0.5f;
+    const float bx = std::abs(ca) * hw + std::abs(sa) * hh + 1.0f;
+    const float by = std::abs(sa) * hw + std::abs(ca) * hh + 1.0f;
+    const int x0 = std::max(clipX0_, static_cast<int>(std::floor(cx - bx)));
+    const int y0 = std::max(clipY0_, static_cast<int>(std::floor(cy - by)));
+    const int x1 = std::min(clipX1_, static_cast<int>(std::ceil(cx + bx)));
+    const int y1 = std::min(clipY1_, static_cast<int>(std::ceil(cy + by)));
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const float invSx = src.w / dstW;
+    const float invSy = src.h / dstH;
+    const float srcCx = src.x + src.w * 0.5f;
+    const float srcCy = src.y + src.h * 0.5f;
+    const int sxMin = std::max(0, static_cast<int>(std::floor(src.x)));
+    const int syMin = std::max(0, static_cast<int>(std::floor(src.y)));
+    const int sxMax = std::min(t.w, static_cast<int>(std::ceil(src.x + src.w)));
+    const int syMax = std::min(t.h, static_cast<int>(std::ceil(src.y + src.h)));
+    const bool whiteTint = (tint.r == 255 && tint.g == 255 && tint.b == 255 && tint.a == 255);
+
+    for (int y = y0; y < y1; ++y) {
+        const float dy = (static_cast<float>(y) + 0.5f) - cy;
+        for (int x = x0; x < x1; ++x) {
+            const float dx = (static_cast<float>(x) + 0.5f) - cx;
+            const float lx = dx * ca + dy * sa;
+            const float ly = -dx * sa + dy * ca;
+            const int sx = static_cast<int>(std::floor(srcCx + lx * invSx));
+            const int sy = static_cast<int>(std::floor(srcCy + ly * invSy));
+            if (sx < sxMin || sx >= sxMax || sy < syMin || sy >= syMax) continue;
+            const uint8_t* sp = &t.rgba[(static_cast<size_t>(sy) * t.w + sx) * 4u];
+            if (sp[3] == 0) continue;
+            const uint8_t r = whiteTint ? sp[0] : static_cast<uint8_t>((sp[0] * tint.r) / 255u);
+            const uint8_t g = whiteTint ? sp[1] : static_cast<uint8_t>((sp[1] * tint.g) / 255u);
+            const uint8_t b = whiteTint ? sp[2] : static_cast<uint8_t>((sp[2] * tint.b) / 255u);
+            const uint8_t a = whiteTint ? sp[3] : static_cast<uint8_t>((sp[3] * tint.a) / 255u);
+            if (additive) {
+                if (a == 0) continue;
+                const size_t off = (static_cast<size_t>(y) * w_ + x) * 4u;
+                fb_[off]     = static_cast<uint8_t>(std::min<uint32_t>(255u, fb_[off] + (r * a) / 255u));
+                fb_[off + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, fb_[off + 1] + (g * a) / 255u));
+                fb_[off + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, fb_[off + 2] + (b * a) / 255u));
+                fb_[off + 3] = 255u;
+            } else {
+                blendPixel(x, y, r, g, b, a);
+            }
+        }
+    }
+}
+
 void RgdsRender2D::drawRect(const native::Rect& dst, native::Color c) {
     if (c.a == 0) return;
     int x0 = std::max(clipX0_, static_cast<int>(dst.x));

@@ -162,14 +162,14 @@ void Inventory::computeGearBonuses(int partyIdx, const GameDatabase& db, int& ou
     for (int s = 0; s < kEquipSlots; ++s) {
         uint16_t id = equipped[partyIdx][s];
         if (id == 0) continue;
-        int d = 0, md = 0;
-        int atk = db.itemBasePower(id, d, md);
         const ItemStack& inst = equippedItems[partyIdx][s];
-        const int bonus = static_cast<int>(inst.enchantLevel) * 2 + static_cast<int>(inst.grade);
-        if (atk > 0) atk += bonus;
-        if (d > 0) d += bonus;
-        outDmg += atk;
-        outDef += d;
+        const uint8_t grade = (inst.itemId == id && inst.hasCustomRoll()) ? inst.grade : 2u;
+        const uint8_t ench = (inst.itemId == id && inst.hasCustomRoll()) ? inst.enchantLevel : 0u;
+        if (s == 6) {
+            outDmg += db.itemWeaponDamage(id, grade, ench);
+        }
+        int md = 0;
+        outDef += db.itemArmorDefense(id, grade, ench, &md);
         outMagDef += md;
     }
 }

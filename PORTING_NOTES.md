@@ -405,3 +405,121 @@ Branch: `feat/libgame-100-cpp-rewrite` (uncompiled per Guardrail 3).
 - **WCAG AA Contrast:** All 13 text/non-text pairs PASS (`>= 4.5:1` text, `>= 3.0:1` non-text).
 - **`antislop` Copy & Cleanroom Scan:** 0 em/en-dashes in UI strings, 0 legacy `hle_`/`party_system` includes.
 - **Verdict:** **Proceed to Compile** (awaiting explicit user approval before running builds).
+
+
+## 29. Phase B-1 — Full 96-Attr Cache, Exact Damage Multipliers, Crit Split, Block/Parry & On-Hit Pipeline (Pre-Compile)
+Branch: `main` (uncompiled per Guardrail 3).
+
+### Changes
+- **Exact 1:1 Item Power, Armor Defense, Static Options & Monster Attrs (`game_database.hpp/.cpp`):**
+  - Added `engineTextString()`, `itemAbilityLevel()` (`ITEMSYSTEM_GetAbilityLevel @0x8db6c`), `itemGradeScale()` (`ITEMSYSTEM_GetGradeValue @0x8ded8`), `itemEnchantScale()` (`ITEMSYSTEM_GetEnchantValue @0x8df20`), `isShieldItem()` (`clsFlags & 0x40`), `itemWeaponDamage()` (`ITEM_GetDamage @0x8e158` / `ITEM_GetMinDamage @0x8cc9c`), `itemArmorDefense()` (`ITEM_GetDefense @0x8e05c` / `ITEMDEFENSEBASE` T15), `itemOptionMeta()` (`ITEMOPTINFOBASE` T20), and zero-alloc `itemStaticOptions()` (`ITEMSTATICOPTBASE` T21).
+  - Updated `itemBasePower()` to delegate to `itemWeaponDamage()` / `itemArmorDefense()` while preserving signature compatibility.
+  - Extended `MonsterDataInfo` (`atkRating`, `defRating`, `magResPermille`, `critPermille`, `evadePermille`, `bossResist`) from `CHAR_UpdateAttrFromMonster @0x787e4`.
+- **Unified 96-Attr Cache & Exact Combat Resolvers (`stats_formula.hpp/.cpp`, `entity.hpp`, `inventory.cpp`):**
+  - Added `BaseStats::luk = 10`, extended `ComputedStats` (`minPhysDmg`, `minMagDmg`, `magCritPct`, `weaponBlockPct`, `shieldBlockPct`, `hpRegen`, `mpRegen`, `hitPermille`), and added fixed-size `Entity::attrs[96]` + `getAttr(id)`.
+  - Implemented `rebuildCharAttrs()` (`CHAR_UpdateAttr @0x77f18` / `CHAR_GetAttr @0x78030`), `rollAttackBaseDamage()` (`CHAR_GetAttackDamage @0x7848a` / `CHAR_GetMagicAttackDamage @0x78460`), `resolvePhysicalAttack()` (`CHAR_Act_DD @0x7e28c`), and `resolveMagicAttack()` (`CHAR_Act_M_DD @0x7df40`).
+  - Separated Physical (`attr 12`, `attr 11`) vs Magic (`attr 18`, `attr 17`) damage multipliers & crits, exact `CHAR_GetCriticalDamage @0x785d0` (`attr 38/39/40`), `CHAR_SuccessOnDefense @0x784b4` (`EXPRESSBASE[1]`), Magic Resistance (`attr 16`), Weapon Block counter-attack (`CHAR_SuccessOnWeaponBlock @0x7dc38`), Shield Block + reflect (`CHAR_SuccessOnShieldBlock @0x7d90c`, `attr 49`), Evasion buff (`CHAR_SuccessOnEvasion @0x7d108`, `attr 53`), crit procs (`attr 52/54/59`), `CHAR_SuccessOnPhysicAttack @0x7d9dc` (`attr 45/46/44/42/47/50/55/56/60`), `CHAR_SuccessOnMagicAttack @0x7ce4c`, defender reactive buffs (`76/77->9`, `79/80->15`, `67/68->30`, `70/71->44`), and direct HP/MP Steal (`attr 82/83`).
+  - Updated `Inventory::computeGearBonuses()` to use exact table-driven `itemWeaponDamage()` / `itemArmorDefense()`.
+- **GameApp Integration (`game_app.hpp/.cpp`):**
+  - Added `regenTimerSec_` periodic 3.0s HP/MP regen (`CHARSYSTEM_Process @0x8435e` + `CHARSYSTEM_ProcessAttributeRegen @0x841ac`).
+  - Added `applyBuffToEntity()`, `applyDamageToPartyMember()`, `applyCombatSideEffects()`.
+  - Routed `recomputePartyStats()`, `populateMapEntities()`, `dealDamageToMonster()`, monster melee attacks in `tick()`, and `executeBossSkill()` through the new Phase B-1 pipeline.
+  - Added `"BLOCK"` floating label support for `CombatOutcome::WeaponBlock`.
+- **Parity Assertions (`engine_core/tests/native_check.cpp`):**
+  - Added focused Phase B-1 assertions for item scaling, 96-attr cache invariants, critical damage scaling, HP/MP steal, and Magic Resistance.
+
+### Remaining Items (Phases B-2..B-4)
+- Full 85-row `utype=4` passive skill engine (`CHAR_UpdateAttrFromSkill @0x77015`), enemy debuffs, `utype=3` `CHARACTERSTATEBASE` states, `utype=10/11` temp attrs, and `BUFFUNITBASE type=2` DoT/HoT (`Phase B-2`).
+- `ACTTRANSSYSTEM` (`T27`/`T30`), 8 special skill processors, summons, and `HATESYSTEM` (`Phase B-3`).
+- `i_imgfont.dat.jpg` damage numbers, rotated projectiles, status color filters, `EFFECTINFOBASE` layers/flags, and buff aura VFX (`Phase B-4`).
+
+
+## 30. Phase B-2 — Complete `ACTUNITBASE` 12-Opcode Engine, All 85 Passives, Enemy Debuffs, `CHARACTERSTATEBASE` States & Periodic DoT/HoT (Pre-Compile)
+Branch: `main` (uncompiled per Guardrail 3).
+
+### Changes
+- **Ordered `ACTUNITBASE` & `BUFFUNITBASE` Accessors (`game_database.hpp/.cpp`):**
+  - Added zero-alloc `ActUnitEntry`, `BuffUnitEntry`, `GameDatabase::actUnitsFor()`, and `GameDatabase::buffUnitsFor()`.
+  - Verified exact layouts against `libgame.so` (`CHAR_ProcessActUnit @0x7e58d`, `CHAR_UpdateAttrFromSkill @0x77014`, `CHAR_InitializeFromBuff @0x7990c`).
+- **`CHARACTERSTATEBASE` Active States, All 85 `utype==4` Passives & DoT/HoT (`entity.hpp`, `stats_formula.hpp/.cpp`):**
+  - Added fixed-size `Entity::stateTimers[22]`, `dotTickAccum`, `activeStateMask()`, `hasState()`, `isImmobilized()` (bitmask `0x0008800d`, `CHAR_IsNoMove @0x781ec`), `isSilenced()`, `isStealthed()`, and `clearSleepStates()`.
+  - Added `DotTickResult` & `evalEntityDotTick()` (`CHAR_ApplyDot @0x7dc7c` for `BUFFUNITBASE type=2` HP DoT/HoT and `type=3` MP tick).
+  - Upgraded `rebuildCharAttrs()` to apply `BUFFUNITBASE type=1` primary stat mods, pass `e.activeStateMask()` into `CONDITIONBASE` (enabling `cond[24]` Hiding & `cond[25]` Sniping), and execute the full 85-row `utype==4` `CHAR_UpdateAttrFromSkill @0x77014` loop directly (replacing the old `evalPassiveSkillBonus` shim).
+  - Updated `computeMoveSpeedPct()` to return `0.0f` when Rooted (`state 0`) or Frozen (`state 15`).
+- **Multi-Unit Executor, Enemy Debuffs, States & DoT Tick (`game_app.hpp/.cpp`):**
+  - Added `handleMonsterKilled()`, `applyCharStateToEntity()` (`CHAR_Act_State @0x79e88` with boss `attr(20)` CC resist), `executeActUnitsOnTarget()` (`CHAR_ProcessActUnit @0x7e58d` handling `utype 0, 1, 2, 3, 5, 10, 11, 12` + `Weapon Specialization` bonus strike + `Group Hiding` + `Concentration` bonus buff + `Benediction of Light` proc), and `tickEntityStatesAndDots()`.
+  - Upgraded `applyBuffToEntity()` to apply `BUFFUNITBASE type=4` state links and recompute monster/party stats immediately.
+  - Wired `castShortcutSlot()` for all-party heals (`Prayer of Light`, `actId=78`), self-state skills (`Hiding`/`Sniping`/`True Vision`), all-party buffs/states (`Barrier of Light`, `Weakness Exposed`, `Group Hiding`, `Darkness Blade`, `Holy Ground`), silence check, and multi-unit skill impact in `updateProjectiles()`.
+  - Wired `rebuildCharAttrs()` on scripted event monster spawns and `ci.luk` in `startNewGame()`.
+  - Enforced `isImmobilized()` on hero movement/monster AI and `isStealthed()` on monster targeting.
+- **Parity Assertions (`engine_core/tests/native_check.cpp`):**
+  - Added Phase B-2 assertions for `actUnitsFor()` (`Assassination`, `Giant Strike`), `utype==4` passive skills, state-gated `cond[24]` (`Hiding`), `isImmobilized()`, Poisoning DoT (`buff[17]`), and Infuse Essence HoT (`buff[32]`).
+
+### Remaining Items (Phases B-3..B-4)
+- `ACTTRANSSYSTEM` (`T27`/`T30`), 8 special skill processors, summons (`utype 8/13`), and `HATESYSTEM` (`Phase B-3`).
+- `i_imgfont.dat.jpg` damage numbers, rotated projectiles, status color filters, `EFFECTINFOBASE` layers/flags, and buff aura VFX (`Phase B-4`).
+
+---
+
+## 31. Phase B-3 — Special Skill Processors, `ACTTRANSMITBASE` Projectiles, Summon Golem & `HATESYSTEM` Threat (Pre-Compile)
+
+- **Status:** Implemented on disk in `engine_core/` (**UNCOMPILED — waiting for user approval before building**).
+- **Verified `libgame.so` & `game.dat.jpg` Findings:**
+  - `T27 ACTTRANSMITBASE` (41×8 B) & `T30 ACTTRANSMIT_ADDBASE` (14×13 B) mapped via `ACTDATABASE[+8]`:
+    - `actId=6` (`Bow`): `tid=0`, `actId=94` (`Fireball`): `tid=10`, `fx=25`, `add=9`, `spd10=12` (`192 px/s`), `actId=99` (`Missile Storm`): `tid=12`.
+  - `CHAR_IsDoubleAttackOn @0x743f4`: only `classId == 0 || classId == 2` with offhand weapon (`clsFlags & 0x02`). Trigger chance now uses `hero.getAttr(41)` per-mille.
+  - `CHAR_Act_Summon @0x7cacc` (`actId=95`, Golem tiers `MONDATABASE[321..325]` for `lv 1..4 / 5..8 / 9..12 / 13..15 / >15`), `CHAR_GetAttrFromSummonMonster @0x786da` (`attr[0/1/29/37]`, `attr[2]=(mag*(slv+29))/100+3`, `attr[7]=(lv*80/6+40)` scaled by `Golem Master` `109`, `attr[21]` scaled by `2*(slv+34)%`, `attr[78]*=20`), `Infuse Essence` (`actId=97`, `buffId=32`), and `CHAR_Act_SummonBomb @0x7e1d8` (`actId=101`, `(maxHp*3*lv)/100`, stun `2+lv/5`, self buff `61`, VFX `87`).
+  - `HATESYSTEM_Add @0x8b218`, `HATESYSTEM_Process @0x8b31c` (`(h >> 1) - 10` every 3.0s outside `aggroRangePx`), `HATESYSTEM_GetMaxHateSlot @0x8b374` (skips stealthed & Diversion `state 11`, includes summon slot `3`, Taunt `state 13` burst threat).
+  - Special skill processors by exact `actId`: `14` (`Raging Charge`), `20` (`Tornado Whirlwind` 3-tick spinning channel), `48` (`Shadow Raid` teleport behind target), `52` (`Lethal Poison` AoE `Poisoning 49` spread within `96px`), `62` (`Multi Shot` using `attr(81)`), `68` (`Arrow Shower` 3×3 VFX + `executeActUnitsOnTarget`), `99` (`Missile Storm` using `attr(81)` + `0/-24/+24` lateral spawn offset).
+  - **Bug fix caught during Phase B-3:** `ACTUNITBASE` rows for basic ranged attacks (`actId 6..9`) have `op=2` (`SET`) with empty `f1`; `executeActUnitsOnTarget` now skips `utilCalculate(op, baseRoll, v1)` when `f1.empty()` so basic magic/bow attacks use `baseRoll + v2` instead of overwriting damage to `1000`.
+- **Modified Files:**
+  - `engine_core/src/shared_assets/game_database.hpp/.cpp`
+  - `engine_core/src/combat/entity.hpp`
+  - `engine_core/src/combat/stats_formula.hpp/.cpp`
+  - `engine_core/src/core/game_app.hpp/.cpp`
+  - `engine_core/tests/native_check.cpp`
+  - `PORTING_NOTES.md`
+- **Remaining `UNVERIFIED` / Deferred to Phase B-4:**
+  - Boss-only `ACTTRANSMIT_ADDBASE` multi-wave spiral patterns (`b5 == 3 || 4`) not yet wired in hero projectile pool.
+  - `i_imgfont.dat.jpg` damage numbers, rotated projectiles (`SPR_DrawRotate`), status color filters, `EFFECTINFOBASE` layers/flags, and buff aura VFX (`Phase B-4`).
+
+---
+
+## 32. Phase B-4 — `i_imgfont` Damage Numbers, Rotated Projectiles, Status Color Filters, Buff/State Aura VFX, `CHAR_PlayHitSound` & Dual-Target Renderer Sync (Pre-Compile)
+
+- **Status:** Implemented on disk across `engine_core/`, `targets/rgds_plus/`, and `targets/android_phone/` (**UNCOMPILED — waiting for user approval before building**).
+- **Verified `libgame.so` & Asset Findings:**
+  - `IMGFONT_GetCombatNumberSY/BY/SR` (`@0xaacac/@0xaac98/@0xaacc0`, 24B Sprite stride): Small Yellow normal `104..113`, Big Yellow crit `84..93`, Small Red party hit `94..103`. `EFFECTDAMAGE_Draw @0x8608c` fades alpha in final 30% of lifetime.
+  - `CHAR_Draw @0x7bc58` + `.rodata @0x11fc0c`: Exact 3-frame cycling RGB multipliers for Toxic `(84,135,60)/(69,176,19)/(74,121,73)`, Blood `(120,56,53)/(195,10,0)/(129,68,65)`, Destruction/Freeze/Petrify/Stun `(56,68,138)/(2,30,192)/(74,2,192)`, InternalDarkness gamma `(-40,-50,-60,-50)`, and stealth alpha `128`.
+  - `T6 CHARACTERSTATEBASE[+0]` & `T28 BUFFDATABASE[+6/+7]` wired into ground/top ongoing aura passes (`drawEntityOngoingAuras`).
+  - `ACTTRANSSYSTEM_Draw @0x70ed4`: Rotated `i_ui.dat` projectile sprites via `IRender2D::drawTextureRotated` (CPU inverse-rotation affine blit on `RgdsRender2D`, GLES2 rotated quad on `Gpu2dRenderer`/`AndroidRender2D`), plus `EFFECTINFOBASE` additive flag (`0x04`).
+  - `CHAR_PlayHitSound @0x7dda0` + `T13 ITEMCLASSBASE[+8/+10/+12]` + `ACTUNITBASE[+10]` wired into `dealDamageToMonster()` and `executeActUnitsOnTarget()` (Block=`56`, Guard=`57`, Miss=`55`, Magic=`42/43`, Unarmed=`44/45`).
+- **Modified Files:**
+  - `engine_core/src/core/platform_ifaces.hpp`
+  - `targets/rgds_plus/src/rgds_render2d.hpp/.cpp`
+  - `targets/android_phone/app/src/main/cpp/gpu_2d_renderer.hpp/.cpp`
+  - `targets/android_phone/app/src/main/cpp/android_render2d.hpp/.cpp`
+  - `engine_core/src/assets/sprite_pack.hpp/.cpp`
+  - `engine_core/src/shared_assets/game_database.hpp/.cpp`
+  - `engine_core/src/combat/entity.hpp`
+  - `engine_core/src/core/game_app.hpp/.cpp`
+  - `engine_core/tests/native_check.cpp`
+  - `PORTING_NOTES.md`
+- **Remaining `UNVERIFIED` / Follow-Up:**
+  - `i_imgfont.dat.jpg` runtime visual alignment & digit kerning should be verified on screen after compiling.
+  - Boss-only `ACTTRANSMIT_ADDBASE` multi-wave spiral patterns (`b5 == 3 || 4`) remain deferred.
+
+---
+
+## 33. Build & Verification Pass — Phases B-1..B-4 + `CAL_GetType` RPN Fix
+
+- **Major Bug Caught & Fixed (`CAL_GetType @0x73d54`):**
+  - Both `evalInotiaFormula()` (`engine_core/src/combat/stats_formula.cpp`) and `evalRpnLocal()` (`engine_core/src/shared_assets/game_database.cpp`) previously parsed `'-'` followed by a digit as a negative literal prefix.
+  - Verified against `libgame.so` (`CAL_GetType @0x73d54`) and all `memorytext_e.dat` formulas (`0` leading-minus literals, `191` `...a1-10*+` / `a-40/` formulas): `'-'` is **ALWAYS** binary subtraction. Fixed in both evaluators.
+- **Minor Compile Fixes:**
+  - `stats_formula.cpp`: `summon.stats.defense` → `summon.stats.physDef`.
+  - `native_check.cpp`: qualified `inotia3::ActUnitEntry` and `inotia3::ActTransmitData`.
+- **Verification Results:**
+  - `inotia3_native_check`: **PASS** (`ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!` — `mp 2769->2321` after RPN fix).
+  - `inotia3_rgds` (`aarch64` cross-build): **PASS** (exit code 0, binary copied to `dist_bananaos/ports/inotia3/inotia3_rgds.aarch64` if present).
+  - Android `assembleDebug` (`arm64-v8a` GLES2): **PASS** (`BUILD SUCCESSFUL in 2m 5s`, includes `CAL_GetType` RPN fix).

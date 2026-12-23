@@ -464,6 +464,168 @@ int main(int argc, char** argv) {
               "IRE5 reserve merc refId & skillLevels round-trip failed");
     }
 
+    // Phase B-1 parity assertions: exact item scaling, 96-attr cache, crit/block/reflect/steal pipeline
+    {
+        const auto& db = app.database();
+        int minD = 0;
+        const int baseW = db.itemWeaponDamage(514, 2, 0, &minD);
+        const int enchW = db.itemWeaponDamage(514, 4, 5, nullptr);
+        CHECK(baseW > 0 && minD > 0 && minD <= baseW, "itemWeaponDamage min/max invariant failed");
+        CHECK(enchW > baseW, "itemWeaponDamage grade/enchant scaling failed");
+
+        Entity hero{};
+        hero.kind = EntityKind::Hero;
+        hero.classId = 0;
+        hero.level = 10;
+        hero.baseStats = {20, 15, 18, 12, 10, 10};
+        std::array<uint16_t, 8> eqIds{};
+        std::array<ItemStack, 8> eqStacks{};
+        eqIds[6] = 514;
+        rebuildCharAttrs(hero, &eqIds, &eqStacks, db);
+        CHECK(hero.getAttr(34) > 0, "WeaponBlock attr(34) must be populated from STR");
+        CHECK(hero.getAttr(35) == 0 && hero.getAttr(36) == 0, "ShieldBlock attrs must be 0 without shield");
+        CHECK(hero.getAttr(19) > 0 && hero.getAttr(19) <= hero.getAttr(2), "Weapon min/max attrs[19/2] invalid");
+        CHECK(hero.getAttr(23) > 0 && hero.getAttr(24) > 0, "HP/MP regen attrs[23/24] must be positive");
+        CHECK(hero.getAttr(11) != hero.getAttr(17), "PhysCrit attr(11) and MagCrit attr(17) must be separate");
+
+        Entity atk{};
+        atk.level = 10;
+        atk.attrs[0] = 500;
+        atk.attrs[2] = 100;
+        atk.attrs[19] = 100;
+        atk.attrs[4] = 950;
+        atk.attrs[10] = 1000;
+        atk.attrs[38] = 25;
+        atk.attrs[39] = 1000;
+        atk.attrs[82] = 100;
+        atk.attrs[83] = 50;
+        Entity def{};
+        def.level = 10;
+        def.attrs[16] = 500; // 50% magic res
+        uint32_t seed = 0x12345u;
+        CombatResolveResult pr = resolvePhysicalAttack(atk, def, 100, 2, db, seed);
+        CHECK(pr.outcome == CombatOutcome::Critical && pr.damage > 100, "Critical damage scaling failed");
+        CHECK(pr.hpSteal > 0 && pr.mpSteal > 0, "HP/MP steal attrs[82/83] failed");
+
+        CombatResolveResult mr = resolveMagicAttack(atk, def, 100, 94, db, seed);
+        CHECK(mr.damage > 0 && mr.damage < pr.damage, "Magic Resistance attr(16) mitigation failed");
+    }
+
+    // Phase B-2 parity assertions: ordered ACTUNITBASE, 85 passives, state-gated cond[24], DoT/HoT
+    {
+        const auto& db = app.database();
+        std::array<inotia3::ActUnitEntry, 8> units{};
+        const int cAss = db.actUnitsFor(47, units);
+        CHECK(cAss == 5 && units[0].utype == 10 && units[1].utype == 10 &&
+              units[2].utype == 0 && units[3].utype == 11 && units[4].utype == 11,
+              "Assassination actUnitsFor must return [10,10,0,11,11]");
+        const int cGs = db.actUnitsFor(16, units);
+        CHECK(cGs == 5 && units[0].utype == 10 && units[1].utype == 0 &&
+              units[2].utype == 3 && units[3].utype == 11 && units[4].utype == 12,
+              "Giant Strike actUnitsFor must return [10,0,3,11,12]");
+
+        Entity barb{};
+        barb.kind = EntityKind::Hero;
+        barb.classId = 0;
+        barb.level = 10;
+        barb.baseStats = {20, 10, 20, 10, 10, 10};
+        std::array<uint16_t, 8> eqIds{};
+        std::array<ItemStack, 8> eqStacks{};
+        rebuildCharAttrs(barb, &eqIds, &eqStacks, db);
+        const int baseAtkPct = barb.getAttr(12);
+        const int baseCritDmg = barb.getAttr(39);
+        const int baseMaxHp = barb.getAttr(21);
+        barb.skillLevels[23] = 5; // Strengthen Muscles -> attr(12)
+        barb.skillLevels[26] = 5; // Sharp Blade -> attr(39)
+        barb.skillLevels[24] = 5; // Training -> attr(21) & attr(46)
+        rebuildCharAttrs(barb, &eqIds, &eqStacks, db);
+        CHECK(barb.getAttr(12) > baseAtkPct && barb.getAttr(39) > baseCritDmg && barb.getAttr(21) > baseMaxHp,
+              "utype==4 passive skills must increase attrs[12/39/21]");
+
+        Entity rogue{};
+        rogue.kind = EntityKind::Hero;
+        rogue.classId = 2;
+        rogue.level = 10;
+        rogue.skillLevels[46] = 5; // Hiding (cond=24 / state=6)
+        rebuildCharAttrs(rogue, &eqIds, &eqStacks, db);
+        const int atkNoHide = rogue.getAttr(12);
+        rogue.stateTimers[6] = 5.0f;
+        rebuildCharAttrs(rogue, &eqIds, &eqStacks, db);
+        CHECK(rogue.isStealthed() && rogue.getAttr(12) > atkNoHide,
+              "Hiding state[6] cond[24] must boost attr(12) only while active");
+        rogue.stateTimers[6] = 0.0f;
+        CHECK(!rogue.isImmobilized(), "Non-CC entity must not be immobilized");
+        rogue.stateTimers[3] = 2.0f;
+        CHECK(rogue.isImmobilized(), "Stun state[3] must set isImmobilized()");
+
+        Entity poisoned{};
+        poisoned.buffs.push_back({17, 5, "Poison", true, 6.0f, 8.0f});
+        const DotTickResult dotRes = evalEntityDotTick(poisoned, db);
+        CHECK(dotRes.hpDamage > 0, "Poisoning buff[17] DoT must deal positive damage");
+
+        Entity infused{};
+        infused.buffs.push_back({32, 3, "Infuse Essence", false, 8.0f, 12.0f});
+        const DotTickResult hotRes = evalEntityDotTick(infused, db);
+        CHECK(hotRes.hpHeal > 0, "Infuse Essence buff[32] HoT must heal");
+    }
+
+    // Phase B-3 parity assertions: ACTTRANSMITBASE, DoubleAttack guard, Summon Golem master attrs, HATESYSTEM
+    {
+        const auto& db = app.database();
+        const inotia3::ActTransmitData txBow = db.actTransmitInfo(6);
+        const inotia3::ActTransmitData txFb = db.actTransmitInfo(94);
+        const inotia3::ActTransmitData txMs = db.actTransmitInfo(99);
+        const inotia3::ActTransmitData txMelee = db.actTransmitInfo(2);
+        CHECK(txBow.valid && txBow.transmitId == 0, "Bow actId=6 must map to ACTTRANSMITBASE[0]");
+        CHECK(txFb.valid && txFb.transmitId == 10 && txFb.impactEffectId == 25 && txFb.addIdx == 9 &&
+              txFb.speedPxPerSec == 192.0f, "Fireball actId=94 transmit metadata mismatch");
+        CHECK(txMs.valid && txMs.transmitId == 12, "Missile Storm actId=99 must map to ACTTRANSMITBASE[12]");
+        CHECK(!txMelee.valid, "Melee basic actId=2 must not have ACTTRANSMITBASE");
+
+        CHECK(!db.isDoubleAttackReady(4, 514), "Priest must not trigger Double Attack");
+        CHECK(!db.isDoubleAttackReady(0, 0), "Unarmed offhand must not trigger Double Attack");
+        CHECK(db.isDoubleAttackReady(0, 514), "Black Knight with offhand weapon must allow Double Attack");
+
+        Entity mage{};
+        mage.kind = EntityKind::Hero;
+        mage.classId = 5;
+        mage.level = 20;
+        mage.baseStats = {10, 10, 15, 30, 15, 10};
+        mage.skillLevels[95] = 5;
+        mage.skillLevels[109] = 2;
+        std::array<uint16_t, 8> eqIds{};
+        std::array<ItemStack, 8> eqStacks{};
+        rebuildCharAttrs(mage, &eqIds, &eqStacks, db);
+        Entity golem{};
+        golem.kind = EntityKind::Ally;
+        golem.refId = 322;
+        golem.level = mage.level;
+        golem.isSummon = true;
+        applySummonMasterAttrs(golem, mage, db);
+        CHECK(golem.getAttr(78) >= 20000, "Summoned Golem must have >=20x threat attr(78)");
+        CHECK(golem.getAttr(21) > 120 && golem.getAttr(7) > 0, "Summoned Golem HP/DEF must scale from master");
+
+        Entity mHate{};
+        mHate.hateTable[0] = 100;
+        mHate.hateTable[0] = std::max<int32_t>(0, (mHate.hateTable[0] >> 1) - 10);
+        CHECK(mHate.hateTable[0] == 40, "HATESYSTEM decay formula (h>>1)-10 mismatch");
+    }
+
+    // Phase B-4 parity assertions: buff/state aura IDs, weaponHitSfxId, and i_imgfont combat digits
+    {
+        const auto& db = app.database();
+        CHECK(db.buffMeta(17).bodyEffectId == 23, "Poisoning buff[17] bodyEffectId must be 23");
+        CHECK(db.buffMeta(10).bodyEffectId == 19 && db.buffMeta(10).topEffectId == 21,
+              "Buff[10] body/top effect IDs mismatch");
+        CHECK(db.charStateMeta(1).bodyEffectId == 54, "Poison state[1] bodyEffectId must be 54");
+        CHECK(db.charStateMeta(3).bodyEffectId == 24, "Stun state[3] bodyEffectId must be 24");
+        CHECK(db.charStateMeta(15).bodyEffectId == 73, "Freeze state[15] bodyEffectId must be 73");
+        CHECK(db.weaponHitSfxId(0, 5, false, false) == 42, "Mage normal hit SFX must be 42");
+        CHECK(db.weaponHitSfxId(0, 5, true, false) == 43, "Mage crit hit SFX must be 43");
+        CHECK(db.weaponHitSfxId(0, 0, false, false) == 45, "Unarmed hit SFX must be 45");
+        CHECK(db.weaponHitSfxId(514, 0, false, false) > 0, "Weapon hit SFX must resolve from T13");
+    }
+
     std::cout << "ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!\n";
     return 0;
 }

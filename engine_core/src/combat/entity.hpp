@@ -47,6 +47,9 @@ struct FloatingNumber {
     bool heal = false;
     float ttl = 0.9f;
     bool evade = false;
+    CombatOutcome outcome = CombatOutcome::Normal;
+    bool isPartyHit = false;
+    float maxTtl = 0.9f;
 };
 
 struct Entity {
@@ -75,6 +78,11 @@ struct Entity {
     BaseStats baseStats{};
     BaseStats bonusStats{};
     ComputedStats stats{};
+    std::array<int32_t, kNumCharAttrs> attrs{};
+
+    int32_t getAttr(int id) const {
+        return (id >= 0 && id < static_cast<int>(attrs.size())) ? attrs[static_cast<size_t>(id)] : 0;
+    }
 
     float atkCooldown = 0.0f;
     float animTimer = 0.0f;
@@ -110,6 +118,39 @@ struct Entity {
     bool alive = true;
     uint32_t targetId = 0;
     std::vector<ActiveBuff> buffs;
+    static constexpr size_t kMaxCharStates = 22;
+    std::array<float, kMaxCharStates> stateTimers{};
+    float dotTickAccum = 0.0f;
+
+    // 1:1 HATESYSTEM per-monster threat table: slots 0..2 = party_[0..2], slot 3 = active summon
+    std::array<int32_t, 4> hateTable{};
+    void clearHate() { hateTable.fill(0); }
+    // Summon metadata (CHAR_Act_Summon @0x7cacc)
+    bool isSummon = false;
+    uint8_t summonOwnerPartyIdx = 0;
+    float summonRemainSec = 0.0f;
+    // Multi-tick spinning skill channel (CHAR_ProcessStormSwhirl @0x7ecec, actId=20)
+    float whirlTimer = 0.0f;
+    float whirlTickAccum = 0.0f;
+    int whirlSkillLv = 1;
+
+    uint32_t activeStateMask() const {
+        uint32_t mask = 0u;
+        for (size_t i = 0; i < kMaxCharStates; ++i) {
+            if (stateTimers[i] > 0.0f) mask |= (1u << i);
+        }
+        return mask;
+    }
+    bool hasState(uint8_t stateId) const {
+        return (stateId < kMaxCharStates && stateTimers[stateId] > 0.0f);
+    }
+    /// 1:1 CHAR_IsNoMove @0x781ec (Root=0, Sleep=2, Stun=3, Freeze=15, Petrify=19)
+    bool isImmobilized() const {
+        return (activeStateMask() & 0x0008800du) != 0u || stunTimer > 0.0f;
+    }
+    bool isSilenced() const { return hasState(4); }
+    bool isStealthed() const { return hasState(6); }
+    void clearSleepStates() { stateTimers[2] = 0.0f; }
 
     int skillLevel(uint16_t actId) const {
         auto it = skillLevels.find(actId);
