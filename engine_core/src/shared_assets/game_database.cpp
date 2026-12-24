@@ -377,12 +377,66 @@ uint8_t GameDatabase::itemClassMask(uint16_t itemId) const {
     return tCls->data[static_cast<size_t>(clsId) * tCls->rowSize + 5];
 }
 
-bool GameDatabase::canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason) const {
+bool GameDatabase::isItemStackable(uint16_t itemId) const {
+    // 1:1 INVEN_FindSaveSlot @0x8bbb8: ITEMDATABASE[id][+5] bit 0 = stackable (max 99)
+    const GameTable* t = table(TableId::ITEMDATABASE);
+    if (!t || itemId >= t->rowCount || t->rowSize < 6) return false;
+    return (t->data[static_cast<size_t>(itemId) * t->rowSize + 5] & 0x01u) != 0u;
+}
+
+bool GameDatabase::isQuestItem(uint16_t itemId) const {
+    // 1:1 INVEN_FindSaveSlot @0x8bb40: ITEMCLASSBASE[+2] & 0x08 -> Quest bag
+    return (itemClassFlags(itemId) & 0x08u) != 0u;
+}
+
+bool GameDatabase::isTwoHandedWeapon(uint16_t itemId) const {
+    // 1:1 CHAR_EquipItemFromInvenToSlot @0x7b83c: ITEMCLASSBASE[+2] & 0x10 -> 2H weapon
+    return (itemClassFlags(itemId) & 0x10u) != 0u;
+}
+
+bool GameDatabase::isDualWieldWeapon(uint16_t itemId) const {
+    // 1:1 CHAR_EquipItemFromInvenToSlot @0x7b824: ITEMCLASSBASE[+2] & 0x20 -> Dual-wieldable 1H weapon
+    return (itemClassFlags(itemId) & 0x20u) != 0u;
+}
+
+int GameDatabase::maxCharacterLevel() const {
+    // Verified Table 10 CONSTBASE[0] == 110 (Table 81 MAXLEVELBASE is a 6x8 item/start table)
+    return std::max(1, static_cast<int>(constBaseValue(0, 110)));
+}
+
+void GameDatabase::itemComputedStats(uint16_t itemId, uint8_t grade, uint8_t enchantLevel,
+                                     int& outMinDmg, int& outMaxDmg, int& outDef, int& outMagDef) const {
+    outMinDmg = outMaxDmg = outDef = outMagDef = 0;
+    if (itemId == 0) return;
+    int minD = 0;
+    const int maxD = itemWeaponDamage(itemId, grade, enchantLevel, &minD);
+    if (maxD > 0) {
+        outMinDmg = std::max(1, minD);
+        outMaxDmg = std::max(outMinDmg, maxD);
+    }
+    int md = 0;
+    const int ad = itemArmorDefense(itemId, grade, enchantLevel, &md);
+    outDef = std::max(0, ad);
+    outMagDef = std::max(0, md);
+}
+
+bool GameDatabase::canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason,
+                                int targetSlot) const {
     // 1:1 with CHAR_CanEquipItem @0x07b684
     int slot = itemEquipSlot(itemId);
     if (slot < 0 || slot >= 8) {
         if (outReason) *outReason = "Not equippable";
         return false;
+    }
+    if ((itemFlags(itemId) & 0x20u) != 0u) {
+        if (outReason) *outReason = "Item sealed";
+        return false;
+    }
+    if (targetSlot == 7 && slot == 6) {
+        if (!isDualWieldWeapon(itemId) || (classId != 0 && classId != 2)) {
+            if (outReason) *outReason = "Cannot dual wield";
+            return false;
+        }
     }
     int reqLv = itemReqLevel(itemId);
     if (charLevel < reqLv) {
@@ -485,17 +539,9 @@ int GameDatabase::portraitIconForChar(uint8_t ctype, uint16_t charId, int fallba
         if (it->second >= 0 && it->second <= 19) return static_cast<int>(it->second);
     }
     if (ctype == 0u) return 0; // Hero (Lucio)
-    // Verified from CHARCLASSBASE order (0=Barbarian,1=Templar,2=Rogue,3=Shadow Hunter,4=Priest,5=Arch Mage)
-    // and PORTRAITBASE rows 35..40:
-    switch (fallbackClassId) {
-        case 0: return 14;
-        case 1: return 15;
-        case 2: return 17;
-        case 3: return 16;
-        case 4: return 18;
-        case 5: return 19;
-        default: return 0;
-    }
+    // Strict lookup (1:1 CHARSYSTEM_FindPortrait @0x844a4): never substitute another character's portrait on miss.
+    (void)fallbackClassId;
+    return -1;
 }
 
 PortraitDrawSpec GameDatabase::portraitSpecForChar(uint8_t ctype, uint16_t charId, int emotion) const {
@@ -729,6 +775,7 @@ MonsterDataInfo GameDatabase::monsterStats(uint16_t monId) const {
     m.evadePermille = static_cast<int>(r[21]) * 10;
     m.bossResist = (m.grade == 2) ? 800 : 0;
     m.sightTiles = (r[22] > 0) ? r[22] : 6u;
+    m.monFlags = r[27];
     // 1:1 EXPRESSBASE[22]: "40 15a*+aa*10/+" scaled by monster grade
     const int lvExp = 40 + 15 * m.level + (m.level * m.level) / 10;
     if (rawHp == 0u) m.exp = 0;
@@ -995,11 +1042,13 @@ ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
         s.transmitId = static_cast<int8_t>(r[8]);
         uint8_t targetType = r[2];
         s.isAoe = (targetType == 3);
-        s.effectId = readU16LE(r + 28);
-        if (s.effectId == 0xffffu) s.effectId = 0;
+        int16_t rawHitSfx = readI16LE(r + 28);
+        s.actHitSfxId = (rawHitSfx >= 0) ? rawHitSfx : -1;
+        s.effectId = 0;
         s.castEffectId1 = static_cast<int8_t>(r[23]);
         s.castEffectId2 = static_cast<int8_t>(r[24]);
-        s.castEffectId3 = static_cast<int8_t>(r[25]);
+        // r[25] is UNVERIFIED in CHAR_ProcessAction; do not spawn as castEffectId3.
+        s.castEffectId3 = -1;
         s.castSfxId = readI16LE(r + 26);
         s.triggersShake = (r[10] & 0x08u) != 0u;
         s.hitCount = 0;
@@ -1041,10 +1090,6 @@ ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
             }
         }
         if (s.hitCount == 0) s.hitCount = 1;
-        if (s.hitEffectId < 0 && s.effectId > 0) {
-            EffectInfoData ei = effectInfo(s.effectId);
-            if (ei.valid) s.hitEffectId = static_cast<int16_t>(s.effectId);
-        }
         if (!s.isHeal && (s.name.find("Heal") != std::string::npos || s.name.find("Cure") != std::string::npos)) {
             s.isHeal = true;
             s.healPermille = 1500;
@@ -1132,8 +1177,13 @@ int16_t GameDatabase::weaponHitSfxId(uint16_t weaponItemId, int classId, bool cr
 }
 
 int16_t GameDatabase::actHitSfxId(uint16_t actId) const {
-    // 1:1 ACTUNITBASE[+10] hit SFX (255 = none)
+    // 1:1 ACTDATABASE[+28..29] (CHAR_PlayHitSound @0x07de72) then ACTUNITBASE[+10]
     const GameTable* tAct = table(TableId::ACTDATABASE);
+    if (tAct && actId < tAct->rowCount && tAct->rowSize >= 30) {
+        const uint8_t* ar = tAct->data.data() + static_cast<size_t>(actId) * tAct->rowSize;
+        const int16_t dbSfx = readI16LE(ar + 28);
+        if (dbSfx >= 0) return dbSfx;
+    }
     const GameTable* tU = table(TableId::ACTUNITBASE);
     if (!tAct || !tU || actId >= tAct->rowCount || tAct->rowSize < 19 || tU->rowSize < 11) return -1;
     const uint8_t* ar = tAct->data.data() + static_cast<size_t>(actId) * tAct->rowSize;
@@ -1146,6 +1196,31 @@ int16_t GameDatabase::actHitSfxId(uint16_t actId) const {
         if (sfx != 255u) return static_cast<int16_t>(sfx);
     }
     return -1;
+}
+
+int GameDatabase::faceOffsetForChar(uint8_t charType, uint16_t refId, int classId) const {
+    (void)classId;
+    if (charType == 0) return 36;
+    if (charType == 2) {
+        const GameTable* tNpc = table(TableId::NPCINFOBASE);
+        if (tNpc && refId < tNpc->rowCount && tNpc->rowSize >= 14) {
+            return 34;
+        }
+        return 34;
+    }
+    if (charType == 1) {
+        const GameTable* tMon = table(TableId::MONDATABASE);
+        if (tMon && refId < tMon->rowCount && tMon->rowSize >= 37) {
+            const uint8_t grade = tMon->data[static_cast<size_t>(refId) * tMon->rowSize + 3];
+            return (grade >= 2) ? 48 : 34;
+        }
+    }
+    return 36;
+}
+
+std::string GameDatabase::ambientSfxFilename(int16_t ambientSfxId) const {
+    if (ambientSfxId < 0) return {};
+    return sfxFilename(static_cast<uint16_t>(ambientSfxId));
 }
 
 QuestRewardInfo GameDatabase::questRewards(uint16_t questId) const {
@@ -1998,20 +2073,18 @@ size_t GameDatabase::worldMapNodeCount() const {
 }
 
 WorldMapNodeInfo GameDatabase::worldMapNode(uint8_t nodeId) const {
-    // 1:1 WORLDMAP_GetNextFocusID @ 0x066b34: neighbors i8[+1..+4]
-    // Verified 1:1 with worldmap_focus.pngi.jpg (52 rects): WORLDMAPBASE[+5..+8] == (anchorX, anchorY) on 480x320 worldmap.png
+    // 1:1 WORLDMAP_GetNextFocusID @ 0x066b34: r[0]=targetMapId, r[1..4]=i8 neighbors[U,D,L,R], u16(r+5)=x, u16(r+7)=y
     WorldMapNodeInfo info;
     const GameTable* t = table(TableId::WORLDMAPBASE);
     if (!t || nodeId >= t->rowCount || t->rowSize < 9) return info;
     const uint8_t* r = t->data.data() + static_cast<size_t>(nodeId) * t->rowSize;
     info.nodeId = nodeId;
-    info.flags = r[0];
+    info.targetMapId = static_cast<int16_t>(r[0]);
     for (int d = 0; d < 4; ++d) {
         info.neighbors[static_cast<size_t>(d)] = static_cast<int8_t>(r[1 + d]);
     }
-    info.x = static_cast<int16_t>(r[5]);
-    info.y = static_cast<int16_t>(r[6]);
-    info.targetMapId = static_cast<int16_t>(readU16LE(r + 7));
+    info.x = static_cast<int16_t>(readU16LE(r + 5));
+    info.y = static_cast<int16_t>(readU16LE(r + 7));
     if (info.targetMapId >= 0 && static_cast<size_t>(info.targetMapId) < mapInfos_.size()) {
         info.name = mapInfos_[static_cast<size_t>(info.targetMapId)].name;
     }

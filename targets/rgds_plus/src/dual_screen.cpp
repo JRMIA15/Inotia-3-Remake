@@ -108,6 +108,51 @@ void blitRgbaBilinearToXrgb(const uint8_t* rgba, int srcW,
     }
 }
 
+inline void blitRgba2xSmoothToXrgb(const uint8_t* rgba, int srcW, int srcH,
+                                   uint8_t* dstBase, uint32_t dstPitch, int dstW, int dstH,
+                                   int dstX, int dstY) {
+    if (!rgba || !dstBase || dstX < 0 || dstY < 0) return;
+    const int outW = std::min(srcW * 2, dstW - dstX);
+    const int outH = std::min(srcH * 2, dstH - dstY);
+    if (outW <= 0 || outH <= 0) return;
+    auto blend31 = [](uint32_t a, uint32_t b) -> uint32_t {
+        return (a * 3u + b + 2u) >> 2;
+    };
+    auto pack = [](uint32_t r, uint32_t g, uint32_t b) -> uint32_t {
+        return 0xff000000u | (r << 16) | (g << 8) | b;
+    };
+    for (int sy = 0; sy < srcH && sy * 2 < outH; ++sy) {
+        const int sy2 = std::min(srcH - 1, sy + 1);
+        const uint8_t* r0 = rgba + static_cast<size_t>(sy * srcW) * 4u;
+        const uint8_t* r1 = rgba + static_cast<size_t>(sy2 * srcW) * 4u;
+        uint32_t* d0 = reinterpret_cast<uint32_t*>(dstBase + static_cast<size_t>(dstY + sy * 2) * dstPitch) + dstX;
+        uint32_t* d1 = (sy * 2 + 1 < outH)
+            ? (reinterpret_cast<uint32_t*>(dstBase + static_cast<size_t>(dstY + sy * 2 + 1) * dstPitch) + dstX)
+            : nullptr;
+        for (int sx = 0; sx < srcW && sx * 2 < outW; ++sx) {
+            const int sx2 = std::min(srcW - 1, sx + 1);
+            const uint8_t* p00 = r0 + sx * 4;
+            const uint8_t* p10 = r0 + sx2 * 4;
+            const uint8_t* p01 = r1 + sx * 4;
+            const uint8_t* p11 = r1 + sx2 * 4;
+            const uint32_t r_00 = p00[0], g_00 = p00[1], b_00 = p00[2];
+            const uint32_t r_a = blend31(r_00, p10[0]), g_a = blend31(g_00, p10[1]), b_a = blend31(b_00, p10[2]);
+            d0[sx * 2] = pack(r_00, g_00, b_00);
+            if (sx * 2 + 1 < outW) d0[sx * 2 + 1] = pack(r_a, g_a, b_a);
+            if (d1) {
+                const uint32_t r_b = blend31(r_00, p01[0]), g_b = blend31(g_00, p01[1]), b_b = blend31(b_00, p01[2]);
+                d1[sx * 2] = pack(r_b, g_b, b_b);
+                if (sx * 2 + 1 < outW) {
+                    const uint32_t r_c = (r_00 * 9u + p10[0] * 3u + p01[0] * 3u + p11[0] + 8u) >> 4;
+                    const uint32_t g_c = (g_00 * 9u + p10[1] * 3u + p01[1] * 3u + p11[1] + 8u) >> 4;
+                    const uint32_t b_c = (b_00 * 9u + p10[2] * 3u + p01[2] * 3u + p11[2] + 8u) >> 4;
+                    d1[sx * 2 + 1] = pack(r_c, g_c, b_c);
+                }
+            }
+        }
+    }
+}
+
 inline void convertRgbaRowToXrgb(const uint8_t* srow, uint32_t* dst, int count) {
     int x = 0;
 #if defined(__aarch64__)
@@ -671,8 +716,12 @@ void DualScreen::drainDrmFlipEvents(int timeoutMs) {
 
 bool DualScreen::waitPanelFlip(DrmPanel& panel, int maxWaitMs) {
     if (drmFd_ < 0 || !panel.flipPending) return true;
-    for (int waited = 0; panel.flipPending && waited < maxWaitMs; waited += 4) {
-        drainDrmFlipEvents(4);
+    const uint32_t startMs = SDL_GetTicks();
+    while (panel.flipPending) {
+        const uint32_t elapsed = SDL_GetTicks() - startMs;
+        if (elapsed >= static_cast<uint32_t>(std::max(0, maxWaitMs))) break;
+        const int remain = std::min(4, maxWaitMs - static_cast<int>(elapsed));
+        drainDrmFlipEvents(remain > 0 ? remain : 1);
     }
     return !panel.flipPending;
 }
@@ -687,17 +736,25 @@ void DualScreen::flushPanelToDrm(DrmPanel& panel, SDL_Surface* surf, const uint8
 
     if (directRgba != nullptr) {
         if (panel.bezelDirty[bi]) {
-            paintRpgBezelXrgb(db.map, db.pitch, panel.w, panel.h,
-                              topViewport_.vpX, topViewport_.vpY, topViewport_.vpW, topViewport_.vpH);
+            if (topViewport_.vpX != 0 || topViewport_.vpY != 0 ||
+                topViewport_.vpW != panel.w || topViewport_.vpH != panel.h) {
+                paintRpgBezelXrgb(db.map, db.pitch, panel.w, panel.h,
+                                  topViewport_.vpX, topViewport_.vpY, topViewport_.vpW, topViewport_.vpH);
+            }
             panel.bezelDirty[bi] = false;
         }
-        if (scaleMode_ == GraphicsScaleMode::SmoothFit && !topBilinX0_.empty()) {
+        if (topViewport_.vpW == gameW_ * 2 && topViewport_.vpH == gameH_ * 2) {
+            if (scaleFilter_ == ScaleFilter::SoftSmooth) {
+                blitRgba2xSmoothToXrgb(directRgba, gameW_, gameH_, db.map, db.pitch, panel.w, panel.h,
+                                       topViewport_.vpX, topViewport_.vpY);
+            } else {
+                blitRgba2xToXrgb(directRgba, gameW_, gameH_, db.map, db.pitch, panel.w, panel.h,
+                                 topViewport_.vpX, topViewport_.vpY);
+            }
+        } else if (scaleFilter_ == ScaleFilter::SoftSmooth && !topBilinX0_.empty()) {
             blitRgbaBilinearToXrgb(directRgba, gameW_, db.map, db.pitch, panel.w, panel.h,
                                    topViewport_.vpX, topViewport_.vpY, topBilinX0_, topBilinX1_, topBilinWx_,
                                    topBilinY0_, topBilinY1_, topBilinWy_);
-        } else if (topViewport_.vpW == gameW_ * 2 && topViewport_.vpH == gameH_ * 2) {
-            blitRgba2xToXrgb(directRgba, gameW_, gameH_, db.map, db.pitch, panel.w, panel.h,
-                             topViewport_.vpX, topViewport_.vpY);
         } else {
             blitRgbaLutToXrgb(directRgba, gameW_, db.map, db.pitch, panel.w, panel.h,
                               topViewport_.vpX, topViewport_.vpY, topSrcX_, topSrcY_);
@@ -750,12 +807,15 @@ void DualScreen::flushPanelToDrm(DrmPanel& panel, SDL_Surface* surf, const uint8
     }
     int flipErr = errno;
     if (flipErr == EBUSY) {
-        drainDrmFlipEvents(12);
+        // Wait for the active vblank flip instead of stalling on synchronous SETCRTC
+        waitPanelFlip(panel, 20);
         if (drmIoctl(drmFd_, DRM_IOCTL_MODE_PAGE_FLIP, &flip) == 0) {
             panel.flipPending = true;
             panel.back ^= 1;
             return;
         }
+        // Still busy: drop this frame cleanly so VOP2 never stalls the 60 FPS loop
+        if (errno == EBUSY) return;
         flipErr = errno;
     }
 
@@ -967,13 +1027,15 @@ bool DualScreen::initDrmDualScreen() {
 
         const char* aspEnv = std::getenv("INOTIA3_ASPECT");
         if (aspEnv && std::strcmp(aspEnv, "stretch") == 0) {
-            scaleMode_ = GraphicsScaleMode::FullStretch;
+            viewportPreset_ = ViewportPreset::NativeFull;
         } else if (aspEnv && std::strcmp(aspEnv, "integer") == 0) {
-            scaleMode_ = GraphicsScaleMode::Integer2x;
+            viewportPreset_ = ViewportPreset::Classic32;
         } else if (aspEnv && std::strcmp(aspEnv, "smooth") == 0) {
-            scaleMode_ = GraphicsScaleMode::SmoothFit;
+            viewportPreset_ = ViewportPreset::NativeFull;
+            scaleFilter_ = ScaleFilter::SoftSmooth;
         } else {
-            scaleMode_ = GraphicsScaleMode::CrispFit;
+            viewportPreset_ = ViewportPreset::NativeFull;
+            scaleFilter_ = ScaleFilter::PixelCrisp;
         }
         recomputeTopViewport();
 
@@ -1090,42 +1152,38 @@ void DualScreen::ensureBacklightsAwake(bool) {}
 
 #ifdef __linux__
 void DualScreen::recomputeTopViewport() {
-    int vpX = 0, vpY = 0, vpW = topW_, vpH = topH_;
-    if (gameW_ * 2 == topW_ && gameH_ * 2 == topH_) {
-        // Native 512x384 -> exact 2x fullscreen 1024x768 (zero black bars, zero bezel)
-        vpX = 0;
-        vpY = 0;
-        vpW = topW_;
-        vpH = topH_;
-    } else if (scaleMode_ == GraphicsScaleMode::FullStretch) {
-        vpX = 0;
-        vpY = 0;
-        vpW = topW_;
-        vpH = topH_;
-    } else if (scaleMode_ == GraphicsScaleMode::Integer2x) {
-        int scale = std::max(1, std::min(topW_ / std::max(1, gameW_), topH_ / std::max(1, gameH_)));
+    const int panelW = swapped_ ? botW_ : topW_;
+    const int panelH = swapped_ ? botH_ : topH_;
+    int vpX = 0, vpY = 0, vpW = panelW, vpH = panelH;
+    if (viewportPreset_ == ViewportPreset::Classic32) {
+        const int scale = std::max(1, std::min(panelW / std::max(1, gameW_), panelH / std::max(1, gameH_)));
         vpW = gameW_ * scale;
         vpH = gameH_ * scale;
-        vpX = (topW_ - vpW) / 2;
-        vpY = (topH_ - vpH) / 2;
+        vpX = (panelW - vpW) / 2;
+        vpY = (panelH - vpH) / 2;
+    } else if (gameW_ * 2 == panelW && gameH_ * 2 == panelH) {
+        vpX = 0;
+        vpY = 0;
+        vpW = panelW;
+        vpH = panelH;
     } else {
         vpX = 0;
         vpY = 0;
-        vpW = topW_;
-        vpH = topH_;
+        vpW = panelW;
+        vpH = panelH;
     }
     topViewport_ = GameViewportTransform{vpX, vpY, vpW, vpH, gameW_, gameH_};
 
     buildScaleLut(topViewport_.vpW, topViewport_.vpH, gameW_, gameH_, topSrcX_, topSrcY_);
-    if (scaleMode_ == GraphicsScaleMode::SmoothFit) {
+    if (scaleFilter_ == ScaleFilter::SoftSmooth &&
+        !(topViewport_.vpW == gameW_ * 2 && topViewport_.vpH == gameH_ * 2)) {
         buildBilinearLut(topViewport_.vpW, topViewport_.vpH, gameW_, gameH_,
                          topBilinX0_, topBilinX1_, topBilinWx_,
                          topBilinY0_, topBilinY1_, topBilinWy_);
     }
 
-    DrmPanel& gamePanel = swapped_ ? botPanel_ : topPanel_;
-    gamePanel.bezelDirty[0] = true;
-    gamePanel.bezelDirty[1] = true;
+    topPanel_.bezelDirty[0] = topPanel_.bezelDirty[1] = true;
+    botPanel_.bezelDirty[0] = botPanel_.bezelDirty[1] = true;
 }
 #endif
 
@@ -1141,9 +1199,19 @@ void DualScreen::setGameResolution(int w, int h) {
 #endif
 }
 
-void DualScreen::setGraphicsScaleMode(GraphicsScaleMode mode) {
-    if (scaleMode_ == mode) return;
-    scaleMode_ = mode;
+void DualScreen::setViewportPreset(ViewportPreset preset) {
+    if (viewportPreset_ == preset) return;
+    viewportPreset_ = preset;
+#ifdef __linux__
+    if (drmDual_) {
+        recomputeTopViewport();
+    }
+#endif
+}
+
+void DualScreen::setScaleFilter(ScaleFilter filter) {
+    if (scaleFilter_ == filter) return;
+    scaleFilter_ = filter;
 #ifdef __linux__
     if (drmDual_) {
         recomputeTopViewport();
@@ -1152,14 +1220,20 @@ void DualScreen::setGraphicsScaleMode(GraphicsScaleMode mode) {
 }
 
 void DualScreen::setSwapped(bool swapped) {
-    swapped_ = swapped;
+    if (swapped_ == swapped) return;
 #ifdef __linux__
     if (drmDual_) {
-        DrmPanel& gamePanel = swapped_ ? botPanel_ : topPanel_;
-        gamePanel.bezelDirty[0] = true;
-        gamePanel.bezelDirty[1] = true;
+        // Wait for BOTH CRTCs to retire any pending flip before changing ownership
+        waitPanelFlip(topPanel_, 32);
+        waitPanelFlip(botPanel_, 32);
+        swapped_ = swapped;
+        topPanel_.bezelDirty[0] = topPanel_.bezelDirty[1] = true;
+        botPanel_.bezelDirty[0] = botPanel_.bezelDirty[1] = true;
+        recomputeTopViewport();
+        return;
     }
 #endif
+    swapped_ = swapped;
 }
 
 void DualScreen::beginFrame(bool clearTop, bool clearBot) {
@@ -1207,16 +1281,20 @@ bool DualScreen::canPresentBottom() {
     return true;
 }
 
-void DualScreen::presentBottom() {
+void DualScreen::presentBottom(bool waitIfBusy) {
 #ifdef __linux__
     if (drmDual_) {
         drainDrmFlipEvents(0);
         DrmPanel& p = swapped_ ? topPanel_ : botPanel_;
-        waitPanelFlip(p, 20);
+        if (p.flipPending) {
+            if (!waitIfBusy) return;
+            waitPanelFlip(p, 24);
+        }
         flushPanelToDrm(p, botSurf_, nullptr, swapped_ ? 1u : 2u, nullptr);
         return;
     }
 #endif
+    (void)waitIfBusy;
 }
 
 void DualScreen::present(bool topDirty, bool botDirty, const uint8_t* directTopRgba,

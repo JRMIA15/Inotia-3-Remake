@@ -196,8 +196,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_inotia3_engine_NativeEngine_nativeOnS
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_inotia3_engine_NativeEngine_nativeOnSurfaceChanged(JNIEnv*, jobject,
-                                                            jint w, jint h, jint sl, jint st, jint sr, jint sb) {
-    try { gEngine.onSurfaceChanged(w, h, sl, st, sr, sb); } catch (const std::exception& ex) { LOGE("onSurfaceChanged: %s", ex.what()); } catch (...) {}
+                                                            jint w, jint h, jint sl, jint st, jint sr, jint sb, jfloat density) {
+    try { gEngine.onSurfaceChanged(w, h, sl, st, sr, sb, density); } catch (const std::exception& ex) { LOGE("onSurfaceChanged: %s", ex.what()); } catch (...) {}
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_inotia3_engine_NativeEngine_nativeOnContextLost(JNIEnv*, jobject) {

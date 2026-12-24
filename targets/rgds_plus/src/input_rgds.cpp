@@ -63,114 +63,124 @@ bool probeTouchscreenFd(int fd, bool& outUsesMt, int& minX, int& maxX, int& minY
 } // namespace
 
 void InputRgds::openEvdevTouchscreen() {
-    if (evdevFd_ >= 0) return;
-
-    const char* envTouch = std::getenv("BANANA_TOUCH");
-    if (envTouch && envTouch[0] != '\0' && std::strncmp(envTouch, "/dev/input/", 11) == 0) {
-        int fd = open(envTouch, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd >= 0) {
-            std::string devName;
-            if (probeTouchscreenFd(fd, evUsesMt_, evMinX_, evMaxX_, evMinY_, evMaxY_, devName)) {
-                evdevFd_ = fd;
-                std::cout << "[Input] Evdev touch opened (env): " << envTouch << " (" << devName << ")"
-                          << " X=[" << evMinX_ << ".." << evMaxX_ << "] Y=[" << evMinY_ << ".." << evMaxY_ << "]\n";
-                return;
-            }
-            close(fd);
-        }
-    }
-
-    for (int i = 0; i < 16; ++i) {
-        std::string path = "/dev/input/event" + std::to_string(i);
-        int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) continue;
+    auto tryOpen = [](const char* path, EvTouchDev& dev, bool isTop) -> bool {
+        if (dev.fd >= 0 || !path || path[0] == '\0' || std::strncmp(path, "/dev/input/", 11) != 0) return false;
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return false;
         std::string devName;
-        if (probeTouchscreenFd(fd, evUsesMt_, evMinX_, evMaxX_, evMinY_, evMaxY_, devName)) {
-            evdevFd_ = fd;
-            std::cout << "[Input] Evdev touch opened: " << path << " (" << devName << ")"
-                      << " X=[" << evMinX_ << ".." << evMaxX_ << "] Y=[" << evMinY_ << ".." << evMaxY_ << "]\n";
-            return;
+        if (probeTouchscreenFd(fd, dev.usesMt, dev.minX, dev.maxX, dev.minY, dev.maxY, devName)) {
+            dev.fd = fd;
+            dev.isPhysicalTop = isTop;
+            std::cout << "[Input] Evdev touch opened (" << (isTop ? "TOP" : "BOT") << "): " << path
+                      << " (" << devName << ") X=[" << dev.minX << ".." << dev.maxX
+                      << "] Y=[" << dev.minY << ".." << dev.maxY << "]\n";
+            return true;
         }
         close(fd);
+        return false;
+    };
+
+    if (const char* envTouch = std::getenv("BANANA_TOUCH")) {
+        tryOpen(envTouch, evBot_, false);
     }
-    std::cout << "[Input] Warning: no evdev touchscreen found under /dev/input/event*\n";
+    if (const char* envTop = std::getenv("BANANA_TOP_TOUCH")) {
+        tryOpen(envTop, evTop_, true);
+    }
+
+    for (int i = 0; i < 16 && (evBot_.fd < 0 || evTop_.fd < 0); ++i) {
+        std::string path = "/dev/input/event" + std::to_string(i);
+        if (evBot_.fd < 0) {
+            if (tryOpen(path.c_str(), evBot_, false)) continue;
+        }
+        if (evTop_.fd < 0) {
+            tryOpen(path.c_str(), evTop_, true);
+        }
+    }
+    if (evBot_.fd < 0 && evTop_.fd < 0) {
+        std::cout << "[Input] Warning: no evdev touchscreen found under /dev/input/event*\n";
+    }
 }
 
-void InputRgds::pollEvdevTouch(InputState& state) {
-    if (evdevFd_ < 0) return;
+void InputRgds::pollEvdevDev(EvTouchDev& dev, InputState& state) {
+    if (dev.fd < 0) return;
 
     struct input_event ev{};
     bool changed = false;
     bool sawDown = false;
     bool sawUp = false;
     for (int evCount = 0; evCount < 64; ++evCount) {
-        ssize_t n = read(evdevFd_, &ev, sizeof(ev));
+        ssize_t n = read(dev.fd, &ev, sizeof(ev));
         if (n < static_cast<ssize_t>(sizeof(ev))) break;
 
         if (ev.type == EV_ABS) {
-            if (evUsesMt_) {
+            if (dev.usesMt) {
                 if (ev.code == ABS_MT_SLOT) {
-                    evSlot_ = ev.value;
+                    dev.slot = ev.value;
                 } else if (ev.code == ABS_MT_TRACKING_ID) {
-                    if (ev.value != -1 && evActiveSlot_ < 0) {
-                        evActiveSlot_ = evSlot_;
-                        if (!evTouchDown_) sawDown = true;
-                        evTouchDown_ = true;
+                    if (ev.value != -1 && dev.activeSlot < 0) {
+                        dev.activeSlot = dev.slot;
+                        if (!dev.touchDown) sawDown = true;
+                        dev.touchDown = true;
                         changed = true;
-                    } else if (ev.value == -1 && evSlot_ == evActiveSlot_) {
-                        evActiveSlot_ = -1;
-                        if (evTouchDown_) sawUp = true;
-                        evTouchDown_ = false;
+                    } else if (ev.value == -1 && dev.slot == dev.activeSlot) {
+                        dev.activeSlot = -1;
+                        if (dev.touchDown) sawUp = true;
+                        dev.touchDown = false;
                         changed = true;
                     }
-                } else if (evSlot_ == evActiveSlot_ || (evActiveSlot_ < 0 && evSlot_ == 0)) {
+                } else if (dev.slot == dev.activeSlot || (dev.activeSlot < 0 && dev.slot == 0)) {
                     if (ev.code == ABS_MT_POSITION_X) {
-                        evRawX_ = ev.value;
-                        evHasPos_ = true;
+                        dev.rawX = ev.value;
+                        dev.hasPos = true;
                         changed = true;
                     } else if (ev.code == ABS_MT_POSITION_Y) {
-                        evRawY_ = ev.value;
-                        evHasPos_ = true;
+                        dev.rawY = ev.value;
+                        dev.hasPos = true;
                         changed = true;
                     }
                 }
             } else {
                 if (ev.code == ABS_X) {
-                    evRawX_ = ev.value;
-                    evHasPos_ = true;
+                    dev.rawX = ev.value;
+                    dev.hasPos = true;
                     changed = true;
                 } else if (ev.code == ABS_Y) {
-                    evRawY_ = ev.value;
-                    evHasPos_ = true;
+                    dev.rawY = ev.value;
+                    dev.hasPos = true;
                     changed = true;
                 }
             }
         } else if (ev.type == EV_KEY && ev.code == BTN_TOUCH) {
             bool down = (ev.value != 0);
-            if (down && !evTouchDown_) sawDown = true;
-            if (!down && evTouchDown_) sawUp = true;
-            evTouchDown_ = down;
+            if (down && !dev.touchDown) sawDown = true;
+            if (!down && dev.touchDown) sawUp = true;
+            dev.touchDown = down;
             changed = true;
         }
     }
 
-    if (changed) {
-        if (evHasPos_) {
-            int spanX = std::max(1, evMaxX_ - evMinX_);
-            int spanY = std::max(1, evMaxY_ - evMinY_);
-            state.touchX = std::clamp(((evRawX_ - evMinX_) * (DualScreen::kScreenW - 1)) / spanX,
+    // Populate held touch coordinates even when no new events arrived this frame (fixes dropped hold!)
+    if (changed || dev.touchDown) {
+        if (dev.hasPos) {
+            int spanX = std::max(1, dev.maxX - dev.minX);
+            int spanY = std::max(1, dev.maxY - dev.minY);
+            state.touchX = std::clamp(((dev.rawX - dev.minX) * (DualScreen::kScreenW - 1)) / spanX,
                                       0, DualScreen::kScreenW - 1);
-            state.touchY = std::clamp(((evRawY_ - evMinY_) * (DualScreen::kScreenH - 1)) / spanY,
+            state.touchY = std::clamp(((dev.rawY - dev.minY) * (DualScreen::kScreenH - 1)) / spanY,
                                       0, DualScreen::kScreenH - 1);
         }
-        state.touchDown = evTouchDown_;
-        if (sawDown) {
-            state.touchJustPressed = true;
-        }
-        if (sawUp && (evPrevTouchDown_ || sawDown)) {
-            state.touchJustReleased = true;
-        }
-        evPrevTouchDown_ = evTouchDown_;
+        state.touchDown = dev.touchDown;
+        state.touchFromPhysicalTop = dev.isPhysicalTop;
+        if (sawDown) state.touchJustPressed = true;
+        if (sawUp && (dev.prevTouchDown || sawDown)) state.touchJustReleased = true;
+        dev.prevTouchDown = dev.touchDown;
+    }
+}
+
+void InputRgds::pollEvdevTouch(InputState& state) {
+    pollEvdevDev(evBot_, state);
+    if (!state.touchDown && !state.touchJustPressed && !state.touchJustReleased) {
+        pollEvdevDev(evTop_, state);
     }
 }
 #endif
@@ -228,9 +238,13 @@ void InputRgds::shutdown() {
         rawJoy_ = nullptr;
     }
 #ifdef __linux__
-    if (evdevFd_ >= 0) {
-        close(evdevFd_);
-        evdevFd_ = -1;
+    if (evBot_.fd >= 0) {
+        close(evBot_.fd);
+        evBot_.fd = -1;
+    }
+    if (evTop_.fd >= 0) {
+        close(evTop_.fd);
+        evTop_.fd = -1;
     }
 #endif
 }
@@ -401,8 +415,21 @@ void InputRgds::poll(const DualScreen& screen, InputState& state) {
         y = y || (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_Y) != 0);
         l1 = l1 || (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0);
         r1 = r1 || (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0);
-        l2 = l2 || (SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000);
-        r2 = r2 || (SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000);
+        // Trigger hysteresis (press > 12000, release < 6000) + unbound raw-button fallback for BananaOS
+        const auto bindL2 = SDL_GameControllerGetBindForAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+        const auto bindR2 = SDL_GameControllerGetBindForAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+        if (bindL2.bindType != SDL_CONTROLLER_BINDTYPE_NONE) {
+            const int lv = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
+            l2 = l2 || (prevL2_ ? (lv > 6000) : (lv > 12000));
+        } else if (SDL_Joystick* j = SDL_GameControllerGetJoystick(controller_)) {
+            if (SDL_JoystickNumButtons(j) > 6) l2 = l2 || (SDL_JoystickGetButton(j, 6) != 0);
+        }
+        if (bindR2.bindType != SDL_CONTROLLER_BINDTYPE_NONE) {
+            const int rv = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+            r2 = r2 || (prevR2_ ? (rv > 6000) : (rv > 12000));
+        } else if (SDL_Joystick* j = SDL_GameControllerGetJoystick(controller_)) {
+            if (SDL_JoystickNumButtons(j) > 7) r2 = r2 || (SDL_JoystickGetButton(j, 7) != 0);
+        }
         start = start || (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_START) != 0);
         select = select || (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_BACK) != 0);
     } else if (rawJoy_) {
@@ -433,8 +460,11 @@ void InputRgds::poll(const DualScreen& screen, InputState& state) {
         y = y || jBtn(3);
         l1 = l1 || jBtn(4);
         r1 = r1 || jBtn(5);
-        l2 = l2 || jBtn(6) || (numAxes > 2 && SDL_JoystickGetAxis(rawJoy_, 2) > 8000);
-        r2 = r2 || jBtn(7) || (numAxes > 5 && SDL_JoystickGetAxis(rawJoy_, 5) > 8000);
+        // Only treat axes 4 & 5 as analog triggers on 6+ axis pads (avoids Right Stick X axis-2 collision!)
+        const int trigL = (numAxes >= 6) ? SDL_JoystickGetAxis(rawJoy_, 4) : -32768;
+        const int trigR = (numAxes >= 6) ? SDL_JoystickGetAxis(rawJoy_, 5) : -32768;
+        l2 = l2 || jBtn(6) || (numAxes >= 6 && (prevL2_ ? (trigL > 6000) : (trigL > 12000)));
+        r2 = r2 || jBtn(7) || (numAxes >= 6 && (prevR2_ ? (trigR > 6000) : (trigR > 12000)));
         select = select || jBtn(8);
         start = start || jBtn(9);
     }

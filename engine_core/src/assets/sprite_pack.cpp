@@ -272,7 +272,8 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
                                          const CostumeSelection* costume,
                                          bool entityFlipH,
                                          int frameDx,
-                                         int frameDy) const {
+                                         int frameDy,
+                                         bool negateFrameDxOnFlip) const {
     if (counts[2] == 0) return false;
     uint32_t chunkIdx = static_cast<uint32_t>(counts[0]) + static_cast<uint32_t>(counts[1]) +
                         (frameIdxOffset % counts[2]);
@@ -288,19 +289,30 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
     out.isAdditive = false;
     out.rgba.assign(static_cast<size_t>(canvasW) * static_cast<size_t>(canvasH) * 4u, 0);
 
-    const int effFrameDx = frameDx; // 1:1 CHAR_DrawEx @0x077d20: aniFrame->dx is not negated on flip
+    // 1:1 CHAR_DrawEx @0x077d20 vs SNASYS_DrawAnimationEx @0x0a5d06: effects negate dx when flipped
+    const int effFrameDx = (negateFrameDxOnFlip && entityFlipH) ? -frameDx : frameDx;
     bool drawnAny = false;
+    bool allScreenBlend = true;
     for (uint8_t i = 0; i < partCount; ++i) {
         const uint8_t* p = chunk.data() + 1u + static_cast<size_t>(i) * 10u;
         uint8_t fl = p[0];
         int angleDeg = static_cast<int>(p[1]) * 10;
         if (entityFlipH && angleDeg != 0) angleDeg = 360 - angleDeg;
+        // 1:1 SNAFRAME_Create @0x09ffe2 / FRAMELAYER_DrawEx @0x09ff04:
+        // p[2] = opacity (0..99), p[9]&0x1F = scale*10%, p[9]&0xE0 = blend (0x80 Screen, 0x40 Multiply, 0x20 HardLight)
+        uint32_t alphaPct = static_cast<uint32_t>(p[2]);
+        if (alphaPct == 0u) continue;
+        if (alphaPct > 100u) alphaPct = 100u;
         int16_t ox = readI16(p + 5);
         int16_t oy = readI16(p + 7);
-        const bool partAdditive = (p[9] & 0x80u) != 0u;
-        if (partAdditive) out.isAdditive = true;
-        uint32_t alphaPct = static_cast<uint32_t>(p[9] & 0x1Fu) * 10u;
-        if (alphaPct == 0u || alphaPct > 100u) alphaPct = 100u;
+        const uint8_t blendBits = p[9] & 0xE0u;
+        const bool partScreen = (blendBits == 0x80u);
+        const bool partMultiply = (blendBits == 0x40u);
+        const bool partHardLight = (blendBits == 0x20u);
+        if (!partScreen) allScreenBlend = false;
+        uint32_t scalePct = static_cast<uint32_t>(p[9] & 0x1Fu) * 10u;
+        if (scalePct == 0u) scalePct = 100u;
+        const float partScale = static_cast<float>(scalePct) / 100.0f;
 
         uint16_t bmpId = 0;
         int16_t slotPalId = -1;
@@ -340,7 +352,7 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
             if (sa == 0) return;
             size_t doff = (static_cast<size_t>(dy) * canvasW + dx) * 4u;
             uint8_t da = out.rgba[doff + 3u];
-            if (partAdditive) {
+            if (partScreen) {
                 uint32_t sr = (static_cast<uint32_t>(sp[0]) * sa) / 255u;
                 uint32_t sg = (static_cast<uint32_t>(sp[1]) * sa) / 255u;
                 uint32_t sb = (static_cast<uint32_t>(sp[2]) * sa) / 255u;
@@ -349,6 +361,22 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
                 out.rgba[doff + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff + 1] + sg));
                 out.rgba[doff + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff + 2] + sb));
                 out.rgba[doff + 3] = std::max(da, sa);
+            } else if (partMultiply && da > 0u) {
+                uint32_t mr = (static_cast<uint32_t>(out.rgba[doff]) * sp[0]) / 255u;
+                uint32_t mg = (static_cast<uint32_t>(out.rgba[doff + 1]) * sp[1]) / 255u;
+                uint32_t mb = (static_cast<uint32_t>(out.rgba[doff + 2]) * sp[2]) / 255u;
+                uint32_t inv = 255u - sa;
+                out.rgba[doff]     = static_cast<uint8_t>((mr * sa + out.rgba[doff] * inv) / 255u);
+                out.rgba[doff + 1] = static_cast<uint8_t>((mg * sa + out.rgba[doff + 1] * inv) / 255u);
+                out.rgba[doff + 2] = static_cast<uint8_t>((mb * sa + out.rgba[doff + 2] * inv) / 255u);
+            } else if (partHardLight && da > 0u) {
+                auto hl = [](uint32_t d, uint32_t s) -> uint32_t {
+                    return (s < 128u) ? ((2u * d * s) / 255u) : (255u - (2u * (255u - d) * (255u - s)) / 255u);
+                };
+                uint32_t inv = 255u - sa;
+                out.rgba[doff]     = static_cast<uint8_t>((hl(out.rgba[doff], sp[0]) * sa + out.rgba[doff] * inv) / 255u);
+                out.rgba[doff + 1] = static_cast<uint8_t>((hl(out.rgba[doff + 1], sp[1]) * sa + out.rgba[doff + 1] * inv) / 255u);
+                out.rgba[doff + 2] = static_cast<uint8_t>((hl(out.rgba[doff + 2], sp[2]) * sa + out.rgba[doff + 2] * inv) / 255u);
             } else if (sa == 255u || da == 0u) {
                 out.rgba[doff]     = sp[0];
                 out.rgba[doff + 1] = sp[1];
@@ -364,7 +392,7 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
             drawnAny = true;
         };
 
-        if (angleDeg == 0) {
+        if (angleDeg == 0 && scalePct == 100u) {
             // 1:1 SPR_DrawFlip @0x0a0b76..0x0a0b90
             int drawX = cx - (partFlipH ? (part.width - 1 - part.anchorX) : part.anchorX);
             int drawY = cy - (partFlipV ? (part.height - 1 - part.anchorY) : part.anchorY);
@@ -381,9 +409,9 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
             }
         } else {
             const float rad = static_cast<float>(angleDeg) * 3.14159265f / 180.0f;
-            const float cs = std::cos(rad);
-            const float sn = std::sin(rad);
-            const int rSpan = std::max(part.width, part.height) + 4;
+            const float cs = std::cos(rad) / partScale;
+            const float sn = std::sin(rad) / partScale;
+            const int rSpan = static_cast<int>(std::ceil(std::max(part.width, part.height) * partScale)) + 4;
             for (int oyPx = -rSpan; oyPx <= rSpan; ++oyPx) {
                 int dy = cy + oyPx;
                 if (dy < 0 || dy >= canvasH) continue;
@@ -400,6 +428,8 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
             }
         }
     }
+    // Only mark the whole composite frame additive if every drawn part uses Screen (0x80).
+    out.isAdditive = drawnAny && allScreenBlend;
     return drawnAny;
 }
 
@@ -409,7 +439,8 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
                                          int footX, int footY,
                                          const CostumeSelection* costume,
                                          bool entityFlipH,
-                                         bool isGlobalChunkIdx) const {
+                                         bool isGlobalChunkIdx,
+                                         bool negateFrameDxOnFlip) const {
     if (counts[2] == 0) return false;
     const uint32_t base2 = static_cast<uint32_t>(counts[0]) + counts[1];
     const uint32_t base3 = base2 + counts[2];
@@ -420,7 +451,7 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
                 animChunk = animIdxOffset;
             } else if (animIdxOffset >= base2 && animIdxOffset < base3) {
                 return decodeCompositeFrame(animIdxOffset - base2, out, canvasW, canvasH, footX, footY,
-                                            externalPal, costume, entityFlipH, 0, 0);
+                                            externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip);
             }
         }
         std::vector<uint8_t> chunk;
@@ -437,7 +468,7 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
                 bool effFlipH = entityFlipH ^ ((frameFlags & 0x40u) != 0u);
                 if (compChunkIdx >= base2 && compChunkIdx < base3) {
                     if (decodeCompositeFrame(compChunkIdx - base2, out, canvasW, canvasH, footX, footY,
-                                             externalPal, costume, effFlipH, frameDx, frameDy)) {
+                                             externalPal, costume, effFlipH, frameDx, frameDy, negateFrameDxOnFlip)) {
                         return true;
                     }
                 }
@@ -446,10 +477,10 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
     }
     if (isGlobalChunkIdx && animIdxOffset >= base2 && animIdxOffset < base3) {
         return decodeCompositeFrame(animIdxOffset - base2, out, canvasW, canvasH, footX, footY,
-                                    externalPal, costume, entityFlipH, 0, 0);
+                                    externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip);
     }
     return decodeCompositeFrame(animIdxOffset % counts[2], out, canvasW, canvasH, footX, footY,
-                                externalPal, costume, entityFlipH, 0, 0);
+                                externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip);
 }
 
 uint32_t RawSpritePack::animationFrameCount(uint32_t animIdxOffset, bool isGlobalChunkIdx) const {
@@ -643,13 +674,13 @@ bool SpritePack::decodeEffectChunk(uint16_t globalChunkIdx, uint32_t stepIdx, Rg
     const uint32_t base3 = static_cast<uint32_t>(pack.counts[0]) + pack.counts[1] + pack.counts[2];
     if (globalChunkIdx >= base3 && globalChunkIdx < base3 + pack.counts[3]) {
         return pack.decodeAnimationFrame(globalChunkIdx, stepIdx, out, pal.empty() ? nullptr : &pal,
-                                         192, 192, 96, 112, nullptr, flipH, true);
+                                         320, 320, 160, 192, nullptr, flipH, true, true);
     }
     if (globalChunkIdx < pack.counts[0]) {
         return pack.decodeBitmapRgba(globalChunkIdx, pal.empty() ? nullptr : &pal, out);
     }
     return pack.decodeAnimationFrame(globalChunkIdx, stepIdx, out, pal.empty() ? nullptr : &pal,
-                                     192, 192, 96, 112, nullptr, flipH, false);
+                                     320, 320, 160, 192, nullptr, flipH, false, true);
 }
 
 uint32_t SpritePack::effectFrameCount(uint16_t globalChunkIdx, uint8_t packId) const {

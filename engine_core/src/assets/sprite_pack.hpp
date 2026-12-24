@@ -75,14 +75,16 @@ struct RawSpritePack {
                               const CostumeSelection* costume = nullptr,
                               bool entityFlipH = false,
                               int frameDx = 0,
-                              int frameDy = 0) const;
+                              int frameDy = 0,
+                              bool negateFrameDxOnFlip = false) const;
     bool decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepIdx, RgbaImage& out,
                               const std::vector<uint16_t>* externalPal = nullptr,
                               int canvasW = 56, int canvasH = 64,
                               int footX = 28, int footY = 54,
                               const CostumeSelection* costume = nullptr,
                               bool entityFlipH = false,
-                              bool isGlobalChunkIdx = false) const;
+                              bool isGlobalChunkIdx = false,
+                              bool negateFrameDxOnFlip = false) const;
     uint32_t animationFrameCount(uint32_t animIdxOffset, bool isGlobalChunkIdx = false) const;
     bool decodeFirstValidBitmap(RgbaImage& out, uint32_t startIdx = 0) const;
 };

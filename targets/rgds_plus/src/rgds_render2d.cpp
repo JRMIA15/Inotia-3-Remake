@@ -45,6 +45,11 @@ native::TextureHandle RgdsRender2D::createTexture(int w, int h, const uint8_t* r
     t.w = w; t.h = h;
     size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
     t.rgba.assign(rgba, rgba + bytes);
+    bool allOpaque = true;
+    for (size_t i = 3; i < bytes; i += 4u) {
+        if (t.rgba[i] != 255u) { allOpaque = false; break; }
+    }
+    t.opaque = allOpaque;
     textures_[id] = std::move(t);
     return id;
 }
@@ -58,8 +63,8 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
     auto it = textures_.find(tex);
     if (it == textures_.end() || dst.w <= 0 || dst.h <= 0 || src.w <= 0 || src.h <= 0) return;
     const Tex& t = it->second;
-    const int dstX = static_cast<int>(dst.x);
-    const int dstY = static_cast<int>(dst.y);
+    const int dstX = static_cast<int>(std::floor(dst.x));
+    const int dstY = static_cast<int>(std::floor(dst.y));
     const int dstW = std::max(1, static_cast<int>(dst.w));
     const int dstH = std::max(1, static_cast<int>(dst.h));
     const int srcX = static_cast<int>(src.x);
@@ -79,14 +84,23 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
     if (!flipH && !additive && whiteTint && srcW == dstW && srcH == dstH) {
         const int offX = srcX - dstX;
         const int offY = srcY - dstY;
+        const int rx0 = std::max(x0, -offX);
+        const int rx1 = std::min(x1, t.w - offX);
+        if (rx0 >= rx1) return;
+        const size_t copyBytes = static_cast<size_t>(rx1 - rx0) * 4u;
         for (int y = y0; y < y1; ++y) {
             const int sy = y + offY;
             if (sy < 0 || sy >= t.h) continue;
             const uint8_t* srcRow = &t.rgba[static_cast<size_t>(sy) * t.w * 4u];
             uint8_t* dstRow = &fb_[static_cast<size_t>(y) * w_ * 4u];
-            for (int x = x0; x < x1; ++x) {
+            if (t.opaque) {
+                std::memcpy(dstRow + static_cast<size_t>(rx0) * 4u,
+                            srcRow + static_cast<size_t>(rx0 + offX) * 4u,
+                            copyBytes);
+                continue;
+            }
+            for (int x = rx0; x < rx1; ++x) {
                 const int sx = x + offX;
-                if (sx < 0 || sx >= t.w) continue;
                 const uint8_t* sp = srcRow + static_cast<size_t>(sx) * 4u;
                 const uint8_t sa = sp[3];
                 if (sa == 0) continue;
@@ -111,6 +125,46 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
     const int32_t du = static_cast<int32_t>(std::lround((src.w * 65536.0f) / static_cast<float>(dstW)));
     const int32_t dv = static_cast<int32_t>(std::lround((src.h * 65536.0f) / static_cast<float>(dstH)));
     int32_t vFixed = (y0 - dstY) * dv + srcYFixed;
+
+    // Ultra-fast opaque scaled ground blit (scanline dedup cuts 37.5% work on 320x240 -> 512x384!)
+    if (!flipH && !additive && whiteTint && t.opaque) {
+        const int32_t uStart = srcXFixed + (x0 - dstX) * du;
+        const int maxSy = t.h - 1;
+        const int maxSx = t.w - 1;
+        const size_t copyBytes = static_cast<size_t>(x1 - x0) * 4u;
+        int prevSy = -1;
+        const uint32_t* prevDstRow = nullptr;
+        for (int y = y0; y < y1; ++y, vFixed += dv) {
+            int sy = vFixed >> 16;
+            if (sy < 0) sy = 0; else if (sy > maxSy) sy = maxSy;
+            uint32_t* dstRow32 = reinterpret_cast<uint32_t*>(&fb_[static_cast<size_t>(y) * w_ * 4u]);
+            if (sy == prevSy && prevDstRow != nullptr) {
+                std::memcpy(dstRow32 + x0, prevDstRow + x0, copyBytes);
+                continue;
+            }
+            const uint32_t* srcRow32 = reinterpret_cast<const uint32_t*>(&t.rgba[static_cast<size_t>(sy) * t.w * 4u]);
+            int32_t uFixed = uStart;
+            if (du == 32768 && uStart >= 0 && (uStart + (x1 - x0) * du) < (t.w << 16)) {
+                // Exact 2x horizontal zoom fast loop
+                int x = x0;
+                for (; x + 1 < x1; x += 2, uFixed += 65536) {
+                    const uint32_t px = srcRow32[uFixed >> 16];
+                    dstRow32[x] = px;
+                    dstRow32[x + 1] = px;
+                }
+                if (x < x1) dstRow32[x] = srcRow32[uFixed >> 16];
+            } else {
+                for (int x = x0; x < x1; ++x, uFixed += du) {
+                    int sx = uFixed >> 16;
+                    if (sx < 0) sx = 0; else if (sx > maxSx) sx = maxSx;
+                    dstRow32[x] = srcRow32[sx];
+                }
+            }
+            prevSy = sy;
+            prevDstRow = dstRow32;
+        }
+        return;
+    }
 
     // Ultra-fast unflipped untinted non-additive path (eliminates blendPixel/clamp overhead on ground layer)
     if (!flipH && !additive && whiteTint) {

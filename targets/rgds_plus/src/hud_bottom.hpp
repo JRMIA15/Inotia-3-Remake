@@ -56,7 +56,9 @@ struct BottomHudAction {
     bool skipCutscene = false;
     bool advanceDialog = false;
 
-    int setGraphicsScale = -1; // 0..3
+    int setGraphicsScale = -1; // 0=NativeFull, 1=CloseZoom, 2=Classic32
+    int setScaleFilter = -1;   // 0=PixelCrisp, 1=SoftSmooth
+    bool toggleShowFps = false;
     bool swapScreens = false;
     bool openHelpGuide = false;
     bool cycleLanguage = false;
@@ -112,7 +114,9 @@ public:
                 bool inPauseMenu = false,
                 bool screensSwapped = false,
                 int graphicsScaleMode = 0,
-                int languageId = 0) const;
+                int languageId = 0,
+                int scaleFilter = 0,
+                bool showFps = false) const;
 
     bool isBindMode() const { return bindMode_; }
     int bindTarget() const { return bindTarget_; }
@@ -179,10 +183,12 @@ private:
     void renderPausePartyTab(SDL_Renderer* ren, const LivePartyState& party, int oy, const UiAssets* uiAssets) const;
     void renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int activeSaveSlot,
                               const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                              int languageId = 0, const LivePartyState* party = nullptr) const;
+                              int languageId = 0, const LivePartyState* party = nullptr,
+                              bool screensSwapped = false, int scaleFilter = 0,
+                              bool showFps = false) const;
     void renderTitleDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
                          const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                         int languageId) const;
+                         int languageId, int scaleFilter = 0) const;
     void renderClassSelectDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
                                const UiAssets* uiAssets) const;
     void renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,

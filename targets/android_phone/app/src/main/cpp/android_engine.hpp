@@ -60,7 +60,7 @@ public:
               const AudioCallbacks& audioCbs, std::string* err = nullptr);
 
     void onSurfaceCreated();
-    void onSurfaceChanged(int w, int h, int safeL, int safeT, int safeR, int safeB);
+    void onSurfaceChanged(int w, int h, int safeL, int safeT, int safeR, int safeB, float density = 2.0f);
     void onContextLost();
     void onDrawFrame();
 
@@ -89,6 +89,7 @@ private:
 
     int screenW_ = 1280, screenH_ = 720;
     int safeL_ = 0, safeT_ = 0, safeR_ = 0, safeB_ = 0;
+    float density_ = 2.0f;
     int viewportMode_ = 0; // 0=Wide Fill, 1=Classic 3:2 Fit
     int ffSpeed_ = 1;
     int activeSaveSlot_ = 0;

@@ -13,30 +13,48 @@ uint32_t nextRng(uint32_t& state) {
 
 } // namespace
 
-bool Inventory::addItem(uint16_t itemId, int count) {
+bool Inventory::addItem(uint16_t itemId, int count, const GameDatabase* db) {
     if (itemId == 0 || count <= 0) return false;
-    for (auto& s : bag) {
-        if (s.itemId == itemId && !s.hasCustomRoll()) {
-            s.count = std::min(999, s.count + count);
-            return true;
+    // 1:1 INVEN_FindSaveSlot @0x8bbb8: stack ONLY stackable items, max 99 per stack
+    const bool stackable = db ? db->isItemStackable(itemId) : true;
+    int remaining = count;
+    if (stackable) {
+        for (auto& s : bag) {
+            if (s.itemId == itemId && !s.hasCustomRoll() && s.count < kMaxStackSize) {
+                const int space = kMaxStackSize - s.count;
+                const int take = std::min(remaining, space);
+                s.count += take;
+                remaining -= take;
+                if (remaining == 0) return true;
+            }
         }
     }
-    if (static_cast<int>(bag.size()) >= kMaxBagSlots) return false;
-    ItemStack st;
-    st.itemId = itemId;
-    st.count = std::min(999, count);
-    bag.push_back(st);
+    const int perSlot = stackable ? kMaxStackSize : 1;
+    const int neededSlots = (remaining + perSlot - 1) / perSlot;
+    if (static_cast<int>(bag.size()) + neededSlots > kMaxBagSlots) {
+        // Fill whatever slots fit only if caller expects partial? Keep atomic on overflow.
+        return false;
+    }
+    while (remaining > 0) {
+        const int take = std::min(remaining, perSlot);
+        ItemStack st;
+        st.itemId = itemId;
+        st.count = take;
+        bag.push_back(st);
+        remaining -= take;
+    }
     return true;
 }
 
-bool Inventory::addItemStack(const ItemStack& st) {
+bool Inventory::addItemStack(const ItemStack& st, const GameDatabase* db) {
     if (st.itemId == 0 || st.count <= 0) return false;
-    if (!st.hasCustomRoll()) {
-        return addItem(st.itemId, st.count);
+    const bool stackable = db ? db->isItemStackable(st.itemId) : false;
+    if (stackable && !st.hasCustomRoll()) {
+        return addItem(st.itemId, st.count, db);
     }
     if (static_cast<int>(bag.size()) >= kMaxBagSlots) return false;
     ItemStack copy = st;
-    copy.count = std::min(999, copy.count);
+    copy.count = stackable ? std::min(kMaxStackSize, copy.count) : 1;
     bag.push_back(copy);
     return true;
 }
@@ -93,54 +111,136 @@ bool Inventory::withdrawFromStorage(int storageIdx) {
 
 bool Inventory::removeItem(uint16_t itemId, int count) {
     if (count <= 0) return true;
-    for (size_t i = 0; i < bag.size(); ++i) {
+    if (itemCount(itemId) < count) return false;
+    int remaining = count;
+    for (size_t i = 0; i < bag.size() && remaining > 0; ) {
         if (bag[i].itemId == itemId) {
-            if (bag[i].count < count) return false;
-            bag[i].count -= count;
-            if (bag[i].count == 0) bag.erase(bag.begin() + static_cast<long>(i));
-            return true;
+            const int take = std::min(remaining, bag[i].count);
+            bag[i].count -= take;
+            remaining -= take;
+            if (bag[i].count <= 0) {
+                bag.erase(bag.begin() + static_cast<long>(i));
+                continue;
+            }
         }
+        ++i;
     }
-    return false;
+    return true;
+}
+
+bool Inventory::removeBagIndex(int bagIdx, int count) {
+    if (bagIdx < 0 || static_cast<size_t>(bagIdx) >= bag.size() || count <= 0) return false;
+    ItemStack& s = bag[static_cast<size_t>(bagIdx)];
+    if (s.count < count) return false;
+    s.count -= count;
+    if (s.count <= 0) {
+        bag.erase(bag.begin() + static_cast<long>(bagIdx));
+    }
+    return true;
 }
 
 int Inventory::itemCount(uint16_t itemId) const {
+    int total = 0;
     for (const auto& s : bag) {
-        if (s.itemId == itemId) return s.count;
+        if (s.itemId == itemId && s.count > 0) total += s.count;
     }
-    return 0;
+    return total;
+}
+
+bool Inventory::equipBagIndex(int partyIdx, int bagIdx, int classId, const GameDatabase& db, int explicitSlot) {
+    // 1:1 CHAR_EquipItemFromInvenToSlot @0x7b790 (atomic swap, 2H <-> offhand, dual-wield)
+    if (partyIdx < 0 || partyIdx >= 3) return false;
+    if (bagIdx < 0 || static_cast<size_t>(bagIdx) >= bag.size()) return false;
+    const ItemStack src = bag[static_cast<size_t>(bagIdx)];
+    if (src.itemId == 0 || src.count <= 0) return false;
+
+    const int baseSlot = db.itemEquipSlot(src.itemId);
+    if (baseSlot < 0 || baseSlot >= kEquipSlots) return false;
+    int targetSlot = baseSlot;
+    if (explicitSlot == 7 && baseSlot == 6) {
+        targetSlot = 7;
+    } else if (explicitSlot < 0 && baseSlot == 6 &&
+               (classId == 0 || classId == 2) &&
+               db.isDualWieldWeapon(src.itemId) &&
+               equipped[partyIdx][6] != 0 && equipped[partyIdx][7] == 0 &&
+               !db.isTwoHandedWeapon(equipped[partyIdx][6]) &&
+               db.isDualWieldWeapon(equipped[partyIdx][6])) {
+        targetSlot = 7;
+    }
+    if (!db.canEquipItem(src.itemId, 999, classId, nullptr, targetSlot)) return false;
+
+    const bool incoming2H = (targetSlot == 6 && db.isTwoHandedWeapon(src.itemId));
+    const uint16_t oldSlot6 = equipped[partyIdx][6];
+    const uint16_t oldTarget = equipped[partyIdx][targetSlot];
+
+    // Collect items that must return to bag
+    std::array<ItemStack, 2> unequipped{};
+    int unequipCount = 0;
+    auto pushUnequip = [&](int sl) {
+        const uint16_t oid = equipped[partyIdx][sl];
+        if (oid == 0) return;
+        ItemStack st = equippedItems[partyIdx][sl];
+        st.itemId = oid;
+        st.count = 1;
+        if (unequipCount < 2) unequipped[static_cast<size_t>(unequipCount++)] = st;
+    };
+
+    if (incoming2H) {
+        pushUnequip(6);
+        pushUnequip(7);
+    } else if (targetSlot == 7 && oldSlot6 != 0 && db.isTwoHandedWeapon(oldSlot6)) {
+        pushUnequip(6);
+        pushUnequip(7);
+    } else if (oldTarget != 0) {
+        pushUnequip(targetSlot);
+    }
+
+    // Check bag capacity BEFORE mutating state (prevents losing old gear on full bag!)
+    const int freeSlotsAfterRemove = (src.count == 1) ? 1 : 0;
+    const int extraNeeded = unequipCount - freeSlotsAfterRemove;
+    if (extraNeeded > 0 && static_cast<int>(bag.size()) + extraNeeded > kMaxBagSlots) {
+        return false;
+    }
+
+    // Mutate atomically
+    ItemStack incoming = src;
+    incoming.count = 1;
+    if (src.count == 1) {
+        if (unequipCount >= 1) {
+            bag[static_cast<size_t>(bagIdx)] = unequipped[0];
+            if (unequipCount >= 2) {
+                bag.push_back(unequipped[1]);
+            }
+        } else {
+            bag.erase(bag.begin() + static_cast<long>(bagIdx));
+        }
+    } else {
+        bag[static_cast<size_t>(bagIdx)].count -= 1;
+        for (int i = 0; i < unequipCount; ++i) {
+            bag.push_back(unequipped[static_cast<size_t>(i)]);
+        }
+    }
+
+    if (incoming2H) {
+        equipped[partyIdx][7] = 0;
+        equippedItems[partyIdx][7] = ItemStack{};
+    } else if (targetSlot == 7 && oldSlot6 != 0 && db.isTwoHandedWeapon(oldSlot6)) {
+        equipped[partyIdx][6] = 0;
+        equippedItems[partyIdx][6] = ItemStack{};
+    }
+    equipped[partyIdx][targetSlot] = incoming.itemId;
+    equippedItems[partyIdx][targetSlot] = incoming;
+    return true;
 }
 
 bool Inventory::equipItem(int partyIdx, uint16_t itemId, const GameDatabase& db) {
     if (partyIdx < 0 || partyIdx >= 3) return false;
-    int slot = db.itemEquipSlot(itemId);
-    if (slot < 0 || slot >= kEquipSlots) return false;
-    int foundIdx = -1;
     for (size_t i = 0; i < bag.size(); ++i) {
         if (bag[i].itemId == itemId && bag[i].count > 0) {
-            foundIdx = static_cast<int>(i);
-            break;
+            return equipBagIndex(partyIdx, static_cast<int>(i), -1, db, -1);
         }
     }
-    if (foundIdx < 0) return false;
-
-    ItemStack incoming = bag[static_cast<size_t>(foundIdx)];
-    incoming.count = 1;
-    bag[static_cast<size_t>(foundIdx)].count -= 1;
-    if (bag[static_cast<size_t>(foundIdx)].count <= 0) {
-        bag.erase(bag.begin() + static_cast<long>(foundIdx));
-    }
-
-    ItemStack oldStack = equippedItems[partyIdx][slot];
-    uint16_t oldId = equipped[partyIdx][slot];
-    equipped[partyIdx][slot] = itemId;
-    equippedItems[partyIdx][slot] = incoming;
-    if (oldId != 0) {
-        oldStack.itemId = oldId;
-        oldStack.count = 1;
-        addItemStack(oldStack);
-    }
-    return true;
+    return false;
 }
 
 bool Inventory::unequipSlot(int partyIdx, int slot0to7) {

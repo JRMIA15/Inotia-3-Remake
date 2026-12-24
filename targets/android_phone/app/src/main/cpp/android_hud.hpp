@@ -57,7 +57,7 @@ struct AndroidHudAction {
 /// Carnia Forged-Iron single-screen adaptive touch HUD, virtual gamepad, and modals (GLES 2.0).
 class AndroidHud {
 public:
-    void setScreenMetrics(int w, int h, int safeL, int safeT, int safeR, int safeB, int viewportMode);
+    void setScreenMetrics(int w, int h, int safeL, int safeT, int safeR, int safeB, int viewportMode, float density = 2.0f);
     void setOpacityPercent(int pct);
     int opacityPercent() const { return opacityPct_; }
 
@@ -100,6 +100,8 @@ private:
     int screenW_ = 1280;
     int screenH_ = 720;
     int safeL_ = 0, safeT_ = 0, safeR_ = 0, safeB_ = 0;
+    float density_ = 2.0f;
+    float joyRestCx_ = 0, joyRestCy_ = 0;
     int logicalW_ = 568;
     int logicalH_ = 320;
     AndroidViewport vp_{};

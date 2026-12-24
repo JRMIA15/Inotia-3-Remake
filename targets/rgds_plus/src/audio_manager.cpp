@@ -89,7 +89,8 @@ bool AudioManager::openMixerWithFallback(int maxRetries) {
         return false;
     }
 
-    Mix_AllocateChannels(16);
+    Mix_AllocateChannels(32);
+    Mix_ReserveChannels(1); // Reserve channel 0 exclusively for looping ambient audio
     Mix_Resume(-1);
     Mix_ResumeMusic();
     Mix_Volume(-1, toMixVol(volEft_));
@@ -470,13 +471,7 @@ void AudioManager::onSoundPlay(int id, int repeat) {
                 s.chunk = cit->second;
                 touchChunkLru(path);
             } else {
-                // If preload worker is already decoding this SFX, skip duplicate blocking decode
-                bool inFlight = false;
-                if (preloadThread_.joinable()) {
-                    std::lock_guard<std::mutex> lk(preloadMtx_);
-                    inFlight = (preloadInFlight_.count(path) > 0);
-                }
-                if (inFlight) return;
+                // First-play SFX: never silently drop while preload worker is decoding; load synchronously if needed.
                 evictChunkCacheIfNeeded();
                 s.chunk = Mix_LoadWAV(path.c_str());
                 if (s.chunk) {
@@ -492,10 +487,13 @@ void AudioManager::onSoundPlay(int id, int repeat) {
         }
         if (s.chunk) {
             if (s.isAmbience) {
-                if (ownsChannel(s) && Mix_Playing(s.channel)) {
-                    Mix_Volume(s.channel, toMixVol(s.volume));
-                    return;
+                if (Mix_Playing(0)) Mix_HaltChannel(0);
+                int ch = Mix_PlayChannel(0, s.chunk, -1);
+                if (ch >= 0) {
+                    Mix_Volume(ch, toMixVol(s.volume));
+                    s.channel = ch;
                 }
+                return;
             } else if (repeat == 0) {
                 uint32_t nowMs = SDL_GetTicks();
                 if (s.lastPlayMs != 0u && (nowMs - s.lastPlayMs) < 35u) {
@@ -505,6 +503,11 @@ void AudioManager::onSoundPlay(int id, int repeat) {
             }
             int loops = (repeat != 0) ? -1 : 0;
             int ch = Mix_PlayChannel(-1, s.chunk, loops);
+            if (ch < 0) {
+                // All SFX channels busy: steal channel 1 rather than dropping SFX.
+                Mix_HaltChannel(1);
+                ch = Mix_PlayChannel(1, s.chunk, loops);
+            }
             if (ch >= 0) {
                 Mix_Volume(ch, toMixVol(s.volume));
                 s.channel = ch;

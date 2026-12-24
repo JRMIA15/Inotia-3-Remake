@@ -66,6 +66,7 @@ struct EventCallbacks {
     std::function<void(const std::string& tipText)> onShowTip;
     std::function<void(uint8_t actorType, uint16_t actorId, uint16_t effectId)> onAddEffect;
     std::function<void(int frames)> onWaitFrames;
+    std::function<bool()> hasActiveActorMove;
     std::function<bool()> isPrologueActive;
     std::function<bool(uint16_t questId)> isQuestActive;
     std::function<bool(uint16_t questId)> isQuestCompleted;
@@ -82,7 +83,8 @@ public:
     bool skippable = true;
     bool isCenterNarration = false;
     bool waitingForTimer = false;
-    int activePortraitIdx = 0;
+    bool waitingForMove = false;
+    int activePortraitIdx = -1;
     uint8_t activeSpeakerType = 255; // 0=Hero, 1=Monster, 2=NPC, 255=none
     uint16_t activeSpeakerId = 0;
     int activeDialogEmotion = 0;     // 0..3 from EVENTDATABASE op==2 param32
@@ -99,9 +101,10 @@ public:
     bool checkAndTriggerEvents(const GameDatabase& db, const EventTriggerContext& ctx, const EventCallbacks& cb);
     bool triggerEventById(uint16_t evId, const GameDatabase& db, const EventCallbacks& cb);
     void startCutscene(const std::string& who, const std::string& text, bool canSkip = true,
-                       uint8_t spkType = 255, uint16_t spkId = 0);
+                       uint8_t spkType = 255, uint16_t spkId = 0, int portraitIdx = -1);
     void advanceDialog(const GameDatabase& db, const EventCallbacks& cb);
     void resumeAfterWait(const GameDatabase& db, const EventCallbacks& cb);
+    void resumeAfterMove(const GameDatabase& db, const EventCallbacks& cb);
     void selectChoice(int choiceIdx, const GameDatabase& db, const EventCallbacks& cb);
     void skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb);
     void setFlag(uint16_t flagId) { flags.insert(flagId); }

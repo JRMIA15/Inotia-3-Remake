@@ -25,7 +25,7 @@ void AndroidEngine::refreshSaveSlots() {
 }
 
 void AndroidEngine::syncViewportTransform() {
-    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, viewportMode_);
+    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, viewportMode_, density_);
     const int lw = hud_.logicalW();
     const int lh = hud_.logicalH();
     app_.setViewport({lw, lh, false});
@@ -73,7 +73,7 @@ void AndroidEngine::onSurfaceCreated() {
     uiAssets_.uploadToGpu();
 }
 
-void AndroidEngine::onSurfaceChanged(int w, int h, int safeL, int safeT, int safeR, int safeB) {
+void AndroidEngine::onSurfaceChanged(int w, int h, int safeL, int safeT, int safeR, int safeB, float density) {
     std::lock_guard<std::mutex> lock(mtx_);
     screenW_ = std::max(1, w);
     screenH_ = std::max(1, h);
@@ -81,6 +81,7 @@ void AndroidEngine::onSurfaceChanged(int w, int h, int safeL, int safeT, int saf
     safeT_ = safeT;
     safeR_ = safeR;
     safeB_ = safeB;
+    density_ = std::clamp(density, 1.0f, 5.0f);
     syncViewportTransform();
 }
 

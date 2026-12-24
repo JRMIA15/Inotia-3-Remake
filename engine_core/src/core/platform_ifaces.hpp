@@ -42,6 +42,11 @@ public:
 
     virtual void playBgm(const std::string& filename, bool loop = true) = 0;
     virtual void stopBgm() = 0;
+    virtual void playAmbient(const std::string& filename, bool loop = true) {
+        (void)filename;
+        (void)loop;
+    }
+    virtual void stopAmbient() {}
     virtual void playSfx(const std::string& filename) = 0;
     virtual void setVolume(int bgmVol0to100, int sfxVol0to100) = 0;
 };

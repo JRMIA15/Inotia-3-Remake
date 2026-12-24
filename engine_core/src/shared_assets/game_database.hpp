@@ -215,6 +215,9 @@ struct MonsterDataInfo {
     uint8_t attackDelay = 15;
     uint8_t moveSpeed = 4;
     uint8_t sightTiles = 6;
+    uint8_t monFlags = 0;      // r[27]: 0x01=passive, 0x02=immobile
+    bool isPassive() const { return (monFlags & 0x01u) != 0u; }
+    bool isImmobile() const { return (monFlags & 0x02u) != 0u; }
     uint8_t packIdx = 0;
     uint16_t animIdx = 0;
     int8_t displayType = 2;
@@ -315,6 +318,7 @@ struct ActSkillData {
     uint8_t maxLevel = 15;
     uint8_t stepLevel = 3;
     uint16_t effectId = 0;
+    int16_t actHitSfxId = -1; // 1:1 ACTDATABASE[+28..29] (CHAR_PlayHitSound @0x07de72)
     int16_t castEffectId1 = -1;
     int16_t castEffectId2 = -1;
     int16_t castEffectId3 = -1;
@@ -423,7 +427,15 @@ public:
     uint8_t itemClassFlags(uint16_t itemId) const;
     uint8_t itemFlags(uint16_t itemId) const;
     uint8_t itemClassMask(uint16_t itemId) const;
-    bool canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason = nullptr) const;
+    bool isItemStackable(uint16_t itemId) const;
+    bool isQuestItem(uint16_t itemId) const;
+    bool isTwoHandedWeapon(uint16_t itemId) const;
+    bool isDualWieldWeapon(uint16_t itemId) const;
+    int maxCharacterLevel() const;
+    void itemComputedStats(uint16_t itemId, uint8_t grade, uint8_t enchantLevel,
+                           int& outMinDmg, int& outMaxDmg, int& outDef, int& outMagDef) const;
+    bool canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason = nullptr,
+                      int targetSlot = -1) const;
     int itemBasePrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
     int itemBuyPrice(uint16_t itemId, bool isStallNpc = false, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
     int itemSellPrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
@@ -483,8 +495,10 @@ public:
     uint8_t basicAttackActId(int classId, uint16_t weaponItemId) const;
     /// 1:1 CHAR_PlayHitSound @0x7dda0 + T13 ITEMCLASSBASE[+8/+10/+12]
     int16_t weaponHitSfxId(uint16_t weaponItemId, int classId, bool crit, bool miss) const;
-    /// 1:1 ACTUNITBASE[+10] hit SFX (255 = none)
+    /// 1:1 ACTUNITBASE[+10] / ACTDATABASE[+28..29] hit SFX (255 / -1 = none)
     int16_t actHitSfxId(uint16_t actId) const;
+    int faceOffsetForChar(uint8_t charType, uint16_t refId, int classId) const;
+    std::string ambientSfxFilename(int16_t ambientSfxId) const;
     QuestRewardInfo questRewards(uint16_t questId) const;
     NpcDataInfo npcInfo(uint16_t npcId) const;
     AnimTypeInfo animTypeInfo(uint16_t animTypeId) const;

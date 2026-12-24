@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 
 namespace {
 
@@ -36,10 +37,33 @@ public:
         mgr_.onSoundStop(1);
         currentBgm_.clear();
     }
+    void playAmbient(const std::string& filename, bool loop = true) override {
+        if (filename.empty()) { stopAmbient(); return; }
+        if (ambCreated_ && currentAmb_ == filename) return;
+        if (ambCreated_) mgr_.onSoundDestroy(2);
+        mgr_.onSoundCreate(2, filename, false);
+        mgr_.onSoundPlay(2, loop ? -1 : 0); // Ambient loops on reserved channel 0 (Phase 4)
+        ambCreated_ = true;
+        currentAmb_ = filename;
+    }
+    void stopAmbient() override {
+        if (ambCreated_) {
+            mgr_.onSoundStop(2);
+            currentAmb_.clear();
+        }
+    }
     void playSfx(const std::string& filename) override {
-        int id = nextSfx_++;
-        if (nextSfx_ > 200) nextSfx_ = 10;
-        mgr_.onSoundCreate(id, filename, false);
+        if (filename.empty()) return;
+        auto it = sfxSlots_.find(filename);
+        int id = 0;
+        if (it != sfxSlots_.end()) {
+            id = it->second;
+        } else {
+            id = nextSfx_++;
+            if (nextSfx_ > 200) nextSfx_ = 10;
+            mgr_.onSoundCreate(id, filename, false);
+            sfxSlots_[filename] = id;
+        }
         mgr_.onSoundPlay(id, 0);
     }
     void setVolume(int bgmVol, int sfxVol) override {
@@ -50,8 +74,11 @@ public:
 private:
     inotia3::AudioManager& mgr_;
     bool bgmCreated_ = false;
+    bool ambCreated_ = false;
     std::string currentBgm_;
+    std::string currentAmb_;
     int nextSfx_ = 10;
+    std::unordered_map<std::string, int> sfxSlots_;
 };
 
 void loadBindings(const std::string& path, inotia3::ButtonSkillBindings& b) {
@@ -61,7 +88,7 @@ void loadBindings(const std::string& path, inotia3::ButtonSkillBindings& b) {
     while (std::getline(ifs, line)) {
         if (line.rfind("X=", 0) == 0) b.slotForX = std::clamp(std::atoi(line.c_str() + 2), 0, 5);
         else if (line.rfind("Y=", 0) == 0) b.slotForY = std::clamp(std::atoi(line.c_str() + 2), 0, 5);
-        else if (line.rfind("R2=", 0) == 0 || line.rfind("L1=", 0) == 0) {
+        else if (line.rfind("L1=", 0) == 0 || line.rfind("R2=", 0) == 0) {
             b.slotForR2 = std::clamp(std::atoi(line.c_str() + 3), 0, 5);
         }
     }
@@ -70,29 +97,56 @@ void loadBindings(const std::string& path, inotia3::ButtonSkillBindings& b) {
 void saveBindings(const std::string& path, const inotia3::ButtonSkillBindings& b) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    std::ofstream ofs(path);
-    if (!ofs) return;
-    ofs << "X=" << b.slotForX << "\n";
-    ofs << "Y=" << b.slotForY << "\n";
-    ofs << "R2=" << b.slotForR2 << "\n";
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream ofs(tmp);
+        if (!ofs) return;
+        ofs << "X=" << b.slotForX << "\n";
+        ofs << "Y=" << b.slotForY << "\n";
+        ofs << "L1=" << b.slotForR2 << "\n";
+    }
+    std::filesystem::rename(tmp, path, ec);
 }
 
-int loadDisplayScale(const std::string& path) {
+struct DisplayCfg {
+    int viewportPreset = 0; // 0=NativeFull, 1=CloseZoom, 2=Classic32
+    int scaleFilter = 0;    // 0=PixelCrisp, 1=SoftSmooth
+    bool swapped = false;
+    bool showFps = false;
+};
+
+DisplayCfg loadDisplayCfg(const std::string& path) {
+    DisplayCfg cfg{};
     std::ifstream ifs(path);
-    if (!ifs) return 0;
+    if (!ifs) return cfg;
     std::string line;
     while (std::getline(ifs, line)) {
-        if (line.rfind("GFX=", 0) == 0) return std::clamp(std::atoi(line.c_str() + 4), 0, 3);
+        if (line.rfind("VIEWPORT=", 0) == 0) cfg.viewportPreset = std::clamp(std::atoi(line.c_str() + 9), 0, 2);
+        else if (line.rfind("FILTER=", 0) == 0) cfg.scaleFilter = std::clamp(std::atoi(line.c_str() + 7), 0, 1);
+        else if (line.rfind("SWAP=", 0) == 0) cfg.swapped = (std::atoi(line.c_str() + 5) != 0);
+        else if (line.rfind("FPS=", 0) == 0) cfg.showFps = (std::atoi(line.c_str() + 4) != 0);
+        else if (line.rfind("GFX=", 0) == 0) {
+            const int legacy = std::atoi(line.c_str() + 4);
+            if (legacy == 1) cfg.viewportPreset = 2;
+            else if (legacy == 2) cfg.scaleFilter = 1;
+        }
     }
-    return 0;
+    return cfg;
 }
 
-void saveDisplayScale(const std::string& path, int mode) {
+void saveDisplayCfg(const std::string& path, const DisplayCfg& cfg) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    std::ofstream ofs(path);
-    if (!ofs) return;
-    ofs << "GFX=" << std::clamp(mode, 0, 3) << "\n";
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream ofs(tmp);
+        if (!ofs) return;
+        ofs << "VIEWPORT=" << std::clamp(cfg.viewportPreset, 0, 2) << "\n";
+        ofs << "FILTER=" << std::clamp(cfg.scaleFilter, 0, 1) << "\n";
+        ofs << "SWAP=" << (cfg.swapped ? 1 : 0) << "\n";
+        ofs << "FPS=" << (cfg.showFps ? 1 : 0) << "\n";
+    }
+    std::filesystem::rename(tmp, path, ec);
 }
 
 void refreshSaveSlots(const inotia3::native::GameApp& app, std::array<bool, 4>& out) {
@@ -121,6 +175,8 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
                               bool critBlinkOn,
                               int overlayView,
                               int graphicsScaleMode,
+                              int scaleFilter,
+                              bool showFps,
                               int selQuestIdx,
                               int questScrollLine,
                               int questListScroll,
@@ -138,6 +194,8 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
     mix(static_cast<uint64_t>(selectedClassId));
     mix(static_cast<uint64_t>(overlayView));
     mix(static_cast<uint64_t>(graphicsScaleMode));
+    mix(static_cast<uint64_t>(scaleFilter));
+    mix(showFps ? 1ULL : 0ULL);
     mix(static_cast<uint64_t>(languageId));
     mix(static_cast<uint64_t>(mode));
     mix(static_cast<uint64_t>(ffSpeed));
@@ -206,8 +264,9 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
             mix(static_cast<uint64_t>(m.maxMp));
             mix(static_cast<uint64_t>(m.level));
             mix(static_cast<uint64_t>(m.expPercent));
-            mix(static_cast<uint64_t>(m.worldX / 16));
-            mix(static_cast<uint64_t>(m.worldY / 16));
+            // Quantize minimap position to 32px cells so normal walking doesn't trigger 5Hz CPU HUD stalls
+            mix(static_cast<uint64_t>(m.worldX / 32));
+            mix(static_cast<uint64_t>(m.worldY / 32));
         }
         for (const auto& sl : p.slots) {
             int cdBucket = (sl.cooldownRemainingSec > 0.0f)
@@ -255,7 +314,7 @@ int main(int argc, char** argv) {
 
     const std::string displayCfgPath = saveDir + "/display.cfg";
     const std::string controlsCfgPath = saveDir + "/controls.cfg";
-    screen.setGraphicsScaleMode(static_cast<GraphicsScaleMode>(loadDisplayScale(displayCfgPath)));
+    DisplayCfg dispCfg = loadDisplayCfg(displayCfgPath);
 
     ButtonSkillBindings bindings{};
     loadBindings(controlsCfgPath, bindings);
@@ -273,14 +332,18 @@ int main(int argc, char** argv) {
     InputRgds input;
     input.init(screen.isDrmDual());
 
-    const int logicalW = std::max(320, screen.topWidth() / 2);
-    const int logicalH = std::max(240, screen.topHeight() / 2);
+    int logicalW = (dispCfg.viewportPreset == 2) ? 480 : std::max(320, screen.topWidth() / 2);
+    int logicalH = (dispCfg.viewportPreset == 2) ? 320 : std::max(240, screen.topHeight() / 2);
     screen.setGameResolution(logicalW, logicalH);
+    screen.setViewportPreset(static_cast<ViewportPreset>(dispCfg.viewportPreset));
+    screen.setScaleFilter(static_cast<ScaleFilter>(dispCfg.scaleFilter));
+    screen.setSwapped(dispCfg.swapped);
 
     native::GameApp app;
     if (!app.init(resDir, saveDir, {logicalW, logicalH, true}, &audioSink)) {
         return 2;
     }
+    app.setWorldViewHeight(dispCfg.viewportPreset == 1 ? 192.0f : 240.0f);
     rgds::RgdsRender2D topFb(logicalW, logicalH);
 
     std::array<bool, 4> slotExists{};
@@ -292,18 +355,31 @@ int main(int argc, char** argv) {
     uint64_t lastBotHash = 0;
     uint32_t lastBotDrawMs = 0;
     bool firstBotDraw = true;
+    bool botRenderPending = true;
+    bool prevSelect = false;
+    bool selectComboUsed = false;
     int lastMapId = -1;
     LivePartyState partyState{};
     GameUiSnapshot uiSnap{};
 
-    static const char* kScaleLabels[4] = {"Crisp Fit", "Integer 2x", "Smooth Fit", "Full Stretch"};
-    uint32_t lastTick = SDL_GetTicks();
+    static const char* kVpLabels[3] = {"Native Full", "Close Zoom", "Classic 3:2"};
+    const uint64_t perfFreq = SDL_GetPerformanceFrequency();
+    uint64_t lastPerfCounter = SDL_GetPerformanceCounter();
+    float smoothedFps = 60.0f;
     bool running = true;
 
     while (running) {
         const uint32_t frameStart = SDL_GetTicks();
-        float dt = std::clamp((frameStart - lastTick) / 1000.0f, 0.0f, 0.05f);
-        lastTick = frameStart;
+        const uint64_t nowPerf = SDL_GetPerformanceCounter();
+        const double rawDt = (perfFreq > 0)
+            ? static_cast<double>(nowPerf - lastPerfCounter) / static_cast<double>(perfFreq)
+            : (1.0 / 60.0);
+        lastPerfCounter = nowPerf;
+        const float dt = static_cast<float>(std::clamp(rawDt, 0.0, 0.05));
+        if (rawDt > 0.0005 && rawDt < 0.25) {
+            const float instFps = static_cast<float>(1.0 / rawDt);
+            smoothedFps = smoothedFps * 0.90f + instFps * 0.10f;
+        }
 
         InputState st{};
         input.poll(screen, st);
@@ -322,32 +398,87 @@ int main(int argc, char** argv) {
             toastUntilMs = frameStart + ms;
         };
 
+        bool urgentBotDirty = false;
+        bool forceBotSwapFlush = false;
+
+        auto applyDisplayCfg = [&]() {
+            const int nw = (dispCfg.viewportPreset == 2) ? 480 : std::max(320, screen.topWidth() / 2);
+            const int nh = (dispCfg.viewportPreset == 2) ? 320 : std::max(240, screen.topHeight() / 2);
+            if (nw != logicalW || nh != logicalH) {
+                logicalW = nw;
+                logicalH = nh;
+                topFb.resize(logicalW, logicalH);
+                screen.setGameResolution(logicalW, logicalH);
+                app.setViewport({logicalW, logicalH, true});
+            }
+            screen.setViewportPreset(static_cast<ViewportPreset>(dispCfg.viewportPreset));
+            screen.setScaleFilter(static_cast<ScaleFilter>(dispCfg.scaleFilter));
+            app.setWorldViewHeight(dispCfg.viewportPreset == 1 ? 192.0f : 240.0f);
+            saveDisplayCfg(displayCfgPath, dispCfg);
+            urgentBotDirty = true;
+        };
+
+        auto triggerSwapScreens = [&]() {
+            dispCfg.swapped = !screen.isSwapped();
+            screen.setSwapped(dispCfg.swapped);
+            saveDisplayCfg(displayCfgPath, dispCfg);
+            showToast(dispCfg.swapped ? "Screens Swapped (R2)" : "Screens Normal (R2)");
+            urgentBotDirty = true;
+            forceBotSwapFlush = true;
+        };
+
+        // Conflict-free L1 / L2 / R1 / R2 + SELECT+R1 speed combo routing
+        if (st.btnR2Pressed) {
+            triggerSwapScreens();
+        }
+        bool speedComboTriggered = false;
+        if (st.btnSelect && st.btnR1Pressed) {
+            ffSpeed = (ffSpeed >= 3) ? 1 : (ffSpeed + 1);
+            app.setGameSpeed(ffSpeed);
+            showToast("Speed " + std::to_string(ffSpeed) + "x");
+            selectComboUsed = true;
+            speedComboTriggered = true;
+            urgentBotDirty = true;
+        }
+        const bool selectReleasedClean = (!st.btnSelect && prevSelect && !selectComboUsed && !st.btnStart);
+        if (!st.btnSelect) selectComboUsed = false;
+        prevSelect = st.btnSelect;
+
         native::InputSnapshot in{};
         in.moveX = (std::abs(st.analogX) > 0.2f) ? st.analogX : static_cast<float>(st.moveX);
         in.moveY = (std::abs(st.analogY) > 0.2f) ? st.analogY : static_cast<float>(st.moveY);
         in.attack = st.btnA;
         in.back = st.btnB;
         in.menu = st.btnStartPressed;
-        in.pageToggle = st.btnR1Pressed;
+        in.pageToggle = (st.btnR1Pressed && !st.btnSelect && !speedComboTriggered);
         in.prevTab = st.btnL1JustPressed;
-        in.autoBattleToggle = (st.btnSelectPressed && !st.btnStart);
+        in.autoBattleToggle = selectReleasedClean;
         in.cycleParty = st.btnL2Pressed;
         in.castSlot[bindings.slotForX] = st.btnXPressed;
         in.castSlot[bindings.slotForY] = st.btnYPressed;
-        in.castSlot[bindings.slotForR2] = st.btnR2Pressed;
+        if (app.mode() == native::AppMode::Gameplay) {
+            in.castSlot[bindings.slotForR2] = in.castSlot[bindings.slotForR2] || st.btnL1JustPressed;
+        }
 
         const int mapIdBeforeTick = app.worldMap().mapId();
         const native::AppMode modeBeforeTick = app.mode();
-        const bool anyTouchEvent = firstBotDraw || st.touchJustPressed || st.touchDown || st.touchJustReleased;
-        if (anyTouchEvent || lastMapId != mapIdBeforeTick) {
-            buildNativeHudState(app, partyState, uiSnap);
+        const bool anyTouchEvent = (st.touchJustPressed || st.touchDown || st.touchJustReleased);
+        // Swapped-aware touch routing: send touch to HudBottom ONLY if from the panel currently displaying HUD
+        const bool touchHitsHudPanel = (!screen.isSwapped() && !st.touchFromPhysicalTop) ||
+                                       (screen.isSwapped() && st.touchFromPhysicalTop);
+        if (anyTouchEvent && !touchHitsHudPanel && (st.touchJustPressed || st.touchJustReleased)) {
+            int gx = 0, gy = 0;
+            screen.mapBottomTouchToGame(st.touchX, st.touchY, gx, gy);
+            app.handleScreenTouch(static_cast<float>(gx), static_cast<float>(gy), st.touchJustPressed ? 0 : 1);
+            urgentBotDirty = true;
         }
         bool hudMutated = false;
 
-        if (partyState.mapId != lastMapId) {
-            lastMapId = partyState.mapId;
+        if (mapIdBeforeTick != lastMapId) {
+            lastMapId = mapIdBeforeTick;
             hudBottom.onMapChanged();
             hudMutated = true;
+            urgentBotDirty = true;
         }
 
         BottomScreenMode botMode = BottomScreenMode::CommandDeck;
@@ -361,13 +492,19 @@ int main(int argc, char** argv) {
         else if (app.mode() == native::AppMode::WorldMap) botMode = BottomScreenMode::WorldMapDeck;
         else if (app.mode() == native::AppMode::GameOver) botMode = BottomScreenMode::GameOverDeck;
 
-        // Handle 2nd-screen touch via unified HudBottom (Carnia Grimoire)
-        {
+        // Handle 2nd-screen touch via unified HudBottom (Carnia Grimoire) — zero duplicate state rebuild
+        if (anyTouchEvent && touchHitsHudPanel) {
+            if (firstBotDraw || st.touchJustPressed) {
+                buildNativeHudState(app, partyState, uiSnap);
+            }
             BottomHudAction act = hudBottom.handleTouch(
                 st, app.worldMap().data(), botMode,
                 app.mode() == native::AppMode::Gameplay, inPause,
                 activeSaveSlot, slotExists, &partyState, app.pauseTab());
 
+            if (st.touchJustPressed || st.touchJustReleased) {
+                urgentBotDirty = true;
+            }
             if (act.titleNewGame) { app.setMode(native::AppMode::ClassSelect); hudMutated = true; }
             if (act.titleLoadSlot >= 0 && app.slotExists(act.titleLoadSlot) && app.loadSlot(act.titleLoadSlot)) {
                 showToast("Loaded Slot " + std::to_string(act.titleLoadSlot + 1));
@@ -401,101 +538,138 @@ int main(int argc, char** argv) {
                 }
                 hudMutated = true;
             }
-            if (act.switchPartyIndex >= 0) app.switchPartyMember(act.switchPartyIndex);
-            if (act.selectMenuChar >= 0) app.setMenuCharIdx(act.selectMenuChar);
-            if (act.castSlotIndex >= 0) app.castShortcutSlot(act.castSlotIndex);
+            if (act.switchPartyIndex >= 0) { app.switchPartyMember(act.switchPartyIndex); hudMutated = true; }
+            if (act.selectMenuChar >= 0) { app.setMenuCharIdx(act.selectMenuChar); hudMutated = true; }
+            if (act.castSlotIndex >= 0) { app.castShortcutSlot(act.castSlotIndex); hudMutated = true; }
             if (act.assignBindTarget >= 0 && act.assignBindSlot >= 0) {
                 if (act.assignBindTarget == 0) bindings.slotForX = act.assignBindSlot;
                 else if (act.assignBindTarget == 1) bindings.slotForY = act.assignBindSlot;
                 else if (act.assignBindTarget == 2) bindings.slotForR2 = act.assignBindSlot;
                 saveBindings(controlsCfgPath, bindings);
                 showToast("Button binding updated");
+                hudMutated = true;
             }
             if (act.selectMenuTab >= 0) {
                 app.setPauseTab(act.selectMenuTab);
                 app.setMode(native::AppMode::PauseMenu);
+                hudMutated = true;
             }
             if (act.assignSkillSlot >= 0 && act.selectedLearnedSkill >= 0 &&
                 act.selectedLearnedSkill < 8 && partyState.learnedSkills[act.selectedLearnedSkill].learned) {
                 uint16_t actId = partyState.learnedSkills[act.selectedLearnedSkill].actId;
                 app.assignSkillToShortcut(actId, act.assignSkillSlot);
                 showToast("Skill assigned to slot " + std::to_string(act.assignSkillSlot + 1));
+                hudMutated = true;
             }
             if (act.openMenu) {
                 app.setMode(app.mode() == native::AppMode::PauseMenu ? native::AppMode::Gameplay : native::AppMode::PauseMenu);
+                hudMutated = true;
             }
             if (act.safeBack) {
                 if (hudBottom.overlayView() != BottomOverlayView::None) hudBottom.closeOverlay();
                 else app.closeActiveOverlayMode();
                 hudMutated = true;
             }
-            if (act.togglePage) app.toggleShortcutPage();
+            if (act.togglePage) { app.toggleShortcutPage(); hudMutated = true; }
             if (act.toggleFastForward) {
                 ffSpeed = (ffSpeed >= 3) ? 1 : (ffSpeed + 1);
                 app.setGameSpeed(ffSpeed);
                 showToast("Speed " + std::to_string(ffSpeed) + "x");
+                hudMutated = true;
             }
-            if (act.selectSaveSlot >= 0) activeSaveSlot = act.selectSaveSlot;
+            if (act.selectSaveSlot >= 0) { activeSaveSlot = act.selectSaveSlot; hudMutated = true; }
             if (act.quickSave) {
                 bool ok = app.saveSlot(activeSaveSlot);
                 refreshSaveSlots(app, slotExists);
                 showToast(ok ? ("Saved Slot " + std::to_string(activeSaveSlot + 1)) : "Save failed");
+                hudMutated = true;
             }
             if (act.quickLoad) {
                 bool ok = app.loadSlot(activeSaveSlot);
                 showToast(ok ? ("Loaded Slot " + std::to_string(activeSaveSlot + 1)) : "No save in slot");
+                hudMutated = true;
             }
             if (act.deleteSave) {
                 bool ok = app.deleteSlot(activeSaveSlot);
                 refreshSaveSlots(app, slotExists);
                 showToast(ok ? ("Deleted Slot " + std::to_string(activeSaveSlot + 1)) : "Delete failed");
+                hudMutated = true;
             }
-            if (act.advanceDialog) app.advanceCutsceneDialog();
-            if (act.skipCutscene) app.skipCutscene();
+            if (act.deleteArmed || act.overlayChanged || act.uiInteraction) hudMutated = true;
+            if (act.advanceDialog) { app.advanceCutsceneDialog(); hudMutated = true; }
+            if (act.skipCutscene) { app.skipCutscene(); hudMutated = true; }
             if (act.setGraphicsScale >= 0) {
-                screen.setGraphicsScaleMode(static_cast<GraphicsScaleMode>(act.setGraphicsScale));
-                saveDisplayScale(displayCfgPath, act.setGraphicsScale);
-                showToast(std::string("Display: ") + kScaleLabels[std::clamp(act.setGraphicsScale, 0, 3)]);
+                dispCfg.viewportPreset = std::clamp(act.setGraphicsScale, 0, 2);
+                applyDisplayCfg();
+                showToast(std::string("Display: ") + kVpLabels[dispCfg.viewportPreset]);
+                hudMutated = true;
+            }
+            if (act.setScaleFilter >= 0) {
+                dispCfg.scaleFilter = std::clamp(act.setScaleFilter, 0, 1);
+                applyDisplayCfg();
+                showToast(dispCfg.scaleFilter == 1 ? "Filter: Soft Smooth" : "Filter: Pixel Crisp");
+                hudMutated = true;
+            }
+            if (act.toggleShowFps) {
+                dispCfg.showFps = !dispCfg.showFps;
+                saveDisplayCfg(displayCfgPath, dispCfg);
+                showToast(dispCfg.showFps ? "FPS Counter: ON" : "FPS Counter: OFF");
+                hudMutated = true;
             }
             if (act.swapScreens) {
-                screen.setSwapped(!screen.isSwapped());
+                triggerSwapScreens();
+                hudMutated = true;
             }
             if (act.cycleLanguage) {
                 int nextLang = (app.languageId() + 1) % 2;
                 app.setLanguage(nextLang);
                 showToast(nextLang == 0 ? "Language: English" : "Language: Francais");
+                hudMutated = true;
             }
         }
 
         const float simDt = std::min(0.1f, dt * static_cast<float>(ffSpeed));
         app.tick(simDt, in);
         if (in.attack || in.back || in.menu || in.pageToggle || in.prevTab ||
-            in.autoBattleToggle || in.cycleParty || st.btnXPressed || st.btnYPressed || st.btnR2Pressed ||
+            in.autoBattleToggle || in.cycleParty || st.btnXPressed || st.btnYPressed || st.btnL1JustPressed ||
             app.mode() != modeBeforeTick || app.worldMap().mapId() != mapIdBeforeTick) {
             hudMutated = true;
+            urgentBotDirty = true;
         }
         if (app.consumeHelpRequest()) {
             hudBottom.openHelpGuide();
+            urgentBotDirty = true;
         }
         if (app.consumeDisplayCycleRequest()) {
-            int next = (static_cast<int>(screen.graphicsScaleMode()) + 1) % 4;
-            screen.setGraphicsScaleMode(static_cast<GraphicsScaleMode>(next));
-            saveDisplayScale(displayCfgPath, next);
-            showToast(std::string("Display: ") + kScaleLabels[next]);
+            dispCfg.viewportPreset = (dispCfg.viewportPreset + 1) % 3;
+            applyDisplayCfg();
+            showToast(std::string("Display: ") + kVpLabels[dispCfg.viewportPreset]);
         }
 
-        // Render top gameplay screen via ARM64 NEON DRM/KMS with Single-Source-of-Truth hover overlay
-        topFb.clear({20, 17, 15, 255});
+        // Render top gameplay screen via ARM64 NEON DRM/KMS (skip redundant full clear on opaque map frame)
+        if (app.mode() != native::AppMode::Gameplay || app.worldMap().mapId() < 0) {
+            topFb.clear({20, 17, 15, 255});
+        }
         app.render(topFb);
+        if (dispCfg.showFps) {
+            char fpsBuf[24];
+            std::snprintf(fpsBuf, sizeof(fpsBuf), "%d FPS", static_cast<int>(std::lround(smoothedFps)));
+            const float bx = static_cast<float>(logicalW - 50);
+            topFb.drawRect({bx, 4.0f, 46.0f, 13.0f}, {20, 17, 15, 200});
+            topFb.drawText(bx + 4.0f, 7.0f, 1, fpsBuf, {245, 236, 216, 255});
+        }
         auto fo = app.getTopCursorOverlay();
         TopCursorOverlay cursorOv{fo.active, fo.cx, fo.cy, fo.w, fo.h};
         screen.presentTop(topFb.rgbaData(), fo.active ? &cursorOv : nullptr);
 
-        // Event-driven dirty redraw for 2nd screen (single build per frame unless throttled refresh)
+        // Immediate interactive + non-stalling passive 2nd-screen pipeline (500ms passive poll)
         const uint32_t sinceBotDraw = frameStart - lastBotDrawMs;
-        const bool botThrottleReady = firstBotDraw || sinceBotDraw >= 200u;
-        if (hudMutated || botThrottleReady) {
+        const bool botThrottleReady = firstBotDraw || sinceBotDraw >= 500u;
+        if (hudMutated || urgentBotDirty || botThrottleReady) {
             buildNativeHudState(app, partyState, uiSnap);
+        }
+        if (urgentBotDirty || hudMutated) {
+            botRenderPending = true;
         }
         inPause = (app.mode() == native::AppMode::PauseMenu);
         botMode = BottomScreenMode::CommandDeck;
@@ -514,25 +688,28 @@ int main(int argc, char** argv) {
             activeSaveSlot, slotExists, statusToast, hudBottom.isBindMode(), hudBottom.bindTarget(),
             hudBottom.selectedSkillIdx(), inPause, screen.isSwapped(), hudBottom.pressedId(),
             hudBottom.deleteConfirmSlot(), hudBottom.critBlinkOn(),
-            static_cast<int>(hudBottom.overlayView()), static_cast<int>(screen.graphicsScaleMode()),
+            static_cast<int>(hudBottom.overlayView()), dispCfg.viewportPreset,
+            dispCfg.scaleFilter, dispCfg.showFps,
             hudBottom.selectedQuestIdx(), hudBottom.questScrollLine(), hudBottom.questListScroll(),
             hudBottom.selectedMapMarker(), hudBottom.mapListScroll(), app.pauseTab(),
             hudBottom.selectedEquipSlot(), app.languageId(),
             hudBottom.skillPane(), hudBottom.worldListScroll(), hudBottom.mercSwapTargetSlot());
 
-        if ((firstBotDraw || curHash != lastBotHash || visualTick) && screen.canPresentBottom()) {
+        const bool wantBotDraw = firstBotDraw || botRenderPending || curHash != lastBotHash || visualTick;
+        if (wantBotDraw && (forceBotSwapFlush || screen.canPresentBottom())) {
             SDL_Renderer* br = screen.bottomRenderer();
             if (br) {
                 hudBottom.render(br, minimap, app.worldMap().data(), partyState, uiSnap, bindings,
                                  botMode, ffSpeed, screen.isDualWindow(), statusToast, &uiAssets,
                                  activeSaveSlot, slotExists, app.pauseTab() == 2, inPause,
-                                 screen.isSwapped(), static_cast<int>(screen.graphicsScaleMode()),
-                                 app.languageId());
+                                 screen.isSwapped(), dispCfg.viewportPreset,
+                                 app.languageId(), dispCfg.scaleFilter, dispCfg.showFps);
             }
-            screen.presentBottom();
+            screen.presentBottom(forceBotSwapFlush);
             lastBotHash = curHash;
             lastBotDrawMs = frameStart;
             firstBotDraw = false;
+            botRenderPending = false;
         }
 
         const uint32_t elapsed = SDL_GetTicks() - frameStart;

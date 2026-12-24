@@ -734,12 +734,33 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                 return out;
             }
         } else if (overlayView_ == BottomOverlayView::UpscalePanel) {
-            for (int i = 0; i < 4; ++i) {
-                if (hitRect(tx, ty, gfxPresetRect(i, 0))) {
+            for (int i = 0; i < 3; ++i) {
+                SDL_Rect vr{24 + i * 330, 146, 316, 186};
+                if (hitRect(tx, ty, vr)) {
                     markPressed(kPressIdGfxBase + i);
                     out.setGraphicsScale = i;
                     return out;
                 }
+            }
+            if (hitRect(tx, ty, {24, 398, 232, 118})) {
+                markPressed(kPressIdGfxBase + 10);
+                out.setScaleFilter = 0;
+                return out;
+            }
+            if (hitRect(tx, ty, {272, 398, 232, 118})) {
+                markPressed(kPressIdGfxBase + 11);
+                out.setScaleFilter = 1;
+                return out;
+            }
+            if (hitRect(tx, ty, {520, 398, 232, 118})) {
+                markPressed(kPressIdGfxBase + 12);
+                out.swapScreens = true;
+                return out;
+            }
+            if (hitRect(tx, ty, {768, 398, 232, 118})) {
+                markPressed(kPressIdGfxBase + 13);
+                out.toggleShowFps = true;
+                return out;
             }
         } else if (overlayView_ == BottomOverlayView::QuestLogPanel) {
             if (handleQuestBodyTouch(tx, ty, 104, 646, party, nowMs)) {
@@ -1009,15 +1030,28 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                     return out;
                 }
                 if (pauseTabIdx == 5) {
-                    for (int i = 0; i < 4; ++i) {
-                        int col = i % 2;
-                        int row = i / 2;
-                        SDL_Rect gr{40 + col * 226, 136 + row * 104, 214, 94};
+                    for (int i = 0; i < 3; ++i) {
+                        SDL_Rect gr{40 + i * 149, 136, 142, 86};
                         if (hitRect(tx, ty, gr)) {
                             markPressed(kPressIdSysGfxBase + i);
                             out.setGraphicsScale = i;
                             return out;
                         }
+                    }
+                    if (hitRect(tx, ty, {40, 236, 142, 72})) {
+                        markPressed(kPressIdSysGfxBase + 10);
+                        out.setScaleFilter = 0;
+                        return out;
+                    }
+                    if (hitRect(tx, ty, {189, 236, 142, 72})) {
+                        markPressed(kPressIdSysGfxBase + 11);
+                        out.setScaleFilter = 1;
+                        return out;
+                    }
+                    if (hitRect(tx, ty, {338, 236, 142, 72})) {
+                        markPressed(kPressIdSysGfxBase + 12);
+                        out.toggleShowFps = true;
+                        return out;
                     }
                     if (hitRect(tx, ty, {40, 348, 214, 72})) {
                         markPressed(kPressIdSysSpeed);
@@ -1602,7 +1636,8 @@ void HudBottom::render(SDL_Renderer* ren,
                        const std::string& statusToast, const UiAssets* uiAssets,
                        int activeSaveSlot, const std::array<bool, 4>& slotExists,
                        bool isSkillEquip, bool inPauseMenu, bool screensSwapped,
-                       int graphicsScaleMode, int languageId) const {
+                       int graphicsScaleMode, int languageId,
+                       int scaleFilter, bool showFps) const {
     if (!ren) return;
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
     const int oy = dualWindow ? 0 : 768;
@@ -1698,33 +1733,32 @@ void HudBottom::render(SDL_Renderer* ren,
         SDL_Rect hdr{24, oy + 16, 976, 76};
         drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
         BitmapText::drawShadowed(ren, 44, oy + 32, 3, "Display", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-        BitmapText::drawShadowed(ren, 44, oy + 64, 2, "Top screen scaling mode",
+        BitmapText::drawShadowed(ren, 44, oy + 64, 2, "Native viewport, filter, swap, and FPS HUD",
                                  kColMuted.r, kColMuted.g, kColMuted.b);
         drawButton(kPressIdOverlayBack, overlayBackRect(oy), "Back", {56, 36, 34, 255}, false, 2);
 
-        BitmapText::drawShadowed(ren, 26, oy + 114, 2, "Top Screen Scaling",
+        BitmapText::drawShadowed(ren, 26, oy + 114, 2, "Camera Viewport",
                                  kColGold.r, kColGold.g, kColGold.b);
-        static constexpr const char* kGfxTitles[4] = {"Crisp Fit", "Integer 2x", "Smooth Fit", "Full Screen"};
-        static constexpr const char* kGfxSub[4]    = {"1000x720", "960x640", "1000x720", "1024x768"};
-        static constexpr const char* kGfxDesc[4]   = {
-            "Sharp pixels with frame",
-            "Exact 2x integer pixels",
-            "Smooth scaling with frame",
-            "Stretch to fill screen"
+        static constexpr const char* kVpTitles[3] = {"Native 1x", "Close Zoom", "Classic 3:2"};
+        static constexpr const char* kVpSub[3]    = {"512x384 -> 1024x768", "448x336 -> 1024x768", "480x320 Framed"};
+        static constexpr const char* kVpDesc[3]   = {
+            "Exact 2x full screen",
+            "Closer view for combat",
+            "Original handheld ratio"
         };
-        const int curGfx = std::clamp(graphicsScaleMode, 0, 3);
-        for (int i = 0; i < 4; ++i) {
-            SDL_Rect r = gfxPresetRect(i, oy);
-            bool sel = (i == curGfx);
+        const int curVp = std::clamp(graphicsScaleMode, 0, 2);
+        for (int i = 0; i < 3; ++i) {
+            SDL_Rect r{24 + i * 330, oy + 146, 316, 186};
+            bool sel = (i == curVp);
             bool pressed = (pressedId_ == kPressIdGfxBase + i);
             drawBevelFrame(ren, r, pressed ? kColPressed : (sel ? kColHover : kColSurface), sel, pressed, true);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 32, 3, kGfxTitles[i],
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 34, 3, kVpTitles[i],
                                              sel ? kColGoldHi.r : kColText.r,
                                              sel ? kColGoldHi.g : kColText.g,
                                              sel ? kColGoldHi.b : kColText.b);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 84, 2, kGfxSub[i],
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 84, 2, kVpSub[i],
                                              kColGold.r, kColGold.g, kColGold.b);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 122, 2, kGfxDesc[i],
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 122, 2, kVpDesc[i],
                                              kColMuted.r, kColMuted.g, kColMuted.b);
             if (sel) {
                 SDL_Rect badge{r.x + r.w - 94, r.y + 14, 78, 24};
@@ -1734,10 +1768,32 @@ void HudBottom::render(SDL_Renderer* ren,
             }
         }
 
+        BitmapText::drawShadowed(ren, 26, oy + 362, 2, "Scaling Filter & Utilities",
+                                 kColGold.r, kColGold.g, kColGold.b);
+        const bool isSmooth = (scaleFilter != 0);
+        auto drawUtilCard = [&](int id, const SDL_Rect& r, const char* title, const char* sub, bool active) {
+            bool pressed = (pressedId_ == id);
+            drawBevelFrame(ren, r, pressed ? kColPressed : (active ? kColHover : kColSurface), active, pressed, active);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 28, 2, title,
+                                             active ? kColGoldHi.r : kColText.r,
+                                             active ? kColGoldHi.g : kColText.g,
+                                             active ? kColGoldHi.b : kColText.b);
+            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 66, 2, sub,
+                                             active ? kColGold.r : kColMuted.r,
+                                             active ? kColGold.g : kColMuted.g,
+                                             active ? kColGold.b : kColMuted.b);
+        };
+        drawUtilCard(kPressIdGfxBase + 10, {24, oy + 398, 232, 118}, "Pixel Crisp", "Nearest 2x", !isSmooth);
+        drawUtilCard(kPressIdGfxBase + 11, {272, oy + 398, 232, 118}, "Soft Smooth", "Bilinear blend", isSmooth);
+        drawUtilCard(kPressIdGfxBase + 12, {520, oy + 398, 232, 118}, "Swap Screens",
+                     screensSwapped ? "Swapped (R2)" : "Standard (R2)", screensSwapped);
+        drawUtilCard(kPressIdGfxBase + 13, {768, oy + 398, 232, 118}, "FPS HUD",
+                     showFps ? "ON" : "OFF", showFps);
+
         SDL_Rect infoBox{24, oy + 586, 976, 148};
         drawBevelFrame(ren, infoBox, kColSurface, false, false, false);
         BitmapText::drawCenteredShadowed(ren, 512, infoBox.y + 30, 2,
-                                         "Changes apply right away. Text stays at native 1.0x size.",
+                                         "Changes apply right away. Text stays crisp at 1.0x.",
                                          kColText.r, kColText.g, kColText.b);
         if (!statusToast.empty()) {
             SDL_Rect ribbon{262, infoBox.y + 76, 500, 42};
@@ -1746,7 +1802,7 @@ void HudBottom::render(SDL_Renderer* ren,
                                              kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
         } else {
             BitmapText::drawCenteredShadowed(ren, 512, infoBox.y + 84, 2,
-                                             "Settings save automatically.",
+                                             "Saved automatically to saves/display.cfg.",
                                              kColMuted.r, kColMuted.g, kColMuted.b);
         }
         drawSwappedPill();
@@ -1780,14 +1836,14 @@ void HudBottom::render(SDL_Renderer* ren,
         BitmapText::drawShadowed(ren, 44, oy + 124, 2, "Physical Controls", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 
         static constexpr const char* kCtrlKeys[10] = {
-            "D-Pad / Stick", "A", "B", "X / Y / L1", "R1",
-            "L2", "R2", "START", "SELECT + R1", "START + SELECT"
+            "D-Pad / Stick", "A", "B", "L1", "R1",
+            "L2", "R2", "SELECT", "SELECT + R1", "START / +SEL"
         };
         static constexpr const char* kCtrlDesc[10] = {
-            "Move / Menu hover", "Attack / Confirm", "Back / Close menu",
-            "Cast Skill / Item", "Page A/B or next tab",
-            "Switch party leader", "Swap Top and Bottom",
-            "Open or close Pause", "Speed 1x / 2x / 3x", "Exit to PortMaster"
+            "Move / Menu cursor", "Attack / Confirm", "Back / Close menu",
+            "Prev tab / Quick slot", "Next tab / Page A/B",
+            "Switch party / Pause char", "Swap Top and Bottom",
+            "Toggle Auto-Battle", "Speed 1x / 2x / 3x", "Pause / Exit PortMaster"
         };
         for (int i = 0; i < 10; ++i) {
             int ry = oy + 162 + i * 56;
@@ -1970,7 +2026,7 @@ void HudBottom::render(SDL_Renderer* ren,
     }
 
     if (mode == BottomScreenMode::TitleDeck) {
-        renderTitleDeck(ren, oy, party, slotExists, graphicsScaleMode, languageId);
+        renderTitleDeck(ren, oy, party, slotExists, graphicsScaleMode, languageId, scaleFilter);
         drawSwappedPill();
         return;
     }
@@ -2085,7 +2141,8 @@ void HudBottom::render(SDL_Renderer* ren,
             } else if (activeTabIdx == 4) {
                 renderQuestBody(ren, party, oy, 88, 580);
             } else if (activeTabIdx == 5) {
-                renderPauseSystemTab(ren, oy, ffSpeed, safeSlot, slotExists, graphicsScaleMode, languageId, &party);
+                renderPauseSystemTab(ren, oy, ffSpeed, safeSlot, slotExists, graphicsScaleMode, languageId, &party,
+                                     screensSwapped, scaleFilter, showFps);
             } else {
                 SDL_Rect leftPanel{24, oy + 88, 536, 580};
                 drawBevelFrame(ren, leftPanel, kColSurface, false, false, true);
@@ -3043,32 +3100,56 @@ void HudBottom::renderPausePartyTab(SDL_Renderer* ren, const LivePartyState& par
 
 void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int activeSaveSlot,
                                      const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                                     int languageId, const LivePartyState* party) const {
+                                     int languageId, const LivePartyState* party,
+                                     bool screensSwapped, int scaleFilter, bool showFps) const {
     SDL_Rect leftCard{24, oy + 88, 480, 580};
     drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
     BitmapText::drawShadowed(ren, 40, oy + 104, 2, "Display & System", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 
-    static constexpr const char* kGfxTitles[4] = {"Crisp Fit", "Integer 2x", "Smooth Fit", "Full Screen"};
-    static constexpr const char* kGfxSub[4]    = {"1000x720", "960x640", "1000x720", "1024x768"};
-    const int curGfx = std::clamp(graphicsScaleMode, 0, 3);
-    for (int i = 0; i < 4; ++i) {
-        int col = i % 2;
-        int row = i / 2;
-        SDL_Rect gr{40 + col * 226, oy + 136 + row * 104, 214, 94};
-        bool sel = (i == curGfx);
+    static constexpr const char* kVpTitles[3] = {"Native 1x", "Close Zoom", "Classic 3:2"};
+    static constexpr const char* kVpSub[3]    = {"512x384", "448x336", "480x320"};
+    const int curVp = std::clamp(graphicsScaleMode, 0, 2);
+    for (int i = 0; i < 3; ++i) {
+        SDL_Rect gr{40 + i * 149, oy + 136, 142, 86};
+        bool sel = (i == curVp);
         bool pressed = (pressedId_ == kPressIdSysGfxBase + i);
         drawBevelFrame(ren, gr, pressed ? kColPressed : (sel ? kColHover : kColElevated), sel, pressed, false);
-        BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 22, 2, kGfxTitles[i],
+        BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 18, 2, kVpTitles[i],
                                          sel ? kColGoldHi.r : kColText.r,
                                          sel ? kColGoldHi.g : kColText.g,
                                          sel ? kColGoldHi.b : kColText.b);
-        BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 52, 1, kGfxSub[i],
+        BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 46, 1, kVpSub[i],
                                          kColMuted.r, kColMuted.g, kColMuted.b);
         if (sel) {
-            BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 72, 1, "ACTIVE",
+            BitmapText::drawCenteredShadowed(ren, gr.x + gr.w / 2, gr.y + 66, 1, "ACTIVE",
                                              kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
         }
     }
+
+    const bool isSmooth = (scaleFilter != 0);
+    SDL_Rect crispR{40, oy + 236, 142, 72};
+    drawBevelFrame(ren, crispR, pressedId_ == kPressIdSysGfxBase + 10 ? kColPressed : (!isSmooth ? kColHover : kColElevated),
+                   !isSmooth, pressedId_ == kPressIdSysGfxBase + 10, false);
+    BitmapText::drawCenteredShadowed(ren, crispR.x + crispR.w / 2, crispR.y + 28, 2, "Crisp",
+                                     !isSmooth ? kColGoldHi.r : kColText.r,
+                                     !isSmooth ? kColGoldHi.g : kColText.g,
+                                     !isSmooth ? kColGoldHi.b : kColText.b);
+
+    SDL_Rect smoothR{189, oy + 236, 142, 72};
+    drawBevelFrame(ren, smoothR, pressedId_ == kPressIdSysGfxBase + 11 ? kColPressed : (isSmooth ? kColHover : kColElevated),
+                   isSmooth, pressedId_ == kPressIdSysGfxBase + 11, false);
+    BitmapText::drawCenteredShadowed(ren, smoothR.x + smoothR.w / 2, smoothR.y + 28, 2, "Smooth",
+                                     isSmooth ? kColGoldHi.r : kColText.r,
+                                     isSmooth ? kColGoldHi.g : kColText.g,
+                                     isSmooth ? kColGoldHi.b : kColText.b);
+
+    SDL_Rect fpsR{338, oy + 236, 142, 72};
+    drawBevelFrame(ren, fpsR, pressedId_ == kPressIdSysGfxBase + 12 ? kColPressed : (showFps ? kColHover : kColElevated),
+                   showFps, pressedId_ == kPressIdSysGfxBase + 12, false);
+    BitmapText::drawCenteredShadowed(ren, fpsR.x + fpsR.w / 2, fpsR.y + 28, 2, showFps ? "FPS: ON" : "FPS: OFF",
+                                     showFps ? kColGoldHi.r : kColText.r,
+                                     showFps ? kColGoldHi.g : kColText.g,
+                                     showFps ? kColGoldHi.b : kColText.b);
 
     char spdLbl[24];
     std::snprintf(spdLbl, sizeof(spdLbl), "Speed: %dx", std::clamp(ffSpeed, 1, 3));
@@ -3081,10 +3162,13 @@ void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int
                                      ffSpeed > 1 ? kColGoldHi.b : kColText.b);
 
     SDL_Rect swpR{266, oy + 348, 214, 72};
-    drawBevelFrame(ren, swpR, pressedId_ == kPressIdSysSwap ? kColPressed : kColElevated,
-                   false, pressedId_ == kPressIdSysSwap, false);
-    BitmapText::drawCenteredShadowed(ren, swpR.x + swpR.w / 2, swpR.y + 28, 2, "Swap (R2)",
-                                     kColText.r, kColText.g, kColText.b);
+    drawBevelFrame(ren, swpR, pressedId_ == kPressIdSysSwap ? kColPressed : (screensSwapped ? kColHover : kColElevated),
+                   screensSwapped, pressedId_ == kPressIdSysSwap, false);
+    BitmapText::drawCenteredShadowed(ren, swpR.x + swpR.w / 2, swpR.y + 28, 2,
+                                     screensSwapped ? "Swapped (R2)" : "Swap (R2)",
+                                     screensSwapped ? kColGoldHi.r : kColText.r,
+                                     screensSwapped ? kColGoldHi.g : kColText.g,
+                                     screensSwapped ? kColGoldHi.b : kColText.b);
 
     SDL_Rect langR{40, oy + 432, 440, 104};
     drawBevelFrame(ren, langR, pressedId_ == kPressIdSysLang ? kColPressed : kColElevated,
@@ -3141,7 +3225,7 @@ void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int
 
 void HudBottom::renderTitleDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
                                 const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                                int languageId) const {
+                                int languageId, int scaleFilter) const {
     SDL_Rect hdr{36, oy + 28, 952, 126};
     drawBevelFrame(ren, hdr, kColHudHdr, true, false, true);
     BitmapText::drawCenteredShadowed(ren, 512, oy + 52, 4, "INOTIA 3", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
@@ -3183,11 +3267,12 @@ void HudBottom::renderTitleDeck(SDL_Renderer* ren, int oy, const LivePartyState&
         }
     }
 
-    static constexpr const char* kScaleNames[4] = {"Crisp Fit", "Integer 2x", "Smooth Fit", "Full Stretch"};
+    static constexpr const char* kScaleNames[3] = {"Native 1x", "Close Zoom", "Classic 3:2"};
+    const char* fName = (scaleFilter != 0) ? "Smooth" : "Crisp";
     SDL_Rect disp{36, oy + 566, 468, 92};
     drawBevelFrame(ren, disp, pressedId_ == 420 ? kColPressed : kColElevated, false, pressedId_ == 420, false);
     BitmapText::drawCenteredShadowed(ren, disp.x + disp.w / 2, disp.y + 34, 2,
-                                     std::string("Display: ") + kScaleNames[std::clamp(graphicsScaleMode, 0, 3)],
+                                     std::string("Display: ") + kScaleNames[std::clamp(graphicsScaleMode, 0, 2)] + " (" + fName + ")",
                                      kColText.r, kColText.g, kColText.b);
     SDL_Rect lang{520, oy + 566, 468, 92};
     drawBevelFrame(ren, lang, pressedId_ == 421 ? kColPressed : kColElevated, false, pressedId_ == 421, false);

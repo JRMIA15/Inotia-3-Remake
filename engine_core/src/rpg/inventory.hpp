@@ -57,6 +57,7 @@ class Inventory {
 public:
     static constexpr int kMaxBagSlots = 40;
     static constexpr int kMaxStorageSlots = 40;
+    static constexpr int kMaxStackSize = 99;
     static constexpr int kEquipSlots = 8;
     static constexpr int kShortcutSlots = 12; // Page A (0..5) + Page B (6..11)
 
@@ -67,12 +68,14 @@ public:
     std::array<std::array<ItemStack, kEquipSlots>, 3> equippedItems{};
     std::array<ShortcutEntry, kShortcutSlots> shortcuts{};
 
-    bool addItem(uint16_t itemId, int count = 1);
-    bool addItemStack(const ItemStack& st);
+    bool addItem(uint16_t itemId, int count = 1, const GameDatabase* db = nullptr);
+    bool addItemStack(const ItemStack& st, const GameDatabase* db = nullptr);
     bool depositToStorage(int bagIdx);
     bool withdrawFromStorage(int storageIdx);
     bool removeItem(uint16_t itemId, int count = 1);
+    bool removeBagIndex(int bagIdx, int count = 1);
     int itemCount(uint16_t itemId) const;
+    bool equipBagIndex(int partyIdx, int bagIdx, int classId, const GameDatabase& db, int explicitSlot = -1);
     bool equipItem(int partyIdx, uint16_t itemId, const GameDatabase& db);
     bool unequipSlot(int partyIdx, int slot0to7);
     void computeGearBonuses(int partyIdx, const GameDatabase& db, int& outDmg, int& outDef, int& outMagDef) const;

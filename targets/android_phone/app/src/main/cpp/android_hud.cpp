@@ -49,27 +49,28 @@ void AndroidHud::resetPointers() {
     gameTouchPointerId_ = -1;
 }
 
-void AndroidHud::setScreenMetrics(int w, int h, int safeL, int safeT, int safeR, int safeB, int viewportMode) {
+void AndroidHud::setScreenMetrics(int w, int h, int safeL, int safeT, int safeR, int safeB, int viewportMode, float density) {
     screenW_ = std::max(1, w);
     screenH_ = std::max(1, h);
     safeL_ = std::max(0, safeL);
     safeT_ = std::max(0, safeT);
     safeR_ = std::max(0, safeR);
     safeB_ = std::max(0, safeB);
+    density_ = std::clamp(density, 1.0f, 5.0f);
     recomputeLayout(viewportMode);
 }
 
 void AndroidHud::recomputeLayout(int viewportMode) {
     const float fw = static_cast<float>(screenW_);
     const float fh = static_cast<float>(screenH_);
-    const float unit = std::clamp(fh / 720.0f, 0.75f, 2.2f);
-    const float minTap = std::max(48.0f * unit, 52.0f);
-    const float gap = std::max(8.0f * unit, 8.0f);
+    const float dp = std::min(std::clamp(density_, 1.5f, 4.5f), fh / 360.0f);
+    const float minTap = 48.0f * dp;
+    const float gap = 8.0f * dp;
 
-    const float sl = static_cast<float>(safeL_) + 12.0f * unit;
-    const float st = static_cast<float>(safeT_) + 12.0f * unit;
-    const float sr = fw - static_cast<float>(safeR_) - 12.0f * unit;
-    const float sb = fh - static_cast<float>(safeB_) - 12.0f * unit;
+    const float sl = static_cast<float>(safeL_) + 12.0f * dp;
+    const float st = static_cast<float>(safeT_) + 10.0f * dp;
+    const float sr = fw - static_cast<float>(safeR_) - 12.0f * dp;
+    const float sb = fh - static_cast<float>(safeB_) - 10.0f * dp;
 
     if (viewportMode == 1) { // Classic 3:2 Fit
         logicalW_ = 480;
@@ -85,25 +86,29 @@ void AndroidHud::recomputeLayout(int viewportMode) {
         vp_ = {0, 0, screenW_, screenH_};
     }
 
-    // Joystick (bottom-left)
-    joyRadius_ = std::clamp(fh * 0.145f, 68.0f, 140.0f);
-    joyBaseCx_ = sl + joyRadius_ + 16.0f * unit;
-    joyBaseCy_ = sb - joyRadius_ - 12.0f * unit;
-
-    // 3-member Party Cards (top-left)
-    const float cardW = std::clamp(fw * 0.17f, 172.0f, 290.0f);
-    const float cardH = std::max(minTap, std::clamp(fh * 0.085f, 52.0f, 84.0f));
-    for (int i = 0; i < 3; ++i) {
-        partyRects_[static_cast<size_t>(i)] = {sl, st + static_cast<float>(i) * (cardH + gap * 0.75f), cardW, cardH};
+    // Floating Digital Analog Joystick (bottom-left, zero D-Pad arrows)
+    joyRadius_ = std::clamp(58.0f * dp, 64.0f, fh * 0.22f);
+    joyRestCx_ = sl + joyRadius_ + 14.0f * dp;
+    joyRestCy_ = sb - joyRadius_ - 10.0f * dp;
+    if (joyPointerId_ < 0) {
+        joyBaseCx_ = joyRestCx_;
+        joyBaseCy_ = joyRestCy_;
     }
 
-    // Minimap & 2-row quick buttons (top-right)
-    const float mmW = std::clamp(fw * 0.135f, 132.0f, 230.0f);
+    // 3-member Party Cards (top-left)
+    const float cardW = std::clamp(132.0f * dp, 168.0f, fw * 0.22f);
+    const float cardH = std::max(minTap * 0.88f, 42.0f * dp);
+    for (int i = 0; i < 3; ++i) {
+        partyRects_[static_cast<size_t>(i)] = {sl, st + static_cast<float>(i) * (cardH + gap * 0.65f), cardW, cardH};
+    }
+
+    // Minimap & quick buttons (top-right)
+    const float mmW = std::clamp(112.0f * dp, 132.0f, fw * 0.17f);
     const float mmH = mmW * 0.66f;
     minimapRect_ = {sr - mmW, st, mmW, mmH};
 
-    const float qbW = std::max(minTap + 10.0f, std::clamp(fw * 0.068f, 68.0f, 120.0f));
-    const float qbH = std::max(minTap * 0.85f, 44.0f);
+    const float qbW = std::max(44.0f * dp, 64.0f);
+    const float qbH = std::max(38.0f * dp, 44.0f);
     const float qbY = st + mmH + gap;
     btnSys_   = {sr - qbW, qbY, qbW, qbH};
     btnSpeed_ = {sr - qbW * 2.0f - gap, qbY, qbW, qbH};
@@ -111,29 +116,37 @@ void AndroidHud::recomputeLayout(int viewportMode) {
     btnMenu_  = {sr - qbW, qbY + qbH + gap, qbW, qbH};
     btnQuest_ = {sr - qbW * 2.0f - gap, qbY + qbH + gap, qbW, qbH};
 
-    // Discreet top-left SYS trigger during non-gameplay menus (never overlaps Pause Close icon at top-right)
-    btnMenuSys_ = {sl, st, qbW + 8.0f, qbH};
+    // Discreet corner SYS trigger only on Title
+    btnMenuSys_ = {sl, st, qbW + 6.0f * dp, qbH};
 
-    // Right-bottom: Attack + Back + 3x2 skill grid
-    const float atkSize = std::max(minTap * 1.45f, std::clamp(fh * 0.155f, 80.0f, 142.0f));
+    // Right-bottom: original Inotia 3 circular ATK (74dp) + 2 concentric skill arcs (48dp)
+    const float atkSize = std::max(minTap * 1.35f, 74.0f * dp);
     btnAtk_ = {sr - atkSize, sb - atkSize, atkSize, atkSize};
-    const float backSize = std::max(minTap, atkSize * 0.56f);
-    btnBack_ = {sr - backSize, btnAtk_.y - backSize - gap, backSize, backSize};
+    btnBack_ = {0, 0, 0, 0}; // Removed from Gameplay to prevent mis-clicks
 
-    const float slotSz = std::max(minTap, std::clamp(fh * 0.105f, 54.0f, 96.0f));
-    const float gridRight = btnAtk_.x - 14.0f * unit;
-    for (int i = 0; i < 6; ++i) {
-        const int col = i % 3;
-        const int row = i / 3;
-        const float x = gridRight - static_cast<float>(3 - col) * slotSz - static_cast<float>(2 - col) * gap;
-        const float y = sb - static_cast<float>(2 - row) * slotSz - static_cast<float>(1 - row) * gap;
-        slotRects_[static_cast<size_t>(i)] = {x, y, slotSz, slotSz};
+    const float atkCx = btnAtk_.cx();
+    const float atkCy = btnAtk_.cy();
+    const float slotSz = std::max(minTap, 48.0f * dp);
+    const float arcR1 = 78.0f * dp;
+    const float arcR2 = 134.0f * dp;
+    static constexpr float kAngles1[3] = {182.0f, 136.0f, 90.0f};
+    static constexpr float kAngles2[3] = {175.0f, 148.0f, 121.0f};
+    for (int i = 0; i < 3; ++i) {
+        const float r1 = kAngles1[i] * 3.14159265f / 180.0f;
+        const float cx1 = atkCx + std::cos(r1) * arcR1;
+        const float cy1 = atkCy - std::sin(r1) * arcR1;
+        slotRects_[static_cast<size_t>(i)] = {cx1 - slotSz * 0.5f, cy1 - slotSz * 0.5f, slotSz, slotSz};
+
+        const float r2 = kAngles2[i] * 3.14159265f / 180.0f;
+        const float cx2 = atkCx + std::cos(r2) * arcR2;
+        const float cy2 = atkCy - std::sin(r2) * arcR2;
+        slotRects_[static_cast<size_t>(i + 3)] = {cx2 - slotSz * 0.5f, cy2 - slotSz * 0.5f, slotSz, slotSz};
     }
-    btnPage_ = {slotRects_[0].x, slotRects_[0].y - qbH - gap, slotSz * 1.65f, qbH};
+    btnPage_ = {slotRects_[3].x - slotSz - gap * 0.5f, sb - qbH, std::max(48.0f * dp, 64.0f), qbH};
 
     // Cutscene controls
-    const float cw = std::clamp(fw * 0.125f, 124.0f, 210.0f);
-    const float ch = std::max(minTap, std::clamp(fh * 0.08f, 48.0f, 70.0f));
+    const float cw = std::clamp(112.0f * dp, 124.0f, 210.0f);
+    const float ch = std::max(minTap, 46.0f * dp);
     btnNext_ = {sr - cw, sb - ch, cw, ch};
     btnSkip_ = {sr - cw, st, cw, ch * 0.9f};
 }
@@ -228,22 +241,14 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
         return out;
     }
 
-    // 2. Virtual joystick tracking (field only)
+    // 2. Floating Digital Analog Joystick (14% deadzone ramp, lower-left quadrant)
     if (inField) {
         if (action == 0 && joyPointerId_ < 0) {
-            const float dx = px - joyBaseCx_;
-            const float dy = py - joyBaseCy_;
-            if (dx * dx + dy * dy <= (joyRadius_ * 1.45f) * (joyRadius_ * 1.45f)) {
+            if (px <= screenW_ * 0.45f && py >= screenH_ * 0.38f) {
                 joyPointerId_ = pointerId;
-                const float dist = std::sqrt(dx * dx + dy * dy);
-                const float maxR = joyRadius_ * 0.85f;
-                if (dist > 8.0f) {
-                    const float s = std::min(dist, maxR) / maxR;
-                    joyX_ = (dx / dist) * s;
-                    joyY_ = (dy / dist) * s;
-                } else {
-                    joyX_ = joyY_ = 0.0f;
-                }
+                joyBaseCx_ = std::clamp(px, safeL_ + joyRadius_ + 8.0f, screenW_ * 0.42f);
+                joyBaseCy_ = std::clamp(py, screenH_ * 0.42f, screenH_ - safeB_ - joyRadius_ - 8.0f);
+                joyX_ = joyY_ = 0.0f;
                 return out;
             }
         } else if (pointerId == joyPointerId_) {
@@ -252,8 +257,10 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
                 const float dy = py - joyBaseCy_;
                 const float dist = std::sqrt(dx * dx + dy * dy);
                 const float maxR = joyRadius_ * 0.85f;
-                if (dist > 8.0f) {
-                    const float s = std::min(dist, maxR) / maxR;
+                const float norm = std::min(dist / std::max(1.0f, maxR), 1.0f);
+                constexpr float kDeadzone = 0.14f;
+                if (norm > kDeadzone) {
+                    const float s = (norm - kDeadzone) / (1.0f - kDeadzone);
                     joyX_ = (dx / dist) * s;
                     joyY_ = (dy / dist) * s;
                 } else {
@@ -261,12 +268,16 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
                 }
             } else {
                 joyPointerId_ = -1;
+                joyBaseCx_ = joyRestCx_;
+                joyBaseCy_ = joyRestCy_;
                 joyX_ = joyY_ = 0.0f;
             }
             return out;
         }
     } else if (joyPointerId_ >= 0 && pointerId == joyPointerId_ && action >= 2) {
         joyPointerId_ = -1;
+        joyBaseCx_ = joyRestCx_;
+        joyBaseCy_ = joyRestCy_;
         joyX_ = joyY_ = 0.0f;
     }
 
@@ -280,7 +291,6 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
             if (btnMenu_.contains(px, py)) { out.menuPressed = true; return out; }
             if (btnSpeed_.contains(px, py)) { out.cycleSpeed = true; return out; }
             if (btnAtk_.contains(px, py)) { out.attackPressed = true; return out; }
-            if (btnBack_.contains(px, py)) { out.backPressed = true; return out; }
             if (btnPage_.contains(px, py)) { out.togglePage = true; return out; }
             for (int i = 0; i < 6; ++i) {
                 if (slotRects_[static_cast<size_t>(i)].contains(px, py)) { out.castSlot = i; return out; }
@@ -292,12 +302,15 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
                 }
             }
         } else {
-            if (btnMenuSys_.contains(px, py)) { modal_ = AndroidModal::System; deleteConfirmSlot_ = -1; return out; }
+            // Only show discreet SYS on Title and SKIP on skippable Cutscene; pass all other touches straight through.
+            if (snap.mode == native::AppMode::Title && btnMenuSys_.contains(px, py)) {
+                modal_ = AndroidModal::System;
+                deleteConfirmSlot_ = -1;
+                return out;
+            }
             if (inCutscene) {
                 if (btnNext_.contains(px, py)) { out.advanceDialog = true; return out; }
                 if (btnSkip_.contains(px, py) && snap.cutsceneSkippable) { out.skipCutscene = true; return out; }
-            } else if (snap.mode != native::AppMode::Title && snap.mode != native::AppMode::GameOver) {
-                if (btnBack_.contains(px, py)) { out.backPressed = true; return out; }
             }
         }
     }

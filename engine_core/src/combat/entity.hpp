@@ -94,6 +94,12 @@ struct Entity {
     float atkDelaySec = 1.25f;
     bool aggroed = false;
     bool isMoving = false;
+    uint8_t monFlags = 0;
+    int baseSightHalfTiles = 10;
+    bool returningHome = false;
+    int fleeTicks = 0;
+    float targetLockSec = 0.0f;
+    int16_t lastSpriteAnchorY = 36;
     int statPoints = 0;
     int skillPoints = 0;
     std::unordered_map<uint16_t, uint8_t> skillLevels;

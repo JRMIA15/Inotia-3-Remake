@@ -38,6 +38,8 @@ struct WorldView {
 class WorldMap {
 public:
     bool loadMap(const std::string& resDir, int mapId, const GameDatabase& db, IAudioSink* audio = nullptr);
+    void setViewHeight(float h);
+    float viewHeight() const { return viewHeight_; }
     WorldView computeWorldView(const ViewportConfig& vp) const;
     void snapCamera(Vec2 target, const ViewportConfig& vp);
     void updateCamera(Vec2 target, const ViewportConfig& vp, float dt);
@@ -74,6 +76,7 @@ private:
     CollisionGrid collision_;
     Vec2 camera_{0, 0};
     Vec2 renderCamera_{0, 0};
+    float viewHeight_ = 240.0f;
     float shakeTimer_ = 0.0f;
     float shakeDuration_ = 0.0f;
     float shakeIntensity_ = 0.0f;

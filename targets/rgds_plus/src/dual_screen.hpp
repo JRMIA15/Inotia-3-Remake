@@ -38,12 +38,18 @@ struct GameViewportTransform {
     void displayToGame(int dx, int dy, int& outGx, int& outGy) const;
 };
 
-enum class GraphicsScaleMode : int {
-    CrispFit = 0,    // 1000x720 nearest LUT inside Carnia bezel
-    Integer2x = 1,   // 960x640 exact 2x pixel doubling
-    SmoothFit = 2,   // 1000x720 fixed-point bilinear LUT (0 floats in inner loop)
-    FullStretch = 3, // 1024x768 fullscreen nearest LUT
+enum class ViewportPreset : int {
+    NativeFull = 0, // 512x384 -> 1024x768 exact 2x fullscreen (viewHeight = 240)
+    CloseZoom  = 1, // 512x384 -> 1024x768 exact 2x fullscreen (viewHeight = 192, zoomed 2x world)
+    Classic32  = 2, // 480x320 -> 960x640 centered inside Carnia Grimoire bezel
 };
+
+enum class ScaleFilter : int {
+    PixelCrisp = 0, // Nearest exact integer pixel doubling
+    SoftSmooth = 1, // Fast 2x integer smooth bilinear (no float LUT overhead)
+};
+
+using GraphicsScaleMode = ViewportPreset;
 
 /// Manages RG DS Plus dual 1024x768 displays (native Linux DRM/KMS DSI-1 + DSI-2 on BananaOS)
 /// with desktop single-window SDL2 fallback.
@@ -69,7 +75,7 @@ public:
     void presentTop(const uint8_t* directTopRgba,
                     const TopCursorOverlay* cursorOverlay = nullptr);
     bool canPresentBottom();
-    void presentBottom();
+    void presentBottom(bool waitIfBusy = false);
 
     /// Re-awakens any dual-panel backlight/DPMS turned off by BananaOS lid-close suspend.
     void ensureBacklightsAwake(bool force = false);
@@ -96,8 +102,12 @@ public:
 
     const GameViewportTransform& topViewport() const { return topViewport_; }
     void setGameResolution(int w, int h);
-    void setGraphicsScaleMode(GraphicsScaleMode mode);
-    GraphicsScaleMode graphicsScaleMode() const { return scaleMode_; }
+    void setViewportPreset(ViewportPreset preset);
+    ViewportPreset viewportPreset() const { return viewportPreset_; }
+    void setScaleFilter(ScaleFilter filter);
+    ScaleFilter scaleFilter() const { return scaleFilter_; }
+    void setGraphicsScaleMode(GraphicsScaleMode mode) { setViewportPreset(mode); }
+    GraphicsScaleMode graphicsScaleMode() const { return viewportPreset_; }
 
 private:
 #ifdef __linux__
@@ -174,7 +184,8 @@ private:
     bool dualWindow_ = false;
     bool vsyncEnabled_ = false;
     bool swapped_ = false;
-    GraphicsScaleMode scaleMode_ = GraphicsScaleMode::Integer2x;
+    ViewportPreset viewportPreset_ = ViewportPreset::NativeFull;
+    ScaleFilter scaleFilter_ = ScaleFilter::PixelCrisp;
 };
 
 } // namespace inotia3

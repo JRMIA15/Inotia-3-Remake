@@ -38,6 +38,7 @@ public:
 private:
     struct Tex {
         int w = 0, h = 0;
+        bool opaque = false;
         std::vector<uint8_t> rgba;
     };
 

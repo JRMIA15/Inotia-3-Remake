@@ -31,7 +31,8 @@ public:
     bool init(const std::string& resDir, const std::string& saveDir,
               ViewportConfig vp, IAudioSink* audio = nullptr);
 
-    void setViewport(ViewportConfig vp) { vp_ = vp; }
+    void setViewport(ViewportConfig vp);
+    void setWorldViewHeight(float h);
     const ViewportConfig& viewport() const { return vp_; }
 
     void startNewGame(int classId);
@@ -94,11 +95,16 @@ public:
             pauseCursor_ = 0;
             pauseDetailOpen_ = false;
             pauseQuestScroll_ = 0;
+            pauseBagPage_ = 0;
             pauseMercPickerOpen_ = false;
         }
     }
     int pauseCursor() const { return pauseCursor_; }
     bool pauseDetailOpen() const { return pauseDetailOpen_; }
+    bool discardBagIndex(int bagIdx);
+    void executeSystemMenuAction(int idx);
+    void resetOutOfCombatTimer();
+    void playSfxById(int16_t sfxId) const;
     bool isAudioMuted() const { return audioMuted_; }
     int titleCursor() const { return titleCursor_; }
     bool anySaveExists() const;
@@ -201,6 +207,7 @@ private:
     int pauseCursor_ = 0;
     int pauseSubCursor_ = 0;
     int pauseQuestScroll_ = 0;
+    int pauseBagPage_ = 0;
     int pauseSaveSlot_ = 0;
     bool pauseQuestShowCompleted_ = false;
     bool pauseDetailOpen_ = false;
@@ -225,6 +232,8 @@ private:
     float portalCooldownSec_ = 0.0f;
     float cutsceneWaitTimer_ = 0.0f;
     float regenTimerSec_ = 0.0f;
+    float outOfCombatTimer_ = 0.0f;
+    float outOfCombatRegenAccum_ = 0.0f;
     float animTime_ = 0.0f;
     float fadeAlpha_ = 0.0f;
     float fadeTarget_ = 0.0f;
@@ -235,6 +244,7 @@ private:
     uint32_t nextEntityId_ = 2000;
     Entity savedMainHero_{};
     std::array<uint16_t, Inventory::kEquipSlots> savedHeroEquip_{};
+    std::array<ItemStack, Inventory::kEquipSlots> savedHeroEquipItems_{};
     std::array<ShortcutEntry, 12> savedHeroShortcuts_{};
     std::string eventTipToast_;
     float eventTipTimer_ = 0.0f;
@@ -324,6 +334,7 @@ private:
     void snapCutsceneActorsToTargets();
     void resolvePartyAnimParams(int partyIdx, uint8_t reqActKind, AnimTypeInfo& outAi, uint8_t& outEffectiveActKind) const;
     void dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill = nullptr, int skillLv = 1);
+    void grantExpToParty(uint32_t expGain);
     void handleMonsterKilled(Entity& killer, Entity& m);
     int entityHateSlot(const Entity& e) const;
     void addHateToMonster(Entity& m, const Entity& source, int32_t rawAmount);

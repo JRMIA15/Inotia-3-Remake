@@ -37,10 +37,11 @@ struct InputState {
 
     bool quitRequested = false;
 
-    // Lower screen touch / stylus state (1024x768 logical space)
+    // Touchscreen / stylus state (1024x768 logical space)
     bool touchDown = false;
     bool touchJustPressed = false;
     bool touchJustReleased = false;
+    bool touchFromPhysicalTop = false;
     int touchX = 0;
     int touchY = 0;
 };
@@ -68,21 +69,24 @@ private:
     bool prevSelect_ = false;
 
 #ifdef __linux__
-    int evdevFd_ = -1;
-    int evMinX_ = 0;
-    int evMaxX_ = 1023;
-    int evMinY_ = 0;
-    int evMaxY_ = 767;
-    int evRawX_ = 0;
-    int evRawY_ = 0;
-    int evSlot_ = 0;
-    int evActiveSlot_ = -1;
-    bool evHasPos_ = false;
-    bool evTouchDown_ = false;
-    bool evPrevTouchDown_ = false;
-    bool evUsesMt_ = false;
+    struct EvTouchDev {
+        int fd = -1;
+        int minX = 0, maxX = 1023;
+        int minY = 0, maxY = 767;
+        int rawX = 0, rawY = 0;
+        int slot = 0;
+        int activeSlot = -1;
+        bool hasPos = false;
+        bool touchDown = false;
+        bool prevTouchDown = false;
+        bool usesMt = false;
+        bool isPhysicalTop = false;
+    };
+    EvTouchDev evBot_{};
+    EvTouchDev evTop_{};
 
     void openEvdevTouchscreen();
+    void pollEvdevDev(EvTouchDev& dev, InputState& state);
     void pollEvdevTouch(InputState& state);
 #endif
 };

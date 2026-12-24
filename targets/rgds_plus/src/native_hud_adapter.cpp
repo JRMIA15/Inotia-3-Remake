@@ -241,56 +241,71 @@ void buildNativeHudState(const native::GameApp& app,
     }
     outParty.questStateHash = qh;
 
-    // Deduplicated Map Markers (cluster portals by destination map so markers never stack)
-    uint64_t mh = 14695981039346656037ULL;
-    struct PortalCluster { int sumX = 0, sumY = 0, count = 0; uint16_t destMapId = 0; };
-    std::unordered_map<uint16_t, PortalCluster> portalClusters;
-    for (const auto& p : app.worldMap().data().portals) {
-        auto& c = portalClusters[p.destMapId];
-        c.sumX += p.x;
-        c.sumY += p.y;
-        c.count += 1;
-        c.destMapId = p.destMapId;
-    }
-    for (const auto& kv : portalClusters) {
-        const auto& c = kv.second;
-        LiveMapMarker mk;
-        mk.kind = MapMarkerKind::Portal;
-        mk.tileX = c.sumX / std::max(1, c.count);
-        mk.tileY = c.sumY / std::max(1, c.count);
-        mk.refId = c.destMapId;
-        std::string destName = db.mapName(c.destMapId);
-        mk.title = destName.empty() ? ("Area " + std::to_string(c.destMapId)) : destName;
-        mk.detail = "Exit";
-        hashMix(mh, mk.refId);
-        hashMix(mh, static_cast<uint64_t>((mk.tileX << 8) | mk.tileY));
-        outParty.mapMarkers.push_back(std::move(mk));
-    }
+    // Cached Map Markers (only rebuild unordered_map portal clusters when map or quest state changes)
+    static int sCachedMapId = -1;
+    static uint64_t sCachedQuestHash = 0;
+    static std::vector<LiveMapMarker> sCachedMarkers;
+    static std::string sCachedOffMapHint;
+    static uint64_t sCachedMarkersHash = 0;
+    if (sCachedMapId == outParty.mapId && sCachedQuestHash == outParty.questStateHash && !sCachedMarkers.empty()) {
+        outParty.mapMarkers = sCachedMarkers;
+        outParty.offMapQuestHint = sCachedOffMapHint;
+        outParty.mapMarkersHash = sCachedMarkersHash;
+    } else {
+        uint64_t mh = 14695981039346656037ULL;
+        struct PortalCluster { int sumX = 0, sumY = 0, count = 0; uint16_t destMapId = 0; };
+        std::unordered_map<uint16_t, PortalCluster> portalClusters;
+        for (const auto& p : app.worldMap().data().portals) {
+            auto& c = portalClusters[p.destMapId];
+            c.sumX += p.x;
+            c.sumY += p.y;
+            c.count += 1;
+            c.destMapId = p.destMapId;
+        }
+        for (const auto& kv : portalClusters) {
+            const auto& c = kv.second;
+            LiveMapMarker mk;
+            mk.kind = MapMarkerKind::Portal;
+            mk.tileX = c.sumX / std::max(1, c.count);
+            mk.tileY = c.sumY / std::max(1, c.count);
+            mk.refId = c.destMapId;
+            std::string destName = db.mapName(c.destMapId);
+            mk.title = destName.empty() ? ("Area " + std::to_string(c.destMapId)) : destName;
+            mk.detail = "Exit";
+            hashMix(mh, mk.refId);
+            hashMix(mh, static_cast<uint64_t>((mk.tileX << 8) | mk.tileY));
+            outParty.mapMarkers.push_back(std::move(mk));
+        }
 
-    // Quest NPC markers on current map
-    for (const auto& npc : app.npcs()) {
-        for (const auto& q : outParty.quests) {
-            if (q.endNpcId == static_cast<int16_t>(npc.refId)) {
-                LiveMapMarker mk;
-                mk.kind = q.complete ? MapMarkerKind::QuestNpcTurnIn : MapMarkerKind::QuestNpcActive;
-                mk.tileX = static_cast<int>(npc.pos.x) / 16;
-                mk.tileY = static_cast<int>(npc.pos.y) / 16;
-                mk.refId = npc.refId;
-                mk.questLinked = true;
-                mk.title = npc.name;
-                mk.detail = q.complete ? "Turn In Quest" : q.title;
-                hashMix(mh, mk.refId);
-                hashMix(mh, static_cast<uint64_t>(mk.kind));
-                outParty.mapMarkers.push_back(std::move(mk));
-                break;
+        for (const auto& npc : app.npcs()) {
+            for (const auto& q : outParty.quests) {
+                if (q.endNpcId == static_cast<int16_t>(npc.refId)) {
+                    LiveMapMarker mk;
+                    mk.kind = q.complete ? MapMarkerKind::QuestNpcTurnIn : MapMarkerKind::QuestNpcActive;
+                    mk.tileX = static_cast<int>(npc.pos.x) / 16;
+                    mk.tileY = static_cast<int>(npc.pos.y) / 16;
+                    mk.refId = npc.refId;
+                    mk.questLinked = true;
+                    mk.title = npc.name;
+                    mk.detail = q.complete ? "Turn In Quest" : q.title;
+                    hashMix(mh, mk.refId);
+                    hashMix(mh, static_cast<uint64_t>(mk.kind));
+                    outParty.mapMarkers.push_back(std::move(mk));
+                    break;
+                }
             }
         }
+        if (!outParty.quests.empty() && outParty.quests[0].targetMapId >= 0 &&
+            outParty.quests[0].targetMapId != outParty.mapId && !outParty.quests[0].targetMapName.empty()) {
+            outParty.offMapQuestHint = "Quest in " + outParty.quests[0].targetMapName;
+        }
+        outParty.mapMarkersHash = mh;
+        sCachedMapId = outParty.mapId;
+        sCachedQuestHash = outParty.questStateHash;
+        sCachedMarkers = outParty.mapMarkers;
+        sCachedOffMapHint = outParty.offMapQuestHint;
+        sCachedMarkersHash = mh;
     }
-    if (!outParty.quests.empty() && outParty.quests[0].targetMapId >= 0 &&
-        outParty.quests[0].targetMapId != outParty.mapId && !outParty.quests[0].targetMapName.empty()) {
-        outParty.offMapQuestHint = "Quest in " + outParty.quests[0].targetMapName;
-    }
-    outParty.mapMarkersHash = mh;
 
     // Pause Tab Stats for menuCharIndex
     const auto& me = party[static_cast<size_t>(menuIdx)];
@@ -308,18 +323,25 @@ void buildNativeHudState(const native::GameApp& app,
     }
     outParty.menuStats.baseStat = {me.baseStats.str, me.baseStats.dex, me.baseStats.vit, me.baseStats.intel, me.baseStats.men};
     outParty.menuStats.bonusStat = {me.bonusStats.str, me.bonusStats.dex, me.bonusStats.vit, me.bonusStats.intel, me.bonusStats.men};
+    const int effPrim[5] = {
+        me.stats.effectivePrimary.str > 0 ? me.stats.effectivePrimary.str : (me.baseStats.str + me.bonusStats.str),
+        me.stats.effectivePrimary.dex > 0 ? me.stats.effectivePrimary.dex : (me.baseStats.dex + me.bonusStats.dex),
+        me.stats.effectivePrimary.vit > 0 ? me.stats.effectivePrimary.vit : (me.baseStats.vit + me.bonusStats.vit),
+        me.stats.effectivePrimary.intel > 0 ? me.stats.effectivePrimary.intel : (me.baseStats.intel + me.bonusStats.intel),
+        me.stats.effectivePrimary.men > 0 ? me.stats.effectivePrimary.men : (me.baseStats.men + me.bonusStats.men),
+    };
     for (int k = 0; k < 5; ++k) {
-        outParty.menuStats.totalStat[static_cast<size_t>(k)] =
-            outParty.menuStats.baseStat[static_cast<size_t>(k)] + outParty.menuStats.bonusStat[static_cast<size_t>(k)];
+        outParty.menuStats.totalStat[static_cast<size_t>(k)] = effPrim[k];
     }
     outParty.menuStats.physDmg = me.stats.physDmg;
     outParty.menuStats.magDmg = me.stats.magDmg;
     outParty.menuStats.physDef = me.stats.physDef;
     outParty.menuStats.magDef = me.stats.magDef;
     outParty.menuStats.physCritTenths = static_cast<int>(me.stats.critPct * 10.0f);
-    outParty.menuStats.magCritTenths = static_cast<int>(me.stats.critPct * 10.0f);
+    outParty.menuStats.magCritTenths = static_cast<int>(me.stats.magCritPct * 10.0f);
     outParty.menuStats.physEvdTenths = static_cast<int>(me.stats.evadePct * 10.0f);
-    outParty.menuStats.magEvdTenths = static_cast<int>(me.stats.evadePct * 10.0f);
+    // 1:1 CHAR_Act_M_DD @0x7e008: magic evade is half physical evade
+    outParty.menuStats.magEvdTenths = static_cast<int>(me.stats.evadePct * 5.0f);
     uint64_t sh = 14695981039346656037ULL;
     hashMix(sh, static_cast<uint64_t>(menuIdx));
     hashMix(sh, static_cast<uint64_t>(me.level));
@@ -349,11 +371,14 @@ void buildNativeHudState(const native::GameApp& app,
     for (int s = 0; s < 8; ++s) {
         uint16_t eid = inv.equipped[static_cast<size_t>(menuIdx)][static_cast<size_t>(s)];
         if (eid > 0) {
+            const auto& est = inv.equippedItems[static_cast<size_t>(menuIdx)][static_cast<size_t>(s)];
+            const uint8_t gr = (est.itemId == eid && est.hasCustomRoll()) ? est.grade : 2u;
+            const uint8_t en = (est.itemId == eid && est.hasCustomRoll()) ? est.enchantLevel : 0u;
             LiveItemSummary is;
-            int d = 0, md = 0;
-            int pwr = db.itemBasePower(eid, d, md);
-            is.minDmg = pwr;
-            is.maxDmg = pwr;
+            int minD = 0, maxD = 0, d = 0, md = 0;
+            db.itemComputedStats(eid, gr, en, minD, maxD, d, md);
+            is.minDmg = minD;
+            is.maxDmg = maxD;
             is.equipLevel = db.itemReqLevel(eid);
             is.def = d;
             is.magDef = md;
@@ -369,12 +394,15 @@ void buildNativeHudState(const native::GameApp& app,
     if (app.mode() == native::AppMode::PauseMenu && app.pauseTab() == 1 &&
         app.pauseDetailOpen() && app.pauseCursor() >= 0 &&
         app.pauseCursor() < static_cast<int>(inv.bag.size())) {
-        uint16_t bid = inv.bag[static_cast<size_t>(app.pauseCursor())].itemId;
+        const auto& bst = inv.bag[static_cast<size_t>(app.pauseCursor())];
+        uint16_t bid = bst.itemId;
+        const uint8_t gr = bst.hasCustomRoll() ? bst.grade : 2u;
+        const uint8_t en = bst.hasCustomRoll() ? bst.enchantLevel : 0u;
         LiveItemSummary sel;
-        int d = 0, md = 0;
-        int pwr = db.itemBasePower(bid, d, md);
-        sel.minDmg = pwr;
-        sel.maxDmg = pwr;
+        int minD = 0, maxD = 0, d = 0, md = 0;
+        db.itemComputedStats(bid, gr, en, minD, maxD, d, md);
+        sel.minDmg = minD;
+        sel.maxDmg = maxD;
         sel.equipLevel = db.itemReqLevel(bid);
         sel.def = d;
         sel.magDef = md;

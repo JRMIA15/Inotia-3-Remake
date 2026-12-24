@@ -121,10 +121,12 @@ ComputedStats computeStats(int classId, int level, const BaseStats& base, const 
     return s;
 }
 
-uint32_t nextExpForLevel(int level) {
-    // 1:1 FORMULABASE[0]: "a2*40 15a*+aa*20/+10/+15 3a*+*" (Lv.1 -> 126, Lv.10 -> 1755)
+uint32_t nextExpForLevel(int level, const GameDatabase* db) {
+    // 1:1 FORMULABASE[0] / EXPRESSBASE[0]: "a2*40 15a*+aa*20/+10/+15 3a*+*" (Lv.1 -> 126, Lv.10 -> 1755)
     int32_t lv = std::max(1, level);
-    int32_t req = evalInotiaFormula("a2*40 15a*+aa*20/+10/+15 3a*+*", lv);
+    std::string expr = db ? db->formulaText(0) : std::string{};
+    if (expr.empty()) expr = "a2*40 15a*+aa*20/+10/+15 3a*+*";
+    int32_t req = evalInotiaFormula(expr, lv);
     return static_cast<uint32_t>(std::max<int32_t>(50, req));
 }
 
@@ -343,9 +345,11 @@ void rebuildCharAttrs(Entity& e,
             }
             if (equipStacks) {
                 const auto& st = (*equipStacks)[static_cast<size_t>(s)];
-                for (uint8_t k = 0; k < st.optionCount && k < ItemStack::kMaxItemOptions; ++k) {
-                    const auto meta = db.itemOptionMeta(st.options[k].optType);
-                    if (meta.kind == 0) addPrimaryStat(meta.targetId, st.options[k].optValue);
+                if (st.itemId == itemId) {
+                    for (uint8_t k = 0; k < st.optionCount && k < ItemStack::kMaxItemOptions; ++k) {
+                        const auto meta = db.itemOptionMeta(st.options[k].optType);
+                        if (meta.kind == 0) addPrimaryStat(meta.targetId, st.options[k].optValue);
+                    }
                 }
             }
         }
@@ -420,17 +424,16 @@ void rebuildCharAttrs(Entity& e,
                 continue;
             }
             int32_t statVal = 0;
-            switch (r[0]) {
-                case 0:   statVal = effStr; break;
-                case 1:   statVal = effDex; break;
-                case 130: statVal = effVit; break;
-                case 3:
-                case 131: statVal = effInt; break;
-                case 4:
-                case 132: statVal = effMen; break;
-                case 5:   statVal = effLuk; break;
-                case 134: statVal = lv; break;
-                default:  continue;
+            // 1:1 CHAR_UpdateAttrFromStat @0x7716c: mask off dirty-invalidate bit 0x80
+            switch (r[0] & 0x7Fu) {
+                case 0: statVal = effStr; break;
+                case 1: statVal = effDex; break;
+                case 2: statVal = effVit; break;
+                case 3: statVal = effInt; break;
+                case 4: statVal = effMen; break;
+                case 5: statVal = effLuk; break;
+                case 6: statVal = lv; break;
+                default: continue;
             }
             const std::string& expr = db.engineTextString(readU16LELocal(r + 3));
             if (expr.empty()) continue;
@@ -454,10 +457,12 @@ void rebuildCharAttrs(Entity& e,
             }
             if (equipStacks) {
                 const auto& st = (*equipStacks)[static_cast<size_t>(s)];
-                for (uint8_t k = 0; k < st.optionCount && k < ItemStack::kMaxItemOptions; ++k) {
-                    const auto meta = db.itemOptionMeta(st.options[k].optType);
-                    if (meta.kind == 1 && meta.targetId >= 0 && meta.targetId < static_cast<int8_t>(kNumCharAttrs)) {
-                        a[static_cast<size_t>(meta.targetId)] += st.options[k].optValue;
+                if (st.itemId == itemId) {
+                    for (uint8_t k = 0; k < st.optionCount && k < ItemStack::kMaxItemOptions; ++k) {
+                        const auto meta = db.itemOptionMeta(st.options[k].optType);
+                        if (meta.kind == 1 && meta.targetId >= 0 && meta.targetId < static_cast<int8_t>(kNumCharAttrs)) {
+                            a[static_cast<size_t>(meta.targetId)] += st.options[k].optValue;
+                        }
                     }
                 }
             }
@@ -500,6 +505,9 @@ void rebuildCharAttrs(Entity& e,
         a[35] = 0;
         a[36] = 0;
     }
+    if (e.hasState(10)) {
+        a[37] >>= 1;
+    }
     for (size_t k = 0; k < kNumCharAttrs; ++k) {
         if (k == 30 || k == 32) continue;
         if (a[k] < 0) a[k] = 0;
@@ -507,6 +515,7 @@ void rebuildCharAttrs(Entity& e,
     a[19] = (slot6Id > 0 && minWeaponDmg > 0) ? minWeaponDmg : a[2];
 
     // Sync ComputedStats from unified attrs[]
+    e.stats.effectivePrimary = {effStr, effDex, effVit, effInt, effMen, effLuk};
     e.stats.maxHp = std::max(50, a[21]);
     e.stats.maxMp = std::max(20, a[22]);
     const int avgWpn = (a[19] + a[2]) / 2;
@@ -515,7 +524,8 @@ void rebuildCharAttrs(Entity& e,
     e.stats.minMagDmg = std::max(1, ((a[19] + a[13]) * (1000 + a[18])) / 1000);
     e.stats.magDmg = std::max(1, ((avgWpn + a[13]) * (1000 + a[18])) / 1000);
     e.stats.physDef = std::max(1, (a[7] * (1000 + a[8])) / 1000);
-    e.stats.magDef = std::max(0, a[16]);
+    // Armor magic resist (a[15]) combined with base magic resistance (a[16]) for display (UNVERIFIED exact merge in libgame.so)
+    e.stats.magDef = std::max(0, a[16] + a[15]);
     e.stats.critPct = std::clamp((a[10] + a[11]) / 10, 0, 100);
     e.stats.magCritPct = std::clamp((a[10] + a[17]) / 10, 0, 100);
     e.stats.evadePct = std::clamp(a[6] / 10, 0, 100);

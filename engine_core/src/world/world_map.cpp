@@ -33,11 +33,23 @@ bool WorldMap::loadMap(const std::string& resDir, int mapId, const GameDatabase&
         weatherPool_[weatherCount_++] = {wtype, wx, wy, mdir};
     }
 
-    if (audio && info.bgmId != 255) {
-        std::string bgm = db.bgmFilename(info.bgmId);
-        if (!bgm.empty()) audio->playBgm(bgm, true);
+    if (audio) {
+        if (info.bgmId != 255) {
+            std::string bgm = db.bgmFilename(info.bgmId);
+            if (!bgm.empty()) audio->playBgm(bgm, true);
+            else audio->stopBgm();
+        } else {
+            audio->stopBgm();
+        }
+        std::string amb = db.ambientSfxFilename(info.ambientSfxId);
+        if (!amb.empty()) audio->playAmbient(amb, true);
+        else audio->stopAmbient();
     }
     return true;
+}
+
+void WorldMap::setViewHeight(float h) {
+    viewHeight_ = std::clamp(h, 160.0f, 320.0f);
 }
 
 WorldView WorldMap::computeWorldView(const ViewportConfig& vp) const {
@@ -46,9 +58,9 @@ WorldView WorldMap::computeWorldView(const ViewportConfig& vp) const {
     const float vpW = static_cast<float>(std::max(1, vp.logicalW));
     const float vpH = static_cast<float>(std::max(1, vp.logicalH));
     const float aspect = vpW / vpH;
-    // Match original Inotia 3 logical height (240px world view); uniformly zoom in if a map is narrower/shorter
-    // so there are zero black bars on RG DS Plus (4:3) and Android (16:9 / 20:9) with square pixels preserved.
-    float viewH = 240.0f;
+    // Match original Inotia 3 logical height (default 240px world view, configurable 160..320);
+    // uniformly zoom in if a map is narrower/shorter so there are zero black bars.
+    float viewH = viewHeight_;
     float viewW = viewH * aspect;
     if (mapW > 0.0f && viewW > mapW) {
         const float f = mapW / viewW;
@@ -74,8 +86,9 @@ void WorldMap::snapCamera(Vec2 target, const ViewportConfig& vp) {
     camera_.x = std::clamp(target.x - wv.viewW * 0.5f, 0.0f, maxCamX);
     camera_.y = std::clamp(target.y - wv.viewH * 0.5f, 0.0f, maxCamY);
     shakeOffset_ = {0.0f, 0.0f};
-    renderCamera_.x = std::floor(camera_.x);
-    renderCamera_.y = std::floor(camera_.y);
+    const float invScale = 1.0f / std::max(0.01f, wv.scale);
+    renderCamera_.x = std::clamp(std::round(camera_.x * wv.scale) * invScale, 0.0f, maxCamX);
+    renderCamera_.y = std::clamp(std::round(camera_.y * wv.scale) * invScale, 0.0f, maxCamY);
 }
 
 void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
@@ -103,8 +116,12 @@ void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
         shakeOffset_ = {0.0f, 0.0f};
     }
 
-    renderCamera_.x = std::floor(std::clamp(camera_.x + shakeOffset_.x, 0.0f, maxCamX));
-    renderCamera_.y = std::floor(std::clamp(camera_.y + shakeOffset_.y, 0.0f, maxCamY));
+    // Snap camera to logical framebuffer pixels (prevents integer-world quantization beat judder)
+    const float invScale = 1.0f / std::max(0.01f, wv.scale);
+    const float rawCamX = std::clamp(camera_.x + shakeOffset_.x, 0.0f, maxCamX);
+    const float rawCamY = std::clamp(camera_.y + shakeOffset_.y, 0.0f, maxCamY);
+    renderCamera_.x = std::clamp(std::round(rawCamX * wv.scale) * invScale, 0.0f, maxCamX);
+    renderCamera_.y = std::clamp(std::round(rawCamY * wv.scale) * invScale, 0.0f, maxCamY);
 }
 
 void WorldMap::triggerShake(float durationSec, float intensityPx) {
@@ -427,10 +444,10 @@ void WorldMap::renderOverlayLayers(IRender2D& r, const SpritePack& sprites, cons
         if (tex && tmeta.w > 0 && tmeta.h > 0) {
             r.drawTexture(tex,
                           {0.0f, 0.0f, static_cast<float>(tmeta.w), static_cast<float>(tmeta.h)},
-                          {sx - static_cast<float>(tmeta.ax) * wv.scale,
-                           sy - static_cast<float>(tmeta.ay) * wv.scale,
-                           static_cast<float>(tmeta.w) * wv.scale,
-                           static_cast<float>(tmeta.h) * wv.scale},
+                          {std::round(sx - static_cast<float>(tmeta.ax) * wv.scale),
+                           std::round(sy - static_cast<float>(tmeta.ay) * wv.scale),
+                           std::round(static_cast<float>(tmeta.w) * wv.scale),
+                           std::round(static_cast<float>(tmeta.h) * wv.scale)},
                           false, {255, 255, 255, 255});
         }
     }
@@ -447,10 +464,10 @@ void WorldMap::renderOverlayLayers(IRender2D& r, const SpritePack& sprites, cons
             const int ax = f.flipH ? (meta.w - 1 - meta.ax) : meta.ax;
             r.drawTexture(tex,
                           {0.0f, 0.0f, static_cast<float>(meta.w), static_cast<float>(meta.h)},
-                          {px - static_cast<float>(ax) * wv.scale,
-                           py - static_cast<float>(meta.ay) * wv.scale,
-                           static_cast<float>(meta.w) * wv.scale,
-                           static_cast<float>(meta.h) * wv.scale},
+                          {std::round(px - static_cast<float>(ax) * wv.scale),
+                           std::round(py - static_cast<float>(meta.ay) * wv.scale),
+                           std::round(static_cast<float>(meta.w) * wv.scale),
+                           std::round(static_cast<float>(meta.h) * wv.scale)},
                           f.flipH, {255, 255, 255, 255});
         }
     }
@@ -475,14 +492,15 @@ void WorldMap::updateWeather(float dt) {
 
 void WorldMap::renderWeather(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const {
     // 1:1 WEATHERSYSTEM_Draw @ 0x0938d8 + WEATHER_Draw @ 0x09376c (i_ui chunks 159..162)
+    // Types 2 & 3 use GRP_FilterMultiply / GRP_FilterOverlay (darkening masks), NOT white additive blobs.
     if (weatherCount_ == 0) return;
     const WorldView wv = computeWorldView(vp);
     const float minX = wv.camX - 100.0f;
     const float maxX = wv.camX + wv.viewW + 100.0f;
     const float minY = wv.camY - 100.0f;
     const float maxY = wv.camY + wv.viewH + 100.0f;
-    static constexpr bool kAdditive[4] = {true, true, false, true};
-    static constexpr uint8_t kAlpha[4] = {160, 140, 128, 150};
+    static constexpr bool kAdditive[4] = {true, true, false, false};
+    static constexpr uint8_t kAlpha[4] = {64, 80, 255, 255};
 
     for (size_t i = 0; i < weatherCount_; ++i) {
         const auto& wp = weatherPool_[i];
@@ -492,6 +510,21 @@ void WorldMap::renderWeather(IRender2D& r, const SpritePack& sprites, const View
             weatherTried_[t] = true;
             RgbaImage img;
             if (sprites.decodeUiSprite(static_cast<uint16_t>(159u + t), img) && img.valid()) {
+                if (t == 2u || t == 3u) {
+                    const size_t pxCount = static_cast<size_t>(img.width) * static_cast<size_t>(img.height);
+                    for (size_t p = 0; p < pxCount; ++p) {
+                        uint8_t* px = img.rgba.data() + p * 4u;
+                        if (px[3] == 0u) continue;
+                        const int lum = (static_cast<int>(px[0]) + px[1] + px[2]) / 3;
+                        if (t == 2u) {
+                            px[0] = 0; px[1] = 0; px[2] = 0;
+                            px[3] = static_cast<uint8_t>(std::clamp(255 - lum, 0, 255));
+                        } else {
+                            px[0] = 0; px[1] = 0; px[2] = 0;
+                            px[3] = (lum < 128) ? static_cast<uint8_t>(std::clamp((128 - lum) * 2, 0, 140)) : 0u;
+                        }
+                    }
+                }
                 weatherMeta_[t] = {img.width, img.height, img.anchorX, img.anchorY};
                 weatherTex_[t] = r.createTexture(img.width, img.height, img.rgba.data(), false);
             }

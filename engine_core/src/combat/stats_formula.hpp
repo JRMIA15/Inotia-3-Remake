@@ -76,6 +76,7 @@ struct ComputedStats {
     int hpRegen = 1;
     int mpRegen = 1;
     int hitPermille = 950;
+    BaseStats effectivePrimary{};
 };
 
 /// 1:1 with CAL_Calculate @0x73db0 / CAL_GetType @0x73d54 (RPN formula evaluator).
@@ -113,7 +114,7 @@ ComputedStats computeStats(int classId, int level, const BaseStats& base, const 
                            int gearDmg = 0, int gearDef = 0, int gearMagDef = 0,
                            int buffAtkPct = 0, int buffDefPct = 0, int buffCritBonus = 0,
                            int buffEvadeBonus = 0, int buffFlatHp = 0, int buffFlatMp = 0);
-uint32_t nextExpForLevel(int level);
+uint32_t nextExpForLevel(int level, const GameDatabase* db = nullptr);
 int computeDamage(int atk, int def, int critPct, int evadePct, bool& outCrit, bool& outEvade,
                   uint32_t seed, int attackerLv = 1, int defenderLv = 1);
 /// 1:1 CHAR_GetAttr(0x25) @ 0x078068: slow/freeze halves move speed (0.5x), haste boosts (+0.25x).

@@ -30,7 +30,10 @@ class GameGLSurfaceView(
 
     fun updateSafeInsets(l: Int, t: Int, r: Int, b: Int) {
         safeL = l; safeT = t; safeR = r; safeB = b
-        queueEvent { engine.nativeOnSurfaceChanged(width, height, safeL, safeT, safeR, safeB) }
+        if (width > 0 && height > 0) {
+            val d = resources.displayMetrics.density
+            queueEvent { engine.nativeOnSurfaceChanged(width, height, safeL, safeT, safeR, safeB, d) }
+        }
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -38,7 +41,7 @@ class GameGLSurfaceView(
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        engine.nativeOnSurfaceChanged(width, height, safeL, safeT, safeR, safeB)
+        engine.nativeOnSurfaceChanged(width, height, safeL, safeT, safeR, safeB, resources.displayMetrics.density)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -46,7 +49,7 @@ class GameGLSurfaceView(
     }
 
     override fun onPause() {
-        queueEvent { engine.nativeOnPause() }
+        engine.nativeOnPause()
         super.onPause()
     }
 
@@ -60,27 +63,18 @@ class GameGLSurfaceView(
         val idx = event.actionIndex
         when (actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val id = event.getPointerId(idx)
-                val x = event.getX(idx)
-                val y = event.getY(idx)
-                queueEvent { engine.nativeOnTouch(id, 0, x, y) }
+                engine.nativeOnTouch(event.getPointerId(idx), 0, event.getX(idx), event.getY(idx))
             }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until event.pointerCount) {
-                    val id = event.getPointerId(i)
-                    val x = event.getX(i)
-                    val y = event.getY(i)
-                    queueEvent { engine.nativeOnTouch(id, 1, x, y) }
+                    engine.nativeOnTouch(event.getPointerId(i), 1, event.getX(i), event.getY(i))
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                val id = event.getPointerId(idx)
-                val x = event.getX(idx)
-                val y = event.getY(idx)
-                queueEvent { engine.nativeOnTouch(id, 2, x, y) }
+                engine.nativeOnTouch(event.getPointerId(idx), 2, event.getX(idx), event.getY(idx))
             }
             MotionEvent.ACTION_CANCEL -> {
-                queueEvent { engine.nativeOnTouch(-1, 3, 0f, 0f) }
+                engine.nativeOnTouch(-1, 3, 0f, 0f)
             }
         }
         return true

@@ -33,7 +33,8 @@ void EventVm::reset() {
     skippable = true;
     isCenterNarration = false;
     waitingForTimer = false;
-    activePortraitIdx = 0;
+    waitingForMove = false;
+    activePortraitIdx = -1;
     activeSpeakerType = 255;
     activeSpeakerId = 0;
     activeDialogEmotion = 0;
@@ -281,11 +282,11 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             } else if (opHi == 2) {
                 speaker = db.npcName(a);
                 if (speaker.empty()) speaker = "Villager";
-                activePortraitIdx = db.portraitIconForChar(opHi, a, cb.getHeroClassId ? cb.getHeroClassId() : 1);
+                activePortraitIdx = db.portraitIconForChar(opHi, a, -1);
             } else if (opHi == 1) {
                 speaker = db.monsterName(a);
                 if (speaker.empty()) speaker = "Monster";
-                activePortraitIdx = db.portraitIconForChar(opHi, a, cb.getHeroClassId ? cb.getHeroClassId() : 1);
+                activePortraitIdx = db.portraitIconForChar(opHi, a, -1);
             } else {
                 speaker.clear();
                 activePortraitIdx = -1;
@@ -298,7 +299,14 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                 return;
             }
         } else if (op == 3 || op == 27 || op == 48) {
-            if (cb.onMoveActor && param32 > 0) cb.onMoveActor(opHi, a, tx, ty);
+            if (cb.onMoveActor && param32 > 0) {
+                cb.onMoveActor(opHi, a, tx, ty);
+                if (!skipDialogs && cb.hasActiveActorMove && cb.hasActiveActorMove()) {
+                    waitingForMove = true;
+                    active = true;
+                    return;
+                }
+            }
         } else if (op == 4 || op == 7 || op == 8) {
             if (cb.onFocusActor) cb.onFocusActor(opHi, a);
         } else if (op == 5 || op == 6 || op == 73) {
@@ -479,13 +487,15 @@ void EventVm::dispatchPendingChoiceIfIdle(const GameDatabase& db, const EventCal
 }
 
 void EventVm::startCutscene(const std::string& who, const std::string& text, bool canSkip,
-                            uint8_t spkType, uint16_t spkId) {
+                            uint8_t spkType, uint16_t spkId, int portraitIdx) {
     active = true;
     isDbEvent_ = false;
     activeEventFlags_ = 0;
     skippable = canSkip;
     isCenterNarration = who.empty();
     waitingForTimer = false;
+    waitingForMove = false;
+    activePortraitIdx = portraitIdx;
     activeSpeakerType = spkType;
     activeSpeakerId = spkId;
     activeDialogEmotion = 0;
@@ -497,6 +507,12 @@ void EventVm::startCutscene(const std::string& who, const std::string& text, boo
     activeChoiceId = -1;
     selectedChoiceIdx = 0;
     cmdCur_ = cmdEnd_ = 0;
+}
+
+void EventVm::resumeAfterMove(const GameDatabase& db, const EventCallbacks& cb) {
+    if (!waitingForMove) return;
+    waitingForMove = false;
+    stepUntilPause(db, cb, false);
 }
 
 void EventVm::advanceDialog(const GameDatabase& db, const EventCallbacks& cb) {

@@ -1,5 +1,53 @@
 # PORTING_NOTES.md — Inotia 3: Children of Carnia (Cleanroom C++17 Rebuild)
 
+## Phases 1-6 Parity & Fixes Summary (Pre-Compile)
+
+### Phase 1: Stats/HP/MP/EXP (#19), Backpack/Equip (#14), Pause Menu (#4), Out-of-Combat Regen (QoL #1)
+- `engine_core/src/shared_assets/game_database.hpp/.cpp`: Added `isItemStackable()`, `isQuestItem()`, `isTwoHandedWeapon()`, `isDualWieldWeapon()`, `maxCharacterLevel()` (`CONSTBASE[0]=110`), `itemComputedStats()`, and sealed/dual-wield checks in `canEquipItem()`.
+- `engine_core/src/combat/stats_formula.hpp/.cpp`: Added `effectivePrimary`, `FORMULABASE[0]` curve in `nextExpForLevel()`, `st.itemId == itemId` guards, `STATUSBASE` `r[0] & 0x7Fu` masking, `state 10` speed halve, and `a[15]` magDef folding (`UNVERIFIED`).
+- `engine_core/src/rpg/inventory.hpp/.cpp`: Added `kMaxStackSize = 99`, atomic `addItem`/`addItemStack`, summed `itemCount()`, atomic multi-stack `removeItem()`, `removeBagIndex()`, and atomic `equipBagIndex()`.
+- `engine_core/src/core/game_app.hpp/.cpp` & `targets/rgds_plus/src/native_hud_adapter.cpp`: Fixed double-stacking/dead-member/immortal bugs, strict consumable dispatch, Lasiel prologue equip save/restore, `grantExpToParty()`, silent out-of-combat HP/MP auto-regen (`>= 10.0s`, `~4.4%/s`), and 6-tab Pause Menu layout/hitboxes/contrast.
+
+### Phase 2: Walk Stutter (#5), 2nd-Screen Delay (#15), L1/L2/R1/R2 (#16), Swap Screen (#17), Display Menu (#22)
+- `engine_core/src/world/world_map.hpp/.cpp`: Logical-pixel camera snapping and dynamic `viewHeight_`.
+- `targets/rgds_plus/src/rgds_render2d.hpp/.cpp`: Opaque texture scan, fast opaque `memcpy` and scanline-deduped scaled blit.
+- `targets/rgds_plus/src/dual_screen.hpp/.cpp`: `ViewportPreset { NativeFull, CloseZoom, Classic32 }`, `ScaleFilter { PixelCrisp, SoftSmooth }`, removed routine `EBUSY -> SETCRTC` stall, safe `setSwapped()` wait on both CRTCs.
+- `targets/rgds_plus/src/input_rgds.hpp/.cpp`: Dual evdev touch probing, held-touch tracking, trigger hysteresis, raw-button fallback, and conflict-free L1/L2/R1/R2 mapping.
+- `targets/rgds_plus/src/hud_bottom.hpp/.cpp` & `main_rgds.cpp`: High-precision `dt`/FPS, atomic `saves/display.cfg` persistence, `#include <unordered_map>` added, replaced legacy `480x320` presets with `Native 1x` / `Close Zoom` / `Classic 3:2`, `Pixel Crisp` / `Soft Smooth`, `Swap Screens (R2)`, and `FPS HUD` toggle; updated `HelpGuidePanel`.
+
+### Phase 3: Skill VFX (#1), Mob Aggro (#2), Party Auto-Target (#21), Mob HP Bar (#3)
+- `engine_core/src/shared_assets/game_database.hpp/.cpp`: Added `MonsterDataInfo::monFlags` (`0x01` passive, `0x02` immobile), separated `actHitSfxId` (`ACTDATABASE[+28..29]`) from visual effect IDs, disabled `UNVERIFIED` `r[25]` (`castEffectId3`), added `faceOffsetForChar()`, and `ambientSfxFilename()`.
+- `engine_core/src/assets/sprite_pack.hpp/.cpp`: Implemented `p[2]` opacity (skip 0), `(p[9]&0x1F)*10` scale %, blend modes `0x80` Screen / `0x40` Multiply / `0x20` HardLight, `negateFrameDxOnFlip=true` for effects, and expanded effect canvas to `320x320`.
+- `engine_core/src/combat/entity.hpp`: Added `monFlags`, `baseSightHalfTiles`, `returningHome`, `fleeTicks`, `targetLockSec`, `lastSpriteAnchorY`.
+- `engine_core/src/core/game_app.cpp`: Fixed `EFFECTINFOBASE` `flags & 0x04` (not additive), removed `castEffectId3` / `sk.effectId` fallback VFX, added `110%` hate switch hysteresis, fixed dead-code leash bug (`returningHome`), enforced passive/immobile flags and Manhattan half-tile sight range, removed raw red overhead HP bars on monsters, and added dynamic Quest `!`/`?` height (hidden in Cutscene).
+
+### Phase 4: Dialog Portrait (#9), Smooth Transition (#10), NPC Move (#11), Quest Icon (#13), Interactables (#20), Audio (#12)
+- `engine_core/src/core/platform_ifaces.hpp`: Added default virtual `playAmbient()` / `stopAmbient()` on `IAudioSink`.
+- `engine_core/src/shared_assets/game_database.cpp`: Strict `portraitIconForChar()` (returns `-1` on miss for `ctype != 0`, zero wrong-portrait fallback).
+- `engine_core/src/story/event_vm.hpp/.cpp`: Default/reset `activePortraitIdx = -1`, removed `getHeroClassId()` fallback for NPC/mob speakers, added `portraitIdx` param on `startCutscene()`, added `waitingForMove` yield on `op 3/27/48` and `resumeAfterMove()`.
+- `engine_core/src/world/world_map.cpp`: Calls `stopBgm()` when `bgmId == 255` and triggers `playAmbient()` / `stopAmbient()` from `info.ambientSfxId`.
+- `engine_core/src/core/game_app.cpp`: Starts map BGM and ambient in `startNewGame()`.
+- `targets/rgds_plus/src/audio_manager.cpp`: Allocated 32 channels, reserved channel 0 for looping ambient, fixed first-play SFX drop on `preloadInFlight_`, added channel-1 steal fallback.
+
+### Phase 5: Class Select (#6), Title Screen (#7), World Map Glare (#8)
+- `engine_core/src/shared_assets/game_database.cpp`: Fixed `WORLDMAPBASE` row parse (`r[0]=targetMapId`, `r[1..4]=neighbors`, `u16(r+5)=x`, `u16(r+7)=y`).
+- `engine_core/src/world/world_map.cpp`: Fixed weather types 2 & 3 (`i_ui[161]/[162]`) from white additive blobs to `(0,0,0,alpha)` darkening masks with normal alpha blend.
+- `engine_core/src/core/game_app.cpp`: Removed overlapping `"START (A)"` text over `UI1[63]` Continue button in Class Select, and replaced yellow glare tint `{255, 240, 190}` on `worldmap_focus.png` with neutral `{255, 255, 255, 175..215}` normal blend.
+
+### Phase 6: Android Single-Screen HUD Overhaul (#18 Critical, `targets/android_phone/` ONLY)
+- `NativeEngine.kt`, `GameGLSurfaceView.kt`, `jni_bridge.cpp`: Forwarded display `density`, guarded `0x0` in `updateSafeInsets`, called `nativeOnPause()` synchronously before `super.onPause()`, removed per-move lambda allocations in `onTouchEvent()`.
+- `android_hud.hpp/.cpp` & `android_engine.hpp/.cpp`: DPI-aware layout (`>= 48dp` targets), floating Digital Analog Joystick (14% deadzone ramp, lower-left quadrant, zero D-Pad arrows), circular `74dp` ATK button + 2 concentric arcs of `48dp` skill sockets, removed `btnBack_` from Gameplay, auto-hide in non-gameplay modes with only discreet `SYS` (Title) and `SKIP` (skippable Cutscene).
+
+### UNVERIFIED Items
+- Exact `a[15]` armor MDEF merge formula into `a[16]` in `libgame.so`.
+- `ACTDATABASE[+25]` (`r[25]`) usage in `CHAR_ProcessAction` (disabled for now).
+- `MONDATABASE[+27]` bits `0x04..0x40`.
+- Remaining special item IDs inside `CHAR_UseItem`.
+- Exact `g_nGlobalFrame` tick rate across all scenes.
+- Custom mercenary `costumePaletteId` overrides.
+
+---
+
 Single-source-of-truth handoff document for the **100% original parity** cleanroom C++17 rewrite of *Inotia 3: Children of Carnia* against original game assets and `libgame.so` disassembly, targeting **Anbernic RG DS Plus (RK3566 Cortex-A55, Dual 1024×768 DSI, 1 GB RAM, BananaOS 0.8.1)** with a dynamic viewport ready for Android.
 
 > **Archive Note:** The legacy HLE runtime (`re_rgds/`, `apps/android-native/`) has been retired and deleted. `targets/rgds_plus_port_old_libary/` (gitignored) exists locally only as a visual/binary reference for the legacy *Carnia Grimoire* 2nd-screen UI theme (`https://github.com/JRMIA15/Inotia-3-RG-DS-Plus-Port-Master`).
