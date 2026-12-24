@@ -21,9 +21,9 @@ public:
 
     bool init(const std::string& resDir);
     void shutdown();
-    void recoverAfterWake();
+    void update(bool wake, bool outputRemoved);
 
-    void onSoundCreate(int id, const std::string& name, bool isStreaming);
+    void onSoundCreate(int id, const std::string& name, bool isStreaming, bool isAmbience = false);
     void onSoundPlay(int id, int repeat);
     void onSoundPause(int id);
     void onSoundResume(int id);
@@ -55,9 +55,8 @@ private:
     int volEft_ = 100;
     int activeMusicSlotId_ = -1;
     int pendingMusicSlotId_ = -1;
-    int pendingMusicRepeat_ = 1;
-    uint32_t lastReopenAttemptMs_ = 0;
-    int reopenAttempts_ = 0;
+    int pendingAmbientSlotId_ = -1;
+    uint32_t lastCheckMs_ = 0;
     int loadErrLogCount_ = 0;
     std::unordered_map<int, Slot> slots_;
     std::unordered_map<std::string, Mix_Chunk*> chunkCache_;
@@ -81,7 +80,8 @@ private:
     void evictChunkCacheIfNeeded();
 
     bool openMixerWithFallback(int maxRetries);
-    void tryDeferredReopen();
+    void closeMixer();
+    void startPreloading();
     std::string resolveAudioPath(const std::string& name) const;
     int toMixVol(int vol0to100) const;
     static bool isChunkSlot(const Slot& s) { return !s.isStreaming || s.isAmbience; }

@@ -248,6 +248,36 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
     payload.insert(payload.end(), state.recipeBookBits.begin(), state.recipeBookBits.end());
     payload.insert(payload.end(), state.worldMapVisited.begin(), state.worldMapVisited.end());
 
+    // Optional native-only tail. Older readers stop after worldMapVisited.
+    if (state.prologue.present) {
+        const auto& backup = state.prologue;
+        const auto& e = backup.hero;
+        writeVal<uint32_t>(payload, 0x314f5250u); // PRO1
+        writeVal(payload, e.pos.x);
+        writeVal(payload, e.pos.y);
+        writeVal(payload, e.facing);
+        writeVal(payload, e.classId);
+        writeVal(payload, e.portraitIdx);
+        writeVal(payload, e.level);
+        writeVal(payload, e.exp);
+        writeVal(payload, e.baseStats);
+        writeVal(payload, e.statPoints);
+        writeVal(payload, e.skillPoints);
+        writeStr(payload, e.name);
+        writeVal<uint16_t>(payload, static_cast<uint16_t>(e.skillLevels.size()));
+        for (const auto& skill : e.skillLevels) {
+            writeVal(payload, skill.first);
+            writeVal(payload, skill.second);
+        }
+        for (auto item : backup.equipment) writeVal(payload, item);
+        for (const auto& item : backup.equipmentItems) writeItemExt(item);
+        for (const auto& sc : backup.shortcuts) {
+            writeVal(payload, sc.kind);
+            writeVal(payload, sc.id);
+        }
+        writeVal(payload, backup.page);
+    }
+
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
@@ -286,6 +316,7 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
         !readVal(p, len, po, out.heroY) || !readVal(p, len, po, out.gold) ||
         !readVal(p, len, po, out.shortcutPage)) return false;
     out.inventory.gold = out.gold;
+    out.prologue = {};
 
     for (int i = 0; i < 3; ++i) {
         uint8_t present = 0;
@@ -468,6 +499,35 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
                     out.reserveMercenaries = std::move(tmpReserve);
                     out.recipeBookBits = tmpRecipe;
                     out.worldMapVisited = tmpVisited;
+                    uint32_t tag = 0;
+                    if (po + 4 <= len && readVal(p, len, po, tag) && tag == 0x314f5250u) {
+                        auto& backup = out.prologue;
+                        auto& e = backup.hero;
+                        e.id = 1;
+                        e.kind = EntityKind::Hero;
+                        uint16_t count = 0;
+                        if (!readVal(p, len, po, e.pos.x) || !readVal(p, len, po, e.pos.y) ||
+                            !readVal(p, len, po, e.facing)) return false;
+                        e.prevPos = e.pos;
+                        if (!readVal(p, len, po, e.classId) || e.classId < 0 || e.classId >= 6 ||
+                            !readVal(p, len, po, e.portraitIdx) || !readVal(p, len, po, e.level) ||
+                            !readVal(p, len, po, e.exp) || !readVal(p, len, po, e.baseStats) ||
+                            !readVal(p, len, po, e.statPoints) || !readVal(p, len, po, e.skillPoints) ||
+                            !readStr(p, len, po, e.name) || !readVal(p, len, po, count)) return false;
+                        for (uint16_t k = 0; k < count; ++k) {
+                            uint16_t id = 0;
+                            uint8_t level = 0;
+                            if (!readVal(p, len, po, id) || !readVal(p, len, po, level)) return false;
+                            e.skillLevels[id] = level;
+                        }
+                        for (auto& item : backup.equipment) if (!readVal(p, len, po, item)) return false;
+                        for (auto& item : backup.equipmentItems) if (!readItemExt(item)) return false;
+                        for (auto& sc : backup.shortcuts) {
+                            if (!readVal(p, len, po, sc.kind) || !readVal(p, len, po, sc.id)) return false;
+                        }
+                        if (!readVal(p, len, po, backup.page)) return false;
+                        backup.present = true;
+                    }
                 } else {
                     po = savePo;
                 }

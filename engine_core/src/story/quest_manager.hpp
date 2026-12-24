@@ -16,6 +16,7 @@ public:
     std::unordered_set<uint16_t> completed;
 
     bool acceptQuest(uint16_t questId);
+    bool startWithSupplies(uint16_t id, Inventory& inv, const GameDatabase& db);
     bool isActive(uint16_t questId) const;
     bool isCompleted(uint16_t questId) const;
     uint8_t questState(uint16_t questId) const;
@@ -27,7 +28,7 @@ public:
     bool onTalkNpc(uint16_t npcId, const GameDatabase& db);
     bool onEnterMap(int mapId, const GameDatabase& db);
     bool canTurnIn(uint16_t questId) const;
-    bool turnInQuest(uint16_t questId, const GameDatabase& db, QuestRewardInfo& outReward);
+    bool turnInQuest(uint16_t questId, const GameDatabase& db, QuestRewardInfo& outReward, int heroClass = 0);
 };
 
 } // namespace inotia3::native

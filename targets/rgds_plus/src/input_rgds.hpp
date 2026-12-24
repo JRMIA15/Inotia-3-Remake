@@ -35,6 +35,8 @@ struct InputState {
     bool btnStartPressed = false;
     bool btnSelectPressed = false;
 
+    bool audioWake = false;
+    bool audioOutputRemoved = false;
     bool quitRequested = false;
 
     // Touchscreen / stylus state (1024x768 logical space)

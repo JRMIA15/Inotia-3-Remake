@@ -252,10 +252,25 @@ void InputRgds::shutdown() {
 void InputRgds::poll(const DualScreen& screen, InputState& state) {
     state.touchJustPressed = false;
     state.touchJustReleased = false;
+    state.audioWake = false;
+    state.audioOutputRemoved = false;
 
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
         switch (ev.type) {
+            case SDL_APP_DIDENTERFOREGROUND:
+                state.audioWake = true;
+                break;
+            case SDL_WINDOWEVENT:
+                if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                    ev.window.event == SDL_WINDOWEVENT_RESTORED) state.audioWake = true;
+                break;
+            case SDL_AUDIODEVICEREMOVED:
+                if (!ev.adevice.iscapture) state.audioOutputRemoved = true;
+                break;
+            case SDL_AUDIODEVICEADDED:
+                if (!ev.adevice.iscapture) state.audioWake = true;
+                break;
             case SDL_QUIT:
                 state.quitRequested = true;
                 break;

@@ -136,8 +136,6 @@ struct Entity {
     uint8_t summonOwnerPartyIdx = 0;
     float summonRemainSec = 0.0f;
     // Multi-tick spinning skill channel (CHAR_ProcessStormSwhirl @0x7ecec, actId=20)
-    float whirlTimer = 0.0f;
-    float whirlTickAccum = 0.0f;
     int whirlSkillLv = 1;
 
     uint32_t activeStateMask() const {

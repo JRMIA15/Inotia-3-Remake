@@ -102,6 +102,7 @@ void EventVm::startEvent(uint16_t evId, uint32_t startCmd0Based, uint32_t cmdCou
     selectedChoiceIdx = 0;
     isCenterNarration = false;
     waitingForTimer = false;
+    waitingForMove = false;
     activeSpeakerType = 255;
     activeSpeakerId = 0;
     activeDialogEmotion = 0;
@@ -139,13 +140,6 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
 
     for (uint32_t evId = 0; evId < tEvt->rowCount; ++evId) {
         if (completedEvents.count(static_cast<uint16_t>(evId)) > 0) continue;
-        if (ctx.triggerReason == 0 &&
-            static_cast<uint16_t>(evId) == lastRepeatableEvId_ &&
-            ctx.mapId == lastRepeatableMapId_ &&
-            ctx.heroTileX == lastRepeatableTileX_ &&
-            ctx.heroTileY == lastRepeatableTileY_) {
-            continue;
-        }
         const uint8_t* er = tEvt->data.data() + static_cast<size_t>(evId) * tEvt->rowSize;
         uint16_t condId = readU16LE(er);
         uint8_t condCnt = er[2];
@@ -154,6 +148,7 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
         if (condCnt == 0 || cmdCnt == 0) continue;
 
         bool matched = true;
+        bool matchedNpc = false;
         for (uint8_t k = 0; k < condCnt; ++k) {
             uint32_t ci = static_cast<uint32_t>(condId) + k;
             if (ci >= tCond->rowCount) { matched = false; break; }
@@ -186,6 +181,7 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
                     matched = false;
                     break;
                 }
+                matchedNpc = true;
             } else if (type == 4) {
                 if (ctx.triggerReason != 6 || ctx.objectType != sub ||
                     ctx.objectId != static_cast<uint16_t>(param32)) {
@@ -214,8 +210,16 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
                 break;
             }
         }
-        if (matched) {
+        // A talk request must match the selected NPC, even inside a repeatable area.
+        if (matched && (ctx.triggerReason != 1 || matchedNpc)) {
             if ((er[7] & 0x04u) != 0u && ctx.triggerReason == 0) {
+                // Re-evaluate flags before suppressing repeat dialogue. An unchanged
+                // barrier still consumes the tile so a portal cannot bypass it.
+                if (evId == lastRepeatableEvId_ && ctx.mapId == lastRepeatableMapId_ &&
+                    ctx.heroTileX == lastRepeatableTileX_ && ctx.heroTileY == lastRepeatableTileY_) {
+                    if (ctx.checkingPortal) return true;
+                    continue;
+                }
                 lastRepeatableEvId_ = static_cast<uint16_t>(evId);
                 lastRepeatableMapId_ = ctx.mapId;
                 lastRepeatableTileX_ = ctx.heroTileX;
@@ -229,6 +233,9 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
 }
 
 void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, bool skipDialogs) {
+    dialogText.clear();
+    speaker.clear();
+    activePortraitIdx = -1;
     const GameTable* tCmd = db.table(TableId::EVENTDATABASE);
     const GameTable* tCmdMeta = db.table(TableId::EVTCMDBASE);
     const GameTable* tChoice = db.table(TableId::CHOICEBASE);
@@ -510,14 +517,15 @@ void EventVm::startCutscene(const std::string& who, const std::string& text, boo
 }
 
 void EventVm::resumeAfterMove(const GameDatabase& db, const EventCallbacks& cb) {
-    if (!waitingForMove) return;
+    if (!active || !waitingForMove) return;
     waitingForMove = false;
     stepUntilPause(db, cb, false);
+    dispatchPendingChoiceIfIdle(db, cb);
 }
 
 void EventVm::advanceDialog(const GameDatabase& db, const EventCallbacks& cb) {
     if (!active) return;
-    if (!choices.empty()) return;
+    if (waitingForMove || !choices.empty()) return;
     if (waitingForTimer) {
         waitingForTimer = false;
         stepUntilPause(db, cb, false);
@@ -586,6 +594,7 @@ void EventVm::skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb) {
     selectedChoiceIdx = 0;
     isCenterNarration = false;
     waitingForTimer = false;
+    waitingForMove = false;
     activeSpeakerType = 255;
     activeSpeakerId = 0;
     activeDialogEmotion = 0;

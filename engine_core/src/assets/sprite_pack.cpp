@@ -292,7 +292,17 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
     // 1:1 CHAR_DrawEx @0x077d20 vs SNASYS_DrawAnimationEx @0x0a5d06: effects negate dx when flipped
     const int effFrameDx = (negateFrameDxOnFlip && entityFlipH) ? -frameDx : frameDx;
     bool drawnAny = false;
+    // The additive renderer multiplies RGB by texture alpha. Screen parts
+    // already include their opacity in RGB, so use binary coverage for pure
+    // Screen frames. Keep the original alpha for mixed-mode composites.
     bool allScreenBlend = true;
+    for (uint8_t i = 0; i < partCount; ++i) {
+        const auto* layer = chunk.data() + 1u + static_cast<size_t>(i) * 10u;
+        if (layer[2] && (layer[9] & 0xe0u) != 0x80u) {
+            allScreenBlend = false;
+            break;
+        }
+    }
     for (uint8_t i = 0; i < partCount; ++i) {
         const uint8_t* p = chunk.data() + 1u + static_cast<size_t>(i) * 10u;
         uint8_t fl = p[0];
@@ -309,7 +319,6 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
         const bool partScreen = (blendBits == 0x80u);
         const bool partMultiply = (blendBits == 0x40u);
         const bool partHardLight = (blendBits == 0x20u);
-        if (!partScreen) allScreenBlend = false;
         uint32_t scalePct = static_cast<uint32_t>(p[9] & 0x1Fu) * 10u;
         if (scalePct == 0u) scalePct = 100u;
         const float partScale = static_cast<float>(scalePct) / 100.0f;
@@ -360,7 +369,7 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
                 out.rgba[doff]     = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff] + sr));
                 out.rgba[doff + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff + 1] + sg));
                 out.rgba[doff + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, out.rgba[doff + 2] + sb));
-                out.rgba[doff + 3] = std::max(da, sa);
+                out.rgba[doff + 3] = allScreenBlend ? 255u : std::max(da, sa);
             } else if (partMultiply && da > 0u) {
                 uint32_t mr = (static_cast<uint32_t>(out.rgba[doff]) * sp[0]) / 255u;
                 uint32_t mg = (static_cast<uint32_t>(out.rgba[doff + 1]) * sp[1]) / 255u;

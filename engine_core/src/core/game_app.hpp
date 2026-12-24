@@ -36,7 +36,12 @@ public:
     const ViewportConfig& viewport() const { return vp_; }
 
     void startNewGame(int classId);
-    void tick(float dt, const InputSnapshot& input);
+    void tick(float dt, const InputSnapshot& input, float elapsed = -1.0f);
+    void setNoticeBounds(float left, float right, float top) {
+        noticeLeft_ = left;
+        noticeRight_ = right;
+        noticeTop_ = top;
+    }
     void render(IRender2D& r) const;
     void onRenderContextLost(IRender2D* r = nullptr);
 
@@ -77,6 +82,7 @@ public:
     void closeActiveOverlayMode();
     int worldMapFocusNode() const { return worldMapFocusNode_; }
     bool isMapVisited(int mapId) const;
+    bool storyAllowsTravel(int destMapId) const;
     bool recruitMercenaryFromBag(int bagIdx);
     bool swapReserveMercenary(int reserveIdx, int partySlot1or2);
     bool reviveNearestTombstone();
@@ -91,6 +97,7 @@ public:
         int clamped = (t < 0) ? 0 : ((t > 5) ? 5 : t);
         if (clamped != pauseTab_) {
             pauseTab_ = clamped;
+            pauseSkillAction_ = -1;
             pauseSkillPane_ = 0;
             pauseCursor_ = 0;
             pauseDetailOpen_ = false;
@@ -99,6 +106,14 @@ public:
             pauseMercPickerOpen_ = false;
         }
     }
+    void selectEquipSlot(int slot) {
+        if (pauseTab_ != 1 || slot < 0 || slot >= 8) return;
+        pauseDetailOpen_ = false;
+        pauseCursor_ = slot;
+    }
+    void selectPauseSkill(int pane, int index);
+    int pauseSkillPane() const { return pauseSkillPane_; }
+    int bindingSkillIndex() const { return pauseSkillAction_ >= 0 ? pauseCursor_ : -1; }
     int pauseCursor() const { return pauseCursor_; }
     bool pauseDetailOpen() const { return pauseDetailOpen_; }
     bool discardBagIndex(int bagIdx);
@@ -118,7 +133,7 @@ public:
     int wipeOutCursor() const { return wipeOutCursor_; }
     static constexpr uint16_t kResurrectionScrollItemId = 880u;
     int menuCharIdx() const { return menuCharIdx_; }
-    void setMenuCharIdx(int idx) { if (idx >= 0 && idx < 3 && partyPresent_[idx]) menuCharIdx_ = idx; }
+    void setMenuCharIdx(int idx) { if (idx >= 0 && idx < 3 && partyPresent_[idx]) { menuCharIdx_ = idx; pauseSkillAction_ = -1; } }
     void advanceCutsceneDialog();
     void skipCutscene();
     void cancelNpcChatIfAllowed();
@@ -126,7 +141,7 @@ public:
     const std::vector<Entity>& monsters() const { return monsters_; }
     const std::vector<Entity>& npcs() const { return npcs_; }
     AppMode mode() const { return mode_; }
-    void setMode(AppMode m) { mode_ = m; }
+    void setMode(AppMode m) { if (mode_ != m) pauseSkillAction_ = -1; mode_ = m; }
     void switchPartyMember(int idx0to2);
     void toggleShortcutPage() { shortcutPage_ = (shortcutPage_ == 0) ? 6 : 0; }
     bool triggerAttack();
@@ -151,7 +166,9 @@ private:
         uint16_t animChunkIdx = 0;
         uint8_t packId = 1;
         uint8_t layer = 1;
-        uint8_t flags = 0;
+        int ownerSlot = -1;
+        uint32_t ownerMonsterId = 0;
+        float visualScale = 1.0f;
         uint32_t frameCount = 6;
         bool flipH = false;
         float age = 0.0f;
@@ -169,6 +186,7 @@ private:
         int h = 0;
         int ax = 0;
         int ay = 0;
+        int visibleTop = 0;
         bool additive = false;
         uint64_t lastUsedFrame = 0;
     };
@@ -203,6 +221,7 @@ private:
     int activePartyIdx_ = 0;
     int menuCharIdx_ = 0;
     int pauseTab_ = 0;
+    int pauseSkillAction_ = -1; // -1 grid, 0..5 shortcut, 6 upgrade
     int pauseSkillPane_ = 0; // 0 = Active, 1 = Passive
     int pauseCursor_ = 0;
     int pauseSubCursor_ = 0;
@@ -221,6 +240,8 @@ private:
     int wipeOutCursor_ = 0;
     float pauseNavCooldown_ = 0.0f;
     int selectedClassId_ = 0;
+    std::array<ClassStarterInfo, 6> classPreviews_{};
+    std::array<float, 6> classAdvance_{};
     int shortcutPage_ = 0;
     bool prevAttack_ = false;
     bool prevBack_ = false;
@@ -231,6 +252,16 @@ private:
     bool prevCycleParty_ = false;
     float portalCooldownSec_ = 0.0f;
     float cutsceneWaitTimer_ = 0.0f;
+    static constexpr float kDialogTransitionSec = 0.18f;
+    float dialogGuard_ = kDialogTransitionSec;
+    float dialogPan_ = 0.0f;
+    Vec2 dialogFrom_{};
+    Vec2 dialogAnchor_{};
+    uint8_t dialogActorType_ = 255;
+    uint16_t dialogActorId_ = 0;
+    uint8_t walkingActorType_ = 255;
+    uint16_t walkingActorId_ = 0;
+    void updateDialogCamera(float dt);
     float regenTimerSec_ = 0.0f;
     float outOfCombatTimer_ = 0.0f;
     float outOfCombatRegenAccum_ = 0.0f;
@@ -243,11 +274,18 @@ private:
     int mapEffectMode_ = 0;
     uint32_t nextEntityId_ = 2000;
     Entity savedMainHero_{};
+    int savedHeroPage_ = 0;
     std::array<uint16_t, Inventory::kEquipSlots> savedHeroEquip_{};
     std::array<ItemStack, Inventory::kEquipSlots> savedHeroEquipItems_{};
     std::array<ShortcutEntry, 12> savedHeroShortcuts_{};
     std::string eventTipToast_;
     float eventTipTimer_ = 0.0f;
+    float noticeElapsed_ = 0.0f;
+    float noticeLeft_ = 0.0f;
+    float noticeRight_ = 0.0f;
+    float noticeTop_ = 0.0f;
+    std::string lastNotice_;
+    void drawNotifications(IRender2D& r) const;
     bool cameraOverrideActive_ = false;
     Vec2 cameraOverridePos_{};
     uint32_t rngSeed_ = 0x13579bdfu;
@@ -311,6 +349,9 @@ private:
         float shadowCy = 0.0f;
         float hpFrac = -1.0f;
         Color tint = {255, 255, 255, 255};
+        bool additive = false;
+        int visibleTop = 0;
+        uint16_t lootItemId = 0;
     };
     mutable std::array<SaveSlotSummary, 4> saveSlotSummaries_{};
     mutable bool titleUploaded_ = false;
@@ -331,6 +372,12 @@ private:
     void recomputePartyStats();
     void populateMapEntities(int mapId);
     bool hasNpcInteraction(uint16_t npcId) const;
+    int revivalQuote_ = -1;
+    int partyRevivalCost() const;
+    void resolveRevival(bool accept);
+    bool useNpcService(Entity& npc);
+    void drinkSpring(Entity& npc);
+    void openTreasureChest(Entity& npc);
     void snapCutsceneActorsToTargets();
     void resolvePartyAnimParams(int partyIdx, uint8_t reqActKind, AnimTypeInfo& outAi, uint8_t& outEffectiveActKind) const;
     void dealDamageToMonster(Entity& attacker, Entity& m, const ActSkillData* skill = nullptr, int skillLv = 1);
@@ -345,7 +392,7 @@ private:
     void dismissSummon();
     void explodeGolem(Entity& caster, int skillLv);
     void updateSummon(float dt);
-    void applyBuffToEntity(Entity& target, uint16_t buffId, uint8_t skillLv);
+    void applyBuffToEntity(Entity& target, uint16_t buffId, uint8_t skillLv, bool fromSpring = false);
     bool applyCharStateToEntity(Entity& caster, Entity& target, uint8_t stateId, float durationSec,
                                 int chancePermille, bool hostile);
     void executeActUnitsOnTarget(Entity& caster, Entity& target, uint16_t actId, int skillLv,
@@ -358,7 +405,13 @@ private:
     void onCutsceneEnded(float portalGraceSec = 0.8f);
     void enterLasielPrologue();
     void exitLasielPrologue();
-    void spawnEffectById(Vec2 pos, int16_t effectId, bool flipH = false);
+    void restoreMapAudio();
+    void advanceActionEffects(int slot, float dt, bool scripted);
+    void applyWhirlPulse(Entity& pe);
+    void spawnEffect(Vec2 pos, const EffectInfoData& ei, bool flipH,
+                     int ownerSlot = -1, uint32_t ownerMonsterId = 0, float visualScale = 1.0f);
+    void spawnEffectById(Vec2 pos, int16_t effectId, bool flipH = false,
+                         int ownerSlot = -1, uint32_t ownerMonsterId = 0, float visualScale = 1.0f);
     void spawnFloatNum(Vec2 pos, int value, bool crit, bool heal, float ttl, bool evade = false,
                        CombatOutcome outcome = CombatOutcome::Normal, bool isPartyHit = false);
     Color computeEntityColorFilter(const Entity& e) const;
@@ -385,6 +438,8 @@ private:
     void drawStoryDialog(IRender2D& r, const WorldView& wv) const;
     CachedSprite getPartySprite(IRender2D& r, int partyIdx, uint8_t actKind, int facing, uint32_t step) const;
     TextureHandle getSheetTex(IRender2D& r, const RgbaImage& img) const;
+    bool beginQuest(uint16_t id);
+    bool investigateItem(int index);
     EventCallbacks makeEventCallbacks();
     std::string slotPath(int slot0to3) const;
     CachedSprite getEntitySprite(IRender2D& r, uint8_t packKind, uint16_t spriteId, uint32_t stepIdx,

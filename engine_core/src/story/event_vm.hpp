@@ -22,6 +22,7 @@ struct EventTriggerContext {
     uint16_t objectId = 0;
     int choiceId = -1;
     int choiceFocusIdx = -1;
+    bool checkingPortal = false;
 };
 
 struct EventCallbacks {

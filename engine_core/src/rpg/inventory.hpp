@@ -55,7 +55,16 @@ struct ShortcutEntry {
 
 class Inventory {
 public:
-    static constexpr int kMaxBagSlots = 40;
+    static constexpr int kNormalSlots = 4 * 16;
+    static constexpr int kQuestSlots = 16;
+    static constexpr int kMaxBagSlots = kNormalSlots + kQuestSlots;
+    void bindDatabase(const GameDatabase& db);
+    int usedSlots(bool quest) const;
+    int bagIndexForCell(int cell) const;
+    bool questSlot(uint16_t id) const;
+private:
+    const GameDatabase* database_ = nullptr; // owned by GameApp, never serialized
+public:
     static constexpr int kMaxStorageSlots = 40;
     static constexpr int kMaxStackSize = 99;
     static constexpr int kEquipSlots = 8;

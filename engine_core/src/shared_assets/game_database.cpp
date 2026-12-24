@@ -386,7 +386,7 @@ bool GameDatabase::isItemStackable(uint16_t itemId) const {
 
 bool GameDatabase::isQuestItem(uint16_t itemId) const {
     // 1:1 INVEN_FindSaveSlot @0x8bb40: ITEMCLASSBASE[+2] & 0x08 -> Quest bag
-    return (itemClassFlags(itemId) & 0x08u) != 0u;
+    return itemId == 34 || itemId == 35 || (itemClassFlags(itemId) & 0x08u) != 0u;
 }
 
 bool GameDatabase::isTwoHandedWeapon(uint16_t itemId) const {
@@ -1223,26 +1223,26 @@ std::string GameDatabase::ambientSfxFilename(int16_t ambientSfxId) const {
     return sfxFilename(static_cast<uint16_t>(ambientSfxId));
 }
 
-QuestRewardInfo GameDatabase::questRewards(uint16_t questId) const {
+QuestRewardInfo GameDatabase::questRewards(uint16_t questId, int heroClass) const {
     QuestRewardInfo info;
-    QuestMetaInfo meta = questMeta(questId);
-    info.exp = meta.isMainQuest ? 300 : 120;
-    info.gold = meta.isMainQuest ? 150 : 50;
-    const GameTable* tR = table(TableId::QUESTREWARDBASE);
-    if (tR && tR->rowSize >= 5) {
-        for (uint32_t i = 0; i < tR->rowCount; ++i) {
-            const uint8_t* r = tR->data.data() + static_cast<size_t>(i) * tR->rowSize;
-            uint16_t qid = r[4];
-            if (qid != questId) continue;
-            uint16_t val = readU16LE(r + 0);
-            uint8_t kind = r[2];
-            uint8_t cnt = r[3];
-            if (kind == 1 && val > 0) {
-                info.items.emplace_back(val, std::max<int>(1, cnt));
-            } else if (kind == 11 && val > 0) {
-                info.gold = std::max(info.gold, static_cast<int>(val));
-            }
-        }
+    info.exp = info.gold = 0;
+    const auto* quests = table(TableId::QUESTINFOBASE);
+    const auto* rewards = table(TableId::QUESTREWARDBASE);
+    if (!quests || quests->rowSize < 29 || questId >= quests->rowCount ||
+        !rewards || rewards->rowSize < 5 || heroClass < 0 || heroClass >= 6) return info;
+    // QUESTSYSTEM_CheckReward @0x9aee8 / ApplyReward @0x9b120.
+    // T67 byte 4 is the recipient class mask, not a quest number.
+    const auto* q = quests->data.data() + static_cast<size_t>(questId) * quests->rowSize;
+    info.exp = readU16LE(q + 10);
+    const uint32_t first = readU16LE(q + 26);
+    const uint32_t end = std::min<uint32_t>(first + q[28], rewards->rowCount);
+    for (uint32_t i = first; i < end; ++i) {
+        const auto* row = rewards->data.data() + static_cast<size_t>(i) * rewards->rowSize;
+        if (!(row[4] & (1u << heroClass))) continue;
+        const uint16_t item = readU16LE(row);
+        const uint16_t amount = readU16LE(row + 2);
+        if (!item) info.gold += amount;
+        else if (amount && !isBackpackItem(item)) info.items.emplace_back(item, amount);
     }
     // 1:1 with QUESTSYSTEM_IsReadyToBegin @0x09a7c8: QUESTLINKBASE[+2] is prerequisite quest ID,
     // NOT a next quest to auto-accept.
@@ -1380,6 +1380,18 @@ AnimTypeInfo GameDatabase::resolveAnimDefForChar(uint16_t animTypeId, uint8_t ac
     out.valid = true;
     out.packId = best[5];
     out.animBaseChunk = readU16LE(best + 6);
+    // CHAR_Process 0x7f754 reads two directional effect tracks from T37.
+    const auto* tracks = table(TableId::ACTIVEANIMATIONBASE);
+    if (tDef->rowSize >= 10 && tracks && tracks->rowSize >= 7) {
+        const uint16_t index = readU16LE(best + 8);
+        if (index < tracks->rowCount) {
+            const auto* row = tracks->data.data() + static_cast<size_t>(index) * tracks->rowSize;
+            for (int i = 0; i < 2; ++i) {
+                out.effectBase[i] = static_cast<int16_t>(readU16LE(row + 1 + 3 * i));
+                out.effectFrame[i] = static_cast<int8_t>(row[3 + 3 * i]);
+            }
+        }
+    }
     return out;
 }
 
@@ -1611,7 +1623,7 @@ std::vector<MonsterDropEntry> GameDatabase::monsterDropTable(uint16_t monId) con
             if (readU16LE(r + 0) == monId) {
                 uint16_t itemId = readU16LE(r + 2);
                 uint8_t pct = (r[4] > 0) ? r[4] : 100;
-                if (itemId > 0) out.push_back({itemId, pct, true});
+                if (itemId > 0 && !isBackpackItem(itemId)) out.push_back({itemId, pct, true});
             }
         }
     }
@@ -1622,7 +1634,7 @@ std::vector<MonsterDropEntry> GameDatabase::monsterDropTable(uint16_t monId) con
             if (readU16LE(r + 0) == monId) {
                 uint16_t itemId = readU16LE(r + 2);
                 uint8_t pct = (r[4] > 0) ? r[4] : 25;
-                if (itemId > 0) out.push_back({itemId, pct, false});
+                if (itemId > 0 && !isBackpackItem(itemId)) out.push_back({itemId, pct, false});
             }
         }
     }
@@ -1915,14 +1927,14 @@ std::vector<uint16_t> GameDatabase::dealItemsForNpc(uint16_t npcId) const {
         const uint16_t arg0 = readU16LE(r + 4);
         const uint16_t arg1 = readU16LE(r + 6);
         if (mode == 0) {
-            if (arg0 > 0 && arg0 < tItem->rowCount) out.push_back(arg0);
+            if (arg0 > 0 && arg0 < tItem->rowCount && !isBackpackItem(arg0)) out.push_back(arg0);
         } else if (mode == 1 || mode == 2) {
             const uint8_t needBit = (mode == 1) ? 0x02u : 0x04u;
             for (uint32_t id = 1; id < tItem->rowCount && out.size() < kMaxSaleSlots; ++id) {
                 const uint8_t* ir = tItem->data.data() + static_cast<size_t>(id) * tItem->rowSize;
                 if ((ir[6] & 0x40u) != 0u) continue;
                 if (ir[4] < arg0 || ir[4] > arg1) continue;
-                if ((itemClassFlags(static_cast<uint16_t>(id)) & needBit) != 0u) {
+                if (!isBackpackItem(static_cast<uint16_t>(id)) && (itemClassFlags(static_cast<uint16_t>(id)) & needBit) != 0u) {
                     out.push_back(static_cast<uint16_t>(id));
                 }
             }
@@ -1945,14 +1957,14 @@ std::vector<uint8_t> GameDatabase::npcFuncIds(uint16_t npcId) const {
 
 uint8_t GameDatabase::npcFuncType(uint8_t funcId) const {
     const GameTable* tFunc = table(TableId::NPCFUNCBASE);
-    if (!tFunc || funcId >= tFunc->rowCount || tFunc->rowSize < 1) return 255;
-    return tFunc->data[static_cast<size_t>(funcId) * tFunc->rowSize];
+    if (!tFunc || funcId >= tFunc->rowCount || tFunc->rowSize < 3) return 255;
+    return tFunc->data[static_cast<size_t>(funcId) * tFunc->rowSize + 2];
 }
 
 std::string GameDatabase::npcFuncLabel(uint8_t funcId) const {
     const GameTable* tFunc = table(TableId::NPCFUNCBASE);
     if (!tFunc || funcId >= tFunc->rowCount || tFunc->rowSize < 3) return {};
-    const uint16_t textId = readU16LE(tFunc->data.data() + static_cast<size_t>(funcId) * tFunc->rowSize + 1);
+    const uint16_t textId = readU16LE(tFunc->data.data() + static_cast<size_t>(funcId) * tFunc->rowSize);
     return textString(textId);
 }
 
@@ -1969,6 +1981,7 @@ bool GameDatabase::isShopNpc(uint16_t npcId) const {
 bool GameDatabase::isMixtureNpc(uint16_t npcId) const {
     const auto funcs = npcFuncIds(npcId);
     for (uint8_t fid : funcs) {
+        if (fid == 32) return true;
         const std::string lbl = npcFuncLabel(fid);
         if (lbl.find("Fusion") != std::string::npos ||
             lbl.find("Mix") != std::string::npos ||

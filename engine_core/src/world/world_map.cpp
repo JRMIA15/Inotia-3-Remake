@@ -210,10 +210,11 @@ void blitRgbaToCanvas(std::vector<uint8_t>& canvas, int cw, int ch,
             if (sa == 0) continue;
             const size_t doff = (static_cast<size_t>(dy) * cw + dx) * 4u;
             if (shadowFilter) {
-                // 1:1 GRP_FilterAlpha50 @ 0x06bcf0 (MAP_DrawLayer GRP_AddFilter(1) 50% shadow blend)
-                canvas[doff]     = grpFilterAlpha50(canvas[doff], src.rgba[soff]);
-                canvas[doff + 1] = grpFilterAlpha50(canvas[doff + 1], src.rgba[soff + 1]);
-                canvas[doff + 2] = grpFilterAlpha50(canvas[doff + 2], src.rgba[soff + 2]);
+                // MAP_DrawPartial selects filter 1: GRP_FilterMultiply (0x6bbc6).
+                for (size_t c = 0; c < 3; ++c) {
+                    canvas[doff + c] = static_cast<uint8_t>(
+                        static_cast<unsigned>(canvas[doff + c]) * src.rgba[soff + c] / 255u);
+                }
                 canvas[doff + 3] = 255u;
             } else if (sa == 255u) {
                 canvas[doff]     = src.rgba[soff];

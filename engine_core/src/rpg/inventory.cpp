@@ -13,10 +13,55 @@ uint32_t nextRng(uint32_t& state) {
 
 } // namespace
 
+void Inventory::bindDatabase(const GameDatabase& db) {
+    database_ = &db;
+    // Preserve raw indices for saved options until all save extensions are decoded.
+    for (auto* items : {&bag, &storage}) {
+        items->erase(std::remove_if(items->begin(), items->end(), [](const ItemStack& s) {
+            return GameDatabase::isBackpackItem(s.itemId);
+        }), items->end());
+    }
+    for (auto& sc : shortcuts)
+        if (sc.kind == 2 && GameDatabase::isBackpackItem(sc.id)) sc = {};
+}
+
+bool Inventory::questSlot(uint16_t id) const {
+    return database_ ? database_->isQuestItem(id) : (id == 34 || id == 35);
+}
+
+int Inventory::usedSlots(bool quest) const {
+    return static_cast<int>(std::count_if(bag.begin(), bag.end(), [&](const ItemStack& s) {
+        return questSlot(s.itemId) == quest;
+    }));
+}
+
+int Inventory::bagIndexForCell(int cell) const {
+    if (cell < 0 || cell >= kMaxBagSlots) return -1;
+    const bool quest = cell >= kNormalSlots;
+    int index = quest ? cell - kNormalSlots : cell;
+    for (size_t i = 0; i < bag.size(); ++i)
+        if (questSlot(bag[i].itemId) == quest && index-- == 0) return static_cast<int>(i);
+    return -1;
+}
+
 bool Inventory::addItem(uint16_t itemId, int count, const GameDatabase* db) {
-    if (itemId == 0 || count <= 0) return false;
+    if (itemId == 0 || count <= 0 || GameDatabase::isBackpackItem(itemId)) return false;
+    if (db) database_ = db;
+    else db = database_;
     // 1:1 INVEN_FindSaveSlot @0x8bbb8: stack ONLY stackable items, max 99 per stack
     const bool stackable = db ? db->isItemStackable(itemId) : true;
+    // Reject before modifying partial stacks. The caller can safely leave
+    // the entire reward on the ground when there is no space.
+    const bool quest = questSlot(itemId);
+    const int freeSlots = std::max(0, (quest ? kQuestSlots : kNormalSlots) - usedSlots(quest));
+    int capacity = freeSlots * (stackable ? kMaxStackSize : 1);
+    if (stackable) {
+        for (const auto& s : bag) {
+            if (s.itemId == itemId && !s.hasCustomRoll() && s.count < kMaxStackSize)
+                capacity += kMaxStackSize - s.count;
+        }
+    }
+    if (count > capacity) return false;
     int remaining = count;
     if (stackable) {
         for (auto& s : bag) {
@@ -30,11 +75,6 @@ bool Inventory::addItem(uint16_t itemId, int count, const GameDatabase* db) {
         }
     }
     const int perSlot = stackable ? kMaxStackSize : 1;
-    const int neededSlots = (remaining + perSlot - 1) / perSlot;
-    if (static_cast<int>(bag.size()) + neededSlots > kMaxBagSlots) {
-        // Fill whatever slots fit only if caller expects partial? Keep atomic on overflow.
-        return false;
-    }
     while (remaining > 0) {
         const int take = std::min(remaining, perSlot);
         ItemStack st;
@@ -47,12 +87,15 @@ bool Inventory::addItem(uint16_t itemId, int count, const GameDatabase* db) {
 }
 
 bool Inventory::addItemStack(const ItemStack& st, const GameDatabase* db) {
-    if (st.itemId == 0 || st.count <= 0) return false;
+    if (st.itemId == 0 || st.count <= 0 || GameDatabase::isBackpackItem(st.itemId)) return false;
+    if (db) database_ = db;
+    else db = database_;
     const bool stackable = db ? db->isItemStackable(st.itemId) : false;
     if (stackable && !st.hasCustomRoll()) {
         return addItem(st.itemId, st.count, db);
     }
-    if (static_cast<int>(bag.size()) >= kMaxBagSlots) return false;
+    const bool quest = questSlot(st.itemId);
+    if (usedSlots(quest) >= (quest ? kQuestSlots : kNormalSlots)) return false;
     ItemStack copy = st;
     copy.count = stackable ? std::min(kMaxStackSize, copy.count) : 1;
     bag.push_back(copy);
@@ -62,6 +105,7 @@ bool Inventory::addItemStack(const ItemStack& st, const GameDatabase* db) {
 bool Inventory::depositToStorage(int bagIdx) {
     if (bagIdx < 0 || static_cast<size_t>(bagIdx) >= bag.size()) return false;
     ItemStack& src = bag[static_cast<size_t>(bagIdx)];
+    if (questSlot(src.itemId)) return false;
     if (src.itemId == 0 || src.count <= 0) return false;
     bool movedAny = false;
     if (!src.hasCustomRoll()) {
@@ -88,23 +132,9 @@ bool Inventory::withdrawFromStorage(int storageIdx) {
     if (storageIdx < 0 || static_cast<size_t>(storageIdx) >= storage.size()) return false;
     ItemStack& src = storage[static_cast<size_t>(storageIdx)];
     if (src.itemId == 0 || src.count <= 0) return false;
-    bool movedAny = false;
-    if (!src.hasCustomRoll()) {
-        for (auto& s : bag) {
-            if (s.itemId == src.itemId && !s.hasCustomRoll() && s.count < 999) {
-                const int canAdd = std::min(src.count, 999 - s.count);
-                s.count += canAdd;
-                src.count -= canAdd;
-                movedAny = true;
-                if (src.count == 0) {
-                    storage.erase(storage.begin() + static_cast<long>(storageIdx));
-                    return true;
-                }
-            }
-        }
-    }
-    if (static_cast<int>(bag.size()) >= kMaxBagSlots) return movedAny;
-    bag.push_back(src);
+    if (src.hasCustomRoll()) {
+        if (!addItemStack(src)) return false;
+    } else if (!addItem(src.itemId, src.count)) return false;
     storage.erase(storage.begin() + static_cast<long>(storageIdx));
     return true;
 }
@@ -154,6 +184,7 @@ bool Inventory::equipBagIndex(int partyIdx, int bagIdx, int classId, const GameD
     const ItemStack src = bag[static_cast<size_t>(bagIdx)];
     if (src.itemId == 0 || src.count <= 0) return false;
 
+    if (db.isQuestItem(src.itemId)) return false;
     const int baseSlot = db.itemEquipSlot(src.itemId);
     if (baseSlot < 0 || baseSlot >= kEquipSlots) return false;
     int targetSlot = baseSlot;
@@ -198,7 +229,7 @@ bool Inventory::equipBagIndex(int partyIdx, int bagIdx, int classId, const GameD
     // Check bag capacity BEFORE mutating state (prevents losing old gear on full bag!)
     const int freeSlotsAfterRemove = (src.count == 1) ? 1 : 0;
     const int extraNeeded = unequipCount - freeSlotsAfterRemove;
-    if (extraNeeded > 0 && static_cast<int>(bag.size()) + extraNeeded > kMaxBagSlots) {
+    if (extraNeeded > 0 && usedSlots(false) + extraNeeded > kNormalSlots) {
         return false;
     }
 

@@ -36,6 +36,7 @@ enum class BottomOverlayView {
 
 struct BottomHudAction {
     int switchPartyIndex = -1;
+    int selectEquipSlot = -1;
     int selectMenuChar = -1;   // 0..2 Skill page party switcher (does not change field leader)
     int castSlotIndex = -1;
     int assignBindTarget = -1; // 0=X, 1=Y, 2=R2
@@ -120,12 +121,14 @@ public:
 
     bool isBindMode() const { return bindMode_; }
     int bindTarget() const { return bindTarget_; }
+    void syncPauseSkill(int pane, int index) { skillPane_ = pane; selectedSkillIdx_ = index; }
     int selectedSkillIdx() const { return selectedSkillIdx_; }
     int selectedQuestIdx() const { return selectedQuestIdx_; }
     int questScrollLine() const { return questScrollLine_; }
     int questListScroll() const { return questListScroll_; }
     int selectedMapMarker() const { return selectedMapMarker_; }
     int mapListScroll() const { return mapListScroll_; }
+    void setSelectedEquipSlot(int slot) { selectedEquipSlot_ = slot; }
     int selectedEquipSlot() const { return selectedEquipSlot_; }
     int skillPane() const { return skillPane_; }
     int worldListScroll() const { return worldListScroll_; }
@@ -146,7 +149,7 @@ public:
         questListScroll_ = 0;
         selectedMapMarker_ = -1;
         mapListScroll_ = 0;
-        selectedEquipSlot_ = 6;
+        selectedEquipSlot_ = 0;
     }
 
 private:
@@ -159,7 +162,7 @@ private:
     int questListScroll_ = 0;
     int selectedMapMarker_ = -1;
     int mapListScroll_ = 0;
-    int selectedEquipSlot_ = 6;
+    int selectedEquipSlot_ = 0;
     int skillPane_ = 0; // 0=Active, 1=Passive
     int worldListScroll_ = 0;
     int mercSwapTargetSlot_ = 1; // 1=Slot 2, 2=Slot 3

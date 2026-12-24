@@ -201,6 +201,8 @@ struct AnimTypeInfo {
     bool valid = false;
     uint8_t packId = 0;
     uint16_t animBaseChunk = 0;
+    int16_t effectBase[2] = {-1, -1};
+    int8_t effectFrame[2] = {-1, -1};
 };
 
 struct MonsterDataInfo {
@@ -259,6 +261,17 @@ struct EffectInfoData {
     uint8_t flags = 0;
     int8_t layer = 1;
     int8_t packId = 1;
+
+    // T37 tracks address directional i_effect chunks directly, without a T59 ID.
+    static EffectInfoData actionTrack(uint16_t base, int facing) {
+        EffectInfoData fx{};
+        fx.valid = true;
+        fx.packId = 1;
+        fx.layer = 0;
+        const int dir = facing & 3;
+        fx.animChunkIdx = static_cast<uint16_t>(base + (dir == 3 ? 1 : dir));
+        return fx;
+    }
 };
 
 struct NpcAbilityData {
@@ -428,6 +441,7 @@ public:
     uint8_t itemFlags(uint16_t itemId) const;
     uint8_t itemClassMask(uint16_t itemId) const;
     bool isItemStackable(uint16_t itemId) const;
+    static bool isBackpackItem(uint16_t id) { return id == 3 || id == 641; }
     bool isQuestItem(uint16_t itemId) const;
     bool isTwoHandedWeapon(uint16_t itemId) const;
     bool isDualWieldWeapon(uint16_t itemId) const;
@@ -499,7 +513,7 @@ public:
     int16_t actHitSfxId(uint16_t actId) const;
     int faceOffsetForChar(uint8_t charType, uint16_t refId, int classId) const;
     std::string ambientSfxFilename(int16_t ambientSfxId) const;
-    QuestRewardInfo questRewards(uint16_t questId) const;
+    QuestRewardInfo questRewards(uint16_t questId, int heroClass = 0) const;
     NpcDataInfo npcInfo(uint16_t npcId) const;
     AnimTypeInfo animTypeInfo(uint16_t animTypeId) const;
     AnimTypeInfo resolveAnimDef(uint16_t animTypeId, uint8_t actionKind = 0, uint32_t weaponMask = 0) const;

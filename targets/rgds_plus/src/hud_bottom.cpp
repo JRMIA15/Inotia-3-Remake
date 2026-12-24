@@ -102,6 +102,11 @@ SDL_Rect learnedSkillRect(int idx, int oy) {
     return {36 + col * 128, oy + 152 + row * 252, 120, 240};
 }
 
+SDL_Rect skillUpgradeRect(int idx, int oy) {
+    const auto card = learnedSkillRect(idx, oy);
+    return {card.x + 4, card.y + 166, card.w - 8, 64};
+}
+
 SDL_Rect menuSkillSlotRect(int idx, int oy) {
     int col = idx % 3;
     int row = idx / 3;
@@ -273,12 +278,6 @@ SDL_Rect saveSlotCardRect(int s, int oy) {
 SDL_Rect saveActionSaveRect(int oy) { return {24, oy + 520, 314, 92}; }
 SDL_Rect saveActionLoadRect(int oy) { return {355, oy + 520, 314, 92}; }
 SDL_Rect saveActionDelRect(int oy)  { return {686, oy + 520, 314, 92}; }
-SDL_Rect gfxPresetRect(int i, int oy) {
-    int col = i % 2;
-    int row = i / 2;
-    return {24 + col * 498, oy + 146 + row * 212, 478, 196};
-}
-
 int computeMinimapScale(const MapData& map) {
     if (map.width <= 0 || map.height <= 0) return 1;
     return std::clamp(std::min(392 / static_cast<int>(map.width), 232 / static_cast<int>(map.height)), 1, 8);
@@ -985,7 +984,7 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                         SDL_Rect sr{36, 156 + s * 62, 456, 56};
                         if (hitRect(tx, ty, sr)) {
                             markPressed(kPressIdEquipSlotBase + s);
-                            selectedEquipSlot_ = s;
+                            out.selectEquipSlot = s;
                             out.uiInteraction = true;
                             return out;
                         }
@@ -1119,25 +1118,23 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                         const auto& ls = arr[static_cast<size_t>(i)];
                         if (ls.actId == 0) return out;
                         markPressed(kPressIdLearnedBase + i);
-                        if (party->menuStats.skillPoints > 0 && ls.level < ls.maxLevel &&
-                            (!ls.learned || selectedSkillIdx_ == i)) {
-                            out.learnSkillActId = static_cast<int>(ls.actId);
+                        if (hitRect(tx, ty, skillUpgradeRect(i, 0))) {
+                            if (ls.level < ls.maxLevel) out.learnSkillActId = static_cast<int>(ls.actId);
                             return out;
                         }
-                        if (!ls.learned) return out;
-                        selectedSkillIdx_ = (selectedSkillIdx_ == i) ? -1 : i;
+                        out.selectedLearnedSkill = i;
+                        out.toggleSkillPane = skillPane_;
+                        selectedSkillIdx_ = skillPane_ == 0 && ls.learned ? i : -1;
                         return out;
                     }
                 }
                 for (int i = 0; i < 6; ++i) {
                     if (hitRect(tx, ty, menuSkillSlotRect(i, 0))) {
                         markPressed(kPressIdMenuSlotBase + i);
-                        if (selectedSkillIdx_ >= 0) {
+                        if (skillPane_ == 0 && selectedSkillIdx_ >= 0) {
                             out.selectedLearnedSkill = selectedSkillIdx_;
                             out.assignSkillSlot = i;
                             selectedSkillIdx_ = -1;
-                        } else {
-                            out.castSlotIndex = i;
                         }
                         return out;
                     }
@@ -1840,7 +1837,7 @@ void HudBottom::render(SDL_Renderer* ren,
             "L2", "R2", "SELECT", "SELECT + R1", "START / +SEL"
         };
         static constexpr const char* kCtrlDesc[10] = {
-            "Move / Menu cursor", "Attack / Confirm", "Back / Close menu",
+            "Move / Menu cursor", "Attack / Confirm", "Hold to run 1.5x / Back",
             "Prev tab / Quick slot", "Next tab / Page A/B",
             "Switch party / Pause char", "Swap Top and Bottom",
             "Toggle Auto-Battle", "Speed 1x / 2x / 3x", "Pause / Exit PortMaster"
@@ -2196,10 +2193,13 @@ void HudBottom::render(SDL_Renderer* ren,
                                                          lvBuf, ls.learned ? kColGold.r : kColDimText.r,
                                                          ls.learned ? kColGold.g : kColDimText.g,
                                                          ls.learned ? kColGold.b : kColDimText.b);
-                        if (party.menuStats.skillPoints > 0 && ls.level < ls.maxLevel) {
-                            BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 166, 1,
-                                                             ls.learned ? "Tap +1 SP" : "Learn 1 SP",
-                                                             92, 230, 138);
+                        if (ls.level < ls.maxLevel) {
+                            const auto button = skillUpgradeRect(i, oy);
+                            drawBevelFrame(ren, button, kColSocket, false, false, false);
+                            const auto color = party.menuStats.skillPoints > 0 ? kColGoldHi : kColDimText;
+                            BitmapText::drawCenteredShadowed(ren, button.x + button.w / 2, button.y + 24, 1,
+                                                             ls.learned ? "Upgrade 1 SP" : "Learn 1 SP",
+                                                             color.r, color.g, color.b);
                         }
                     } else {
                         BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 112, 1,
@@ -3327,7 +3327,7 @@ void HudBottom::renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& 
     BitmapText::drawShadowed(ren, 48, oy + 40, 3, c.shopTitle.empty() ? "Shop" : c.shopTitle.substr(0, 22),
                              kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
     char gBuf[48];
-    if (c.shopIsStorage) std::snprintf(gBuf, sizeof(gBuf), "Bag %d/40  Box %d/40", c.bagCount, c.storageCount);
+    if (c.shopIsStorage) std::snprintf(gBuf, sizeof(gBuf), "Bag %d/80  Box %d/40", c.bagCount, c.storageCount);
     else std::snprintf(gBuf, sizeof(gBuf), "Gold: %d G", party.menuEquip.gold);
     BitmapText::drawShadowed(ren, 808 - BitmapText::measureWidth(gBuf, 2), oy + 44, 2, gBuf, kColGold.r, kColGold.g, kColGold.b);
     SDL_Rect cls{844, oy + 24, 152, 60};
@@ -3336,7 +3336,7 @@ void HudBottom::renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& 
 
     const int tabCount = c.shopIsStorage ? 2 : 3;
     const int tabW = c.shopIsStorage ? 476 : 312;
-    static constexpr const char* kShopTabs[3] = {"Buy", "Sell", "Repair / Enchant"};
+    static constexpr const char* kShopTabs[3] = {"Buy", "Sell", "Investigate"};
     static constexpr const char* kStorTabs[2] = {"Deposit to Box", "Withdraw to Bag"};
     for (int t = 0; t < tabCount; ++t) {
         SDL_Rect tr{28 + t * (tabW + 16), oy + 108, tabW, 64};
@@ -3399,7 +3399,7 @@ void HudBottom::renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& 
         SDL_Rect b2{352, oy + 648, 308, 92};
         SDL_Rect b3{676, oy + 648, 320, 92};
         drawBevelFrame(ren, b1, pressedId_ == 470 ? kColPressed : kColHover, true, pressedId_ == 470, true);
-        BitmapText::drawCenteredShadowed(ren, b1.x + b1.w / 2, b1.y + 36, 2, "Repair (A)", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        BitmapText::drawCenteredShadowed(ren, b1.x + b1.w / 2, b1.y + 36, 2, "Inspect (A)", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
         drawBevelFrame(ren, b2, pressedId_ == 471 ? kColPressed : RgbaColor{52, 42, 72, 255}, true, pressedId_ == 471, false);
         BitmapText::drawCenteredShadowed(ren, b2.x + b2.w / 2, b2.y + 36, 2, "Enchant (R1)", kColText.r, kColText.g, kColText.b);
         drawBevelFrame(ren, b3, pressedId_ == 472 ? kColPressed : RgbaColor{56, 36, 34, 255}, false, pressedId_ == 472, false);

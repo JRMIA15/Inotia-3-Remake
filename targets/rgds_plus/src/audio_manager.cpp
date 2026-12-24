@@ -106,35 +106,32 @@ bool AudioManager::openMixerWithFallback(int maxRetries) {
     return true;
 }
 
-void AudioManager::tryDeferredReopen() {
-    if (available_ || reopenAttempts_ >= 10) return;
-    uint32_t now = SDL_GetTicks();
-    if (lastReopenAttemptMs_ != 0 && (now - lastReopenAttemptMs_) < 2000u) return;
-    lastReopenAttemptMs_ = now;
-    reopenAttempts_++;
-    openMixerWithFallback(1);
-}
-
-void AudioManager::recoverAfterWake() {
+void AudioManager::update(bool wake, bool outputRemoved) {
+    const uint32_t now = SDL_GetTicks();
+    // Driver initialization can enqueue its own device-added events. Throttle
+    // retries even on those events while the output is unavailable.
+    if (!outputRemoved && !(wake && available_) && now - lastCheckMs_ < 2000u) return;
+    lastCheckMs_ = now;
+    if (outputRemoved && available_) closeMixer();
     if (!available_) {
-        tryDeferredReopen();
+        if (!openMixerWithFallback(1)) return;
+        startPreloading();
     }
-    if (!available_) return;
-    Mix_Resume(-1);
-    Mix_ResumeMusic();
-    Mix_VolumeMusic(toMixVol(volBgm_));
-    if (pendingMusicSlotId_ >= 0 && !Mix_PlayingMusic()) {
-        onSoundPlay(pendingMusicSlotId_, pendingMusicRepeat_);
+    if (wake) {
+        Mix_Resume(-1);
+        Mix_ResumeMusic();
     }
+    if (pendingMusicSlotId_ >= 0 && !Mix_PlayingMusic())
+        onSoundPlay(pendingMusicSlotId_, -1);
+    if (pendingAmbientSlotId_ >= 0 && !Mix_Playing(0))
+        onSoundPlay(pendingAmbientSlotId_, -1);
 }
 
 bool AudioManager::init(const std::string& resDir) {
     resDir_ = resDir;
     lowerFileIndex_.clear();
-    reopenAttempts_ = 0;
-    lastReopenAttemptMs_ = 0;
-    pendingMusicSlotId_ = -1;
-    pendingMusicRepeat_ = 1;
+    lastCheckMs_ = SDL_GetTicks();
+    pendingMusicSlotId_ = pendingAmbientSlotId_ = -1;
     loadErrLogCount_ = 0;
     if (!resDir_.empty()) {
         std::error_code ec;
@@ -152,24 +149,33 @@ bool AudioManager::init(const std::string& resDir) {
         }
     }
 
-    if (openMixerWithFallback(5)) {
-        preloadStop_ = false;
-        preloadThread_ = std::thread(&AudioManager::preloadWorker, this);
-        // Pre-warm small combat/UI SFX in background so first skill cast never stalls main thread
-        std::error_code ec;
-        for (const auto& kv : lowerFileIndex_) {
-            if (kv.first.rfind("bgm", 0) == 0 || kv.first.rfind("ambience_", 0) == 0) continue;
-            auto sz = std::filesystem::file_size(kv.second, ec);
-            if (!ec && sz > 0 && sz <= 96u * 1024u) {
-                enqueuePreload(kv.second);
-            }
+    if (!openMixerWithFallback(5)) return false;
+    startPreloading();
+    return true;
+}
+
+void AudioManager::startPreloading() {
+    preloadStop_ = false;
+    preloadThread_ = std::thread(&AudioManager::preloadWorker, this);
+    // Pre-warm small combat/UI SFX in background so first skill cast never stalls main thread
+    std::error_code ec;
+    for (const auto& kv : lowerFileIndex_) {
+        if (kv.first.rfind("bgm", 0) == 0 || kv.first.rfind("ambience_", 0) == 0) continue;
+        auto sz = std::filesystem::file_size(kv.second, ec);
+        if (!ec && sz > 0 && sz <= 96u * 1024u) {
+            enqueuePreload(kv.second);
         }
-        return true;
     }
-    return false;
 }
 
 void AudioManager::shutdown() {
+    closeMixer();
+    slots_.clear();
+    lowerFileIndex_.clear();
+    pendingMusicSlotId_ = pendingAmbientSlotId_ = -1;
+}
+
+void AudioManager::closeMixer() {
     {
         std::lock_guard<std::mutex> lk(preloadMtx_);
         preloadStop_ = true;
@@ -194,19 +200,20 @@ void AudioManager::shutdown() {
     }
     activeMusicSlotId_ = -1;
     for (auto& kv : slots_) {
+        // Decoded chunks belong to the old device format. Preserve only slot metadata.
+        kv.second.chunk = nullptr;
+        kv.second.channel = -1;
         if (kv.second.music) {
             Mix_FreeMusic(kv.second.music);
             kv.second.music = nullptr;
         }
     }
-    slots_.clear();
     for (auto& kv : chunkCache_) {
         if (kv.second) Mix_FreeChunk(kv.second);
     }
     chunkCache_.clear();
     chunkLru_.clear();
     chunkLruIndex_.clear();
-    lowerFileIndex_.clear();
 
     if (available_) {
         Mix_CloseAudio();
@@ -306,33 +313,13 @@ void AudioManager::drainPreloadedChunks() {
     }
 }
 
-void AudioManager::onSoundCreate(int id, const std::string& name, bool isStreaming) {
+void AudioManager::onSoundCreate(int id, const std::string& name, bool isStreaming, bool isAmbience) {
     drainPreloadedChunks();
-    auto existing = slots_.find(id);
-    if (existing != slots_.end()) {
-        if (available_) {
-            if (!isChunkSlot(existing->second) && existing->second.music) {
-                if (activeMusicSlotId_ == id) {
-                    Mix_HaltMusic();
-                    activeMusicSlotId_ = -1;
-                }
-                Mix_FreeMusic(existing->second.music);
-                existing->second.music = nullptr;
-            } else if (isChunkSlot(existing->second) && ownsChannel(existing->second)) {
-                Mix_HaltChannel(existing->second.channel);
-            }
-        } else if (existing->second.music) {
-            Mix_FreeMusic(existing->second.music);
-            existing->second.music = nullptr;
-        }
-        slots_.erase(existing);
-    }
-
-    std::string cleanLow = normalizeAudioKey(name);
+    onSoundDestroy(id);
     Slot s;
     s.name = name;
     s.isStreaming = isStreaming;
-    s.isAmbience = (cleanLow.rfind("ambience_", 0) == 0);
+    s.isAmbience = isAmbience;
     s.volume = isStreaming ? volBgm_ : volEft_;
     s.resolvedPath = resolveAudioPath(s.name);
     if (available_ && isChunkSlot(s) && !s.resolvedPath.empty()) {
@@ -368,7 +355,7 @@ void AudioManager::evictChunkCacheIfNeeded() {
         Mix_Chunk* chPtr = cit->second;
         bool inUse = false;
         if (available_ && chPtr) {
-            for (int c = 0; c < 16; ++c) {
+            for (int c = 0, count = Mix_AllocateChannels(-1); c < count; ++c) {
                 if (Mix_Playing(c) && Mix_GetChunk(c) == chPtr) {
                     inUse = true;
                     break;
@@ -396,38 +383,14 @@ void AudioManager::onSoundPlay(int id, int repeat) {
     if (it == slots_.end()) return;
     Slot& s = it->second;
 
-    // Zero-lock, zero-alloc fast path for already-cached combat SFX
-    if (available_ && isChunkSlot(s) && s.chunk) {
-        if (s.isAmbience) {
-            if (ownsChannel(s) && Mix_Playing(s.channel)) {
-                Mix_Volume(s.channel, toMixVol(s.volume));
-                return;
-            }
-        } else if (repeat == 0) {
-            uint32_t nowMs = SDL_GetTicks();
-            if (s.lastPlayMs != 0u && (nowMs - s.lastPlayMs) < 35u) {
-                return;
-            }
-            s.lastPlayMs = nowMs;
-        }
-        int loops = (repeat != 0) ? -1 : 0;
-        int ch = Mix_PlayChannel(-1, s.chunk, loops);
-        if (ch >= 0) {
-            Mix_Volume(ch, toMixVol(s.volume));
-            s.channel = ch;
-        }
+    if (!isChunkSlot(s)) pendingMusicSlotId_ = repeat ? id : -1;
+    if (s.isAmbience) pendingAmbientSlotId_ = repeat ? id : -1;
+    if (!available_) return;
+    if (s.isAmbience && ownsChannel(s) && Mix_Playing(s.channel)) {
+        if (Mix_Paused(s.channel)) Mix_Resume(s.channel);
         return;
     }
-
-    drainPreloadedChunks();
-    if (!isChunkSlot(s)) {
-        pendingMusicSlotId_ = id;
-        pendingMusicRepeat_ = repeat;
-    }
-    if (!available_) {
-        tryDeferredReopen();
-        if (!available_) return;
-    }
+    if (!s.chunk) drainPreloadedChunks();
     const std::string& path = s.resolvedPath.empty() ? (s.resolvedPath = resolveAudioPath(s.name)) : s.resolvedPath;
     if (path.empty()) return;
 
@@ -456,7 +419,7 @@ void AudioManager::onSoundPlay(int id, int repeat) {
         }
         if (s.music) {
             Mix_VolumeMusic(toMixVol(s.volume));
-            int loops = (repeat != 0) ? -1 : 1;
+            int loops = (repeat != 0) ? -1 : 0;
             if (Mix_PlayMusic(s.music, loops) == 0) {
                 activeMusicSlotId_ = id;
             } else if (loadErrLogCount_ < 5) {
@@ -488,7 +451,7 @@ void AudioManager::onSoundPlay(int id, int repeat) {
         if (s.chunk) {
             if (s.isAmbience) {
                 if (Mix_Playing(0)) Mix_HaltChannel(0);
-                int ch = Mix_PlayChannel(0, s.chunk, -1);
+                int ch = Mix_PlayChannel(0, s.chunk, repeat ? -1 : 0);
                 if (ch >= 0) {
                     Mix_Volume(ch, toMixVol(s.volume));
                     s.channel = ch;
@@ -540,6 +503,7 @@ void AudioManager::onSoundResume(int id) {
 
 void AudioManager::onSoundStop(int id) {
     if (pendingMusicSlotId_ == id) pendingMusicSlotId_ = -1;
+    if (pendingAmbientSlotId_ == id) pendingAmbientSlotId_ = -1;
     if (!available_) return;
     auto it = slots_.find(id);
     if (it == slots_.end()) return;
@@ -556,6 +520,7 @@ void AudioManager::onSoundStop(int id) {
 
 void AudioManager::onSoundDestroy(int id) {
     if (pendingMusicSlotId_ == id) pendingMusicSlotId_ = -1;
+    if (pendingAmbientSlotId_ == id) pendingAmbientSlotId_ = -1;
     auto it = slots_.find(id);
     if (it == slots_.end()) return;
     if (available_) {
@@ -576,16 +541,8 @@ void AudioManager::onSoundDestroy(int id) {
 
 void AudioManager::onSoundVolume(int vol) {
     int clamped = std::clamp(vol, 0, 100);
-    volBgm_ = clamped;
-    volEft_ = clamped;
-    if (!available_) return;
-    Mix_VolumeMusic(toMixVol(volBgm_));
-    for (auto& kv : slots_) {
-        kv.second.volume = clamped;
-        if (isChunkSlot(kv.second) && ownsChannel(kv.second)) {
-            Mix_Volume(kv.second.channel, toMixVol(clamped));
-        }
-    }
+    onSoundStreamVolume(clamped, true);
+    onSoundStreamVolume(clamped, false);
 }
 
 void AudioManager::onSoundSetVolume(int id, int vol) {
@@ -603,13 +560,14 @@ void AudioManager::onSoundSetVolume(int id, int vol) {
 void AudioManager::onSoundStreamVolume(int vol, bool isStreaming) {
     int clamped = std::clamp(vol, 0, 100);
     if (isStreaming) volBgm_ = clamped;
-    else volEft_ = clamped;
+    else {
+        volEft_ = clamped;
+        // One slot can have several overlapping effects on different channels.
+        if (available_) Mix_Volume(-1, toMixVol(clamped));
+    }
     for (auto& kv : slots_) {
         if (kv.second.isStreaming == isStreaming) {
             kv.second.volume = clamped;
-            if (available_ && isChunkSlot(kv.second) && ownsChannel(kv.second)) {
-                Mix_Volume(kv.second.channel, toMixVol(clamped));
-            }
         }
     }
     if (available_ && isStreaming) {
@@ -619,6 +577,7 @@ void AudioManager::onSoundStreamVolume(int vol, bool isStreaming) {
 
 void AudioManager::onSoundStopAll(bool isStreaming) {
     if (isStreaming) pendingMusicSlotId_ = -1;
+    else pendingAmbientSlotId_ = -1;
     if (!available_) return;
     if (isStreaming) {
         Mix_HaltMusic();

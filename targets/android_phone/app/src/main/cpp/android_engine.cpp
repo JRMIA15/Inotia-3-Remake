@@ -31,6 +31,11 @@ void AndroidEngine::syncViewportTransform() {
     app_.setViewport({lw, lh, false});
     if (render2d_) {
         const auto& vp = hud_.gameViewport();
+        const float logicalPerX = static_cast<float>(lw) / std::max(1, vp.w);
+        const float logicalPerY = static_cast<float>(lh) / std::max(1, vp.h);
+        app_.setNoticeBounds(std::max(0.0f, (hud_.noticeLeft() - vp.x) * logicalPerX),
+                             std::min(static_cast<float>(lw), (hud_.noticeRight() - vp.x) * logicalPerX),
+                             (safeT_ + 64.0f - vp.y) * logicalPerY);
         render2d_->setTransform(static_cast<float>(vp.x), static_cast<float>(vp.y),
                                 static_cast<float>(vp.w) / static_cast<float>(std::max(1, lw)),
                                 static_cast<float>(vp.h) / static_cast<float>(std::max(1, lh)));
@@ -127,7 +132,7 @@ void AndroidEngine::onDrawFrame() {
 
     if (hud_.modal() == AndroidModal::None) {
         const float simDt = std::min(0.1f, dt * static_cast<float>(ffSpeed_));
-        app_.tick(simDt, in);
+        app_.tick(simDt, in, dt);
     }
 
     if (app_.consumeDisplayCycleRequest()) {

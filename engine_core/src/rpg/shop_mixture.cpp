@@ -66,7 +66,7 @@ bool ShopSession::buySelected(Inventory& inv, const GameDatabase& db, uint32_t& 
         Inventory::rollItemOptions(inst, db, rng);
     }
 
-    if (!inv.addItemStack(inst)) {
+    if (!inv.addItemStack(inst, &db)) {
         statusMsg_ = "Bag is full";
         return false;
     }
@@ -81,7 +81,7 @@ bool ShopSession::sellBagIndex(int bagIdx, Inventory& inv, const GameDatabase& d
         return false;
     }
     const ItemStack st = inv.bag[static_cast<size_t>(bagIdx)];
-    if (!db.isItemSellable(st.itemId)) {
+    if (db.isQuestItem(st.itemId) || !db.isItemSellable(st.itemId)) {
         statusMsg_ = "Cannot sell quest/bound item";
         return false;
     }
@@ -103,16 +103,16 @@ bool ShopSession::repairBagIndex(int bagIdx, Inventory& inv, const GameDatabase&
     }
     ItemStack& st = inv.bag[static_cast<size_t>(bagIdx)];
     if (st.itemId != 34u) {
-        statusMsg_ = "Item does not need repair";
+        statusMsg_ = "Item already identified";
         return false;
     }
     if (inv.gold < kRepairFlatPrice) {
-        statusMsg_ = "Need 50G to repair";
+        statusMsg_ = "Need 50G to appraise";
         return false;
     }
     inv.gold -= kRepairFlatPrice;
     st.itemId = 35u; // 1:1 ITEMSYSTEM_Repair @ 0x08da26: 0x22 -> 0x23
-    statusMsg_ = "Repaired " + db.itemName(st.itemId) + " (-50G)";
+    statusMsg_ = "Appraised " + db.itemName(st.itemId) + " (-50G)";
     return true;
 }
 
@@ -149,7 +149,7 @@ bool MixtureSession::open(const GameDatabase& db) {
     const size_t total = db.mixtureRecipeCount();
     for (size_t i = 0; i < total && recipeCount_ < kMaxRecipes; ++i) {
         const MixtureRecipeInfo rec = db.mixtureRecipe(static_cast<uint16_t>(i));
-        if (rec.resultItemId > 0) {
+        if (rec.resultItemId > 0 && !GameDatabase::isBackpackItem(rec.resultItemId)) {
             recipes_[recipeCount_++] = static_cast<uint16_t>(i);
         }
     }
@@ -211,19 +211,17 @@ bool MixtureSession::canCraft(int recipeIdx, const Inventory& inv, const GameDat
         }
     }
 
-    int freedSlots = 0;
+    Inventory after = inv;
     for (int k = 0; k < reqCount; ++k) {
         const int have = inv.itemCount(reqs[k].itemId);
         if (have < reqs[k].needed) {
             if (outReason) *outReason = "Missing " + db.itemName(reqs[k].itemId);
             return false;
         }
-        if (have == reqs[k].needed) ++freedSlots;
+        after.removeItem(reqs[k].itemId, reqs[k].needed);
     }
 
-    const bool isEquip = (db.itemEquipSlot(rec.resultItemId) >= 0);
-    const bool hasRoom = (static_cast<int>(inv.bag.size()) - freedSlots < Inventory::kMaxBagSlots) ||
-                         (!isEquip && inv.itemCount(rec.resultItemId) > 0);
+    const bool hasRoom = after.addItem(rec.resultItemId, 1, &db);
     if (!hasRoom) {
         if (outReason) *outReason = "Bag is full";
         return false;
@@ -252,7 +250,7 @@ bool MixtureSession::craft(int recipeIdx, Inventory& inv, const GameDatabase& db
         result.grade = Inventory::rollItemGrade(rec.resultItemId, 1, db, rng);
         Inventory::rollItemOptions(result, db, rng);
     }
-    inv.addItemStack(result);
+    inv.addItemStack(result, &db);
     statusMsg_ = "Crafted " + db.itemName(rec.resultItemId);
     return true;
 }

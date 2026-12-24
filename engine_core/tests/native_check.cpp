@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
     // [3/5] Story & EventVm Check (ev[0] -> persistent NPCs -> event monsters -> ev[1] past op=15)
     auto drainWait = [&]() {
         InputSnapshot idle;
-        for (int t = 0; t < 200 && app.eventVm().waitingForTimer; ++t) {
+        for (int t = 0; t < 200 && (app.eventVm().waitingForTimer || app.eventVm().waitingForMove); ++t) {
             app.tick(0.05f, idle);
         }
     };
@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
     CHECK(!narrSnap.dialogText.empty(), "Prolog narration text must not be empty");
     HudSnapshot introSnap = narrSnap;
     for (int i = 0; i < 12; ++i) {
+        for (int frame = 0; frame < 12; ++frame) app.tick(1.0f / 60.0f, InputSnapshot{});
         app.advanceCutsceneDialog();
         drainWait();
         introSnap = app.exportHudSnapshot();
@@ -161,6 +162,63 @@ int main(int argc, char** argv) {
               << " persistentNpcs=" << app.persistentNpcs().size()
               << " ev[1] dialog=\"" << ev1Snap.dialogText.substr(0, 36) << "...\"\n";
 
+    // Cancel the Spirit Healer prompt, then start a normal NPC greeting.
+    {
+        EventVm vm;
+        vm.startCutscene("Spirit Healer", "Revive?", true, 2, 4);
+        vm.choices = {"Revive", "Cancel"};
+        vm.selectedChoiceIdx = 1;
+        vm.skipIfAllowed(app.database(), EventCallbacks{});
+        CHECK(!vm.active && vm.choices.empty() && vm.selectedChoiceIdx == 0,
+              "Cancelling revival must clear the prompt");
+        vm.startCutscene("Villager", "Hello", true, 2, 1);
+        CHECK(vm.active && vm.choices.empty() && vm.selectedChoiceIdx == 0,
+              "Next NPC must open a regular greeting");
+    }
+
+    // Check the actual VFX dependency chain, not just MP consumption.
+    {
+        const auto& db = app.database();
+        CHECK((db.monsterStats(0).monFlags & 1u) && (db.monsterStats(2).monFlags & 1u)
+              && !(db.monsterStats(3).monFlags & 1u), "Reindeer and Epere passive, wolf hostile");
+        const auto lasiel = db.npcAbilityData(283);
+        const auto tornado = db.resolveAnimDefForChar(db.npcInfo(283).animTypeId, 20,
+            lasiel.classId, lasiel.weaponId, lasiel.offhandId, 4, db.npcInfo(283).displayInfo, 0);
+        CHECK(tornado.valid && tornado.effectBase[0] == 1418 && tornado.effectFrame[0] == -1,
+              "Lasiel Tornado must use the periodic directional animation");
+        for (int dir = 0; dir < 4; ++dir) {
+            const auto track = inotia3::EffectInfoData::actionTrack(tornado.effectBase[0], dir);
+            CHECK(track.valid && track.packId == 1 && track.layer == 0 &&
+                  track.animChunkIdx == 1418 + (dir == 3 ? 1 : dir), "Tornado track mapping");
+            CHECK(app.sprites().effectFrameCount(track.animChunkIdx, track.packId) == 4, "Tornado pulse duration");
+            for (uint32_t frame = 0; frame < 4; ++frame) {
+                RgbaImage visible;
+                CHECK(app.sprites().decodeEffectChunk(track.animChunkIdx, frame, visible, track.packId, dir == 1)
+                      && countOpaquePixels(visible) > 0, "Tornado directional frame");
+            }
+        }
+        const auto charge = db.actSkillMeta(14, 1);
+        CHECK(charge.castEffectId1 == 16, "Raging Charge cast effect");
+        const auto fx = db.effectInfo(16);
+        CHECK(fx.valid && fx.layer == 1 && fx.packId == 1 && fx.animChunkIdx == 1428,
+              "Raging Charge must use the character layer");
+        CHECK(app.sprites().effectFrameCount(fx.animChunkIdx, fx.packId) == 7,
+              "Raging Charge frame count");
+        for (uint32_t frame = 0; frame < 7; ++frame) {
+            RgbaImage image;
+            CHECK(app.sprites().decodeEffectChunk(fx.animChunkIdx, frame, image, fx.packId),
+                  "Raging Charge frame decode");
+            CHECK(image.valid() && image.isAdditive && countOpaquePixels(image) > 0,
+                  "Raging Charge frame must produce visible pixels");
+        }
+        CHECK(db.npcFuncLabel(47) == "Teleport", "Portal Stone function label");
+        CHECK(db.npcFuncLabel(36) == "Resurrect Party Member", "Spirit Healer function label");
+        CHECK(db.npcFuncIds(492) == std::vector<uint8_t>{47}, "Portal Stone function");
+        CHECK(db.npcFuncIds(4) == std::vector<uint8_t>{36}, "Spirit Healer function");
+        CHECK(db.npcFuncIds(74) == std::vector<uint8_t>{33}, "Pure Spring function");
+        CHECK(db.npcFuncIds(160) == std::vector<uint8_t>{34}, "Treasure Chest function");
+    }
+
     // [4/5] Combat & I3NS v2 Cross-Save Check
     int mpBefore = app.exportHudSnapshot().party[0].mp;
     CHECK(app.castShortcutSlot(0), "castShortcutSlot(0) (Raging Charge) failed");
@@ -168,8 +226,15 @@ int main(int argc, char** argv) {
     CHECK(mpAfter < mpBefore, "Skill cast must deduct real MP cost");
     size_t completedEvBefore = app.eventVm().completedEvents.size();
     size_t persistNpcBefore = app.persistentNpcs().size();
+    const auto beforeSave = app.partyEntities()[0];
     CHECK(app.saveSlot(0), "saveSlot(0) failed");
     CHECK(app.loadSlot(0), "loadSlot(0) failed");
+    const auto& loadedHero = app.partyEntities()[0];
+    CHECK(loadedHero.kind == EntityKind::Hero && loadedHero.id == beforeSave.id,
+          "Load must restore the hero role before rebuilding stats");
+    CHECK(loadedHero.stats.maxHp == beforeSave.stats.maxHp && loadedHero.hp == beforeSave.hp &&
+          loadedHero.stats.physDmg == beforeSave.stats.physDmg && loadedHero.stats.magDmg == beforeSave.stats.magDmg,
+          "Save/load must preserve unbuffed HP and damage");
     CHECK(app.eventVm().completedEvents.size() == completedEvBefore, "completedEvents not preserved by I3NS v2");
     CHECK(app.persistentNpcs().size() == persistNpcBefore, "persistentNpcs not preserved by I3NS v2");
     std::cout << "[4/5] Combat & I3NS v2 OK: mp " << mpBefore << "->" << mpAfter
@@ -184,6 +249,12 @@ int main(int argc, char** argv) {
     CHECK(qm.canTurnIn(1), "Quest 1 should be ready to turn in");
     inotia3::QuestRewardInfo rw;
     CHECK(qm.turnInQuest(1, app.database(), rw), "turnInQuest(1) failed");
+    CHECK(rw.items.size() == 1 && rw.items[0].first == 1 && rw.items[0].second == 1 &&
+          rw.gold == 11 && rw.exp == 75, "Quest 1 must not award other quests' gear");
+    const auto melee = app.database().questRewards(2, 0);
+    const auto caster = app.database().questRewards(2, 5);
+    CHECK(melee.items.size() == 1 && melee.items[0].first == 386 &&
+          caster.items.size() == 1 && caster.items[0].first == 388, "Quest 2 reward class masks");
     CHECK(qm.isCompleted(1) && !qm.isActive(1), "Quest 1 should move to completed set");
     std::cout << "[5/5] Quests OK: rewardGold=" << rw.gold << " rewardExp=" << rw.exp
               << " nextQuest=" << rw.nextQuestId << "\n";
@@ -355,6 +426,36 @@ int main(int argc, char** argv) {
     const int wn0 = app.database().worldMapNextNode(0, 0);
     CHECK(wn0 >= 0 && static_cast<size_t>(wn0) < app.database().worldMapNodeCount(), "worldMapNextNode OOB");
 
+    {
+        Inventory supplies;
+        QuestManager tanner;
+        const int startingGold = supplies.gold;
+        CHECK(tanner.startWithSupplies(3, supplies, app.database()) &&
+              tanner.startWithSupplies(3, supplies, app.database()) &&
+              supplies.itemCount(34) == 1 && supplies.gold == startingGold + 50,
+              "Chess must give one dagger and one appraisal fee");
+        ShopSession weaponShop;
+        weaponShop.openStorage(0);
+        CHECK(weaponShop.repairBagIndex(0, supplies, app.database()), "Investigate dagger");
+        tanner.reconcileItems([&](uint16_t id) { return supplies.itemCount(id); }, app.database());
+        CHECK(tanner.canTurnIn(3) && supplies.gold == startingGold && supplies.itemCount(35) == 1,
+              "Appraised dagger must unlock turn-in");
+    }
+    {
+        Inventory fixedBag;
+        fixedBag.bindDatabase(app.database());
+        CHECK(!fixedBag.addItem(3) && !fixedBag.addItem(641), "No backpack expansions");
+        ItemStack probe{};
+        probe.count = 1;
+        probe.grade = 1;
+        probe.itemId = 34;
+        for (int i = 0; i < 16; ++i) CHECK(fixedBag.addItemStack(probe), "Quest bag capacity");
+        CHECK(!fixedBag.addItemStack(probe), "Quest overflow");
+        probe.itemId = 1;
+        for (int i = 0; i < 64; ++i) CHECK(fixedBag.addItemStack(probe), "Bag capacity");
+        CHECK(!fixedBag.addItemStack(probe) && fixedBag.bagIndexForCell(64) == 0 &&
+              fixedBag.bagIndexForCell(63) == 79, "Separate fixed pages");
+    }
     Inventory repInv;
     repInv.gold = 100;
     repInv.addItem(34, 1);
@@ -363,6 +464,9 @@ int main(int argc, char** argv) {
     CHECK(repShop.repairBagIndex(0, repInv, app.database()), "Repair item 34 failed");
     CHECK(repInv.gold == 50 && repInv.itemCount(35) == 1 && repInv.itemCount(34) == 0,
           "Repair must deduct 50G and upgrade 34->35");
+    CHECK(!repInv.depositToStorage(0), "Quest dagger must stay in quest bag");
+    repInv.bag.clear();
+    repInv.addItem(1, 1);
     CHECK(repInv.depositToStorage(0) && repInv.bag.empty() && repInv.storage.size() == 1,
           "depositToStorage failed");
     CHECK(repInv.withdrawFromStorage(0) && repInv.storage.empty() && repInv.bag.size() == 1,
@@ -426,7 +530,12 @@ int main(int argc, char** argv) {
         st900.itemId = 5;
         st900.count = 900;
         ovInv.storage.push_back(st900);
-        CHECK(ovInv.depositToStorage(0), "depositToStorage must transfer available space");
+        // A deposit moves one bag slot. The 200 potions occupy 99 + 99 + 2.
+        CHECK(ovInv.bag.size() == 3 && ovInv.itemCount(5) == 200, "Expected three potion stacks");
+        for (int remaining : {101, 2, 0}) {
+            CHECK(ovInv.depositToStorage(0), "depositToStorage must transfer one stack");
+            CHECK(ovInv.itemCount(5) == remaining, "Deposit must only remove the selected stack");
+        }
         int totalPot = ovInv.itemCount(5);
         for (const auto& s : ovInv.storage) if (s.itemId == 5) totalPot += s.count;
         CHECK(totalPot == 1100 && ovInv.storage[0].count == 999 &&
@@ -445,6 +554,43 @@ int main(int argc, char** argv) {
         noRepShop.openStorage(0);
         CHECK(!noRepShop.repairBagIndex(0, noRepInv, app.database()) && noRepInv.gold == 100,
               "repairBagIndex must reject non-broken item without charging 50G");
+    }
+    {
+        Inventory full;
+        CHECK(full.addItem(5, Inventory::kNormalSlots * 99 - 1), "Fill 64 regular slots");
+        const int before = full.itemCount(5);
+        full.bindDatabase(app.database());
+        CHECK(!full.addItem(3) && !full.addItem(641), "Backpack expansions must stay disabled");
+        for (uint16_t id = 1; id < 1000; ++id) {
+            if (!app.database().isQuestItem(id) || inotia3::GameDatabase::isBackpackItem(id)) continue;
+            CHECK(full.addItem(id) && full.bagIndexForCell(64) == 64, "Quest page must remain free");
+            CHECK(!full.depositToStorage(64), "Keep quest items out of storage");
+            break;
+        }
+        CHECK(!full.addItem(5, 2) && full.itemCount(5) == before, "Full bag cannot duplicate a partial pickup");
+    }
+    {
+        NativeSaveState source{};
+        auto& backup = source.prologue;
+        backup.present = true;
+        backup.hero.name = "Lucio";
+        backup.hero.pos = {256.0f, 752.0f};
+        backup.hero.facing = 2;
+        backup.hero.classId = 3;
+        backup.hero.skillLevels[14] = 1;
+        backup.equipment[6] = 35;
+        backup.equipmentItems[6].itemId = 35;
+        backup.shortcuts[6] = {1, 14};
+        backup.page = 6;
+        const auto path = saveDir + "/prologue.i3ns";
+        NativeSaveState restored{};
+        CHECK(NativeSave::saveAtomic(path, source) && NativeSave::load(path, restored), "PRO1 round-trip");
+        const auto& b = restored.prologue;
+        CHECK(b.present && b.hero.kind == EntityKind::Hero && b.hero.name == "Lucio" &&
+              b.hero.classId == 3 && b.hero.skillLevel(14) == 1 && b.hero.pos.x == 256.0f &&
+              b.hero.prevPos.y == 752.0f && b.hero.facing == 2 && b.equipment[6] == 35 &&
+              b.equipmentItems[6].itemId == 35 && b.shortcuts[6].id == 14 && b.page == 6,
+              "PRO1 must restore Lucio after Lasiel");
     }
     {
         NativeSaveState rmSave{};

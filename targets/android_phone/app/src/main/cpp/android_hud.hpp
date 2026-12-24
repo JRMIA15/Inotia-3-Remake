@@ -73,6 +73,8 @@ public:
     bool joyActive() const { return joyPointerId_ >= 0; }
 
     const AndroidViewport& gameViewport() const { return vp_; }
+    float noticeLeft() const { return partyRects_[0].x + partyRects_[0].w; }
+    float noticeRight() const { return minimapRect_.x; }
     int logicalW() const { return logicalW_; }
     int logicalH() const { return logicalH_; }
 

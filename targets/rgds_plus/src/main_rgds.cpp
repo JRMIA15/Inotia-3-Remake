@@ -26,12 +26,12 @@ class SdlAudioSink final : public inotia3::native::IAudioSink {
 public:
     explicit SdlAudioSink(inotia3::AudioManager& mgr) : mgr_(mgr) {}
     void playBgm(const std::string& filename, bool loop) override {
-        if (bgmCreated_ && currentBgm_ == filename) return;
-        if (bgmCreated_) mgr_.onSoundDestroy(1);
-        mgr_.onSoundCreate(1, filename, true);
+        if (filename.empty()) { stopBgm(); return; }
+        if (currentBgm_ != filename) {
+            mgr_.onSoundCreate(1, filename, true);
+            currentBgm_ = filename;
+        }
         mgr_.onSoundPlay(1, loop ? -1 : 0);
-        bgmCreated_ = true;
-        currentBgm_ = filename;
     }
     void stopBgm() override {
         mgr_.onSoundStop(1);
@@ -39,18 +39,15 @@ public:
     }
     void playAmbient(const std::string& filename, bool loop = true) override {
         if (filename.empty()) { stopAmbient(); return; }
-        if (ambCreated_ && currentAmb_ == filename) return;
-        if (ambCreated_) mgr_.onSoundDestroy(2);
-        mgr_.onSoundCreate(2, filename, false);
-        mgr_.onSoundPlay(2, loop ? -1 : 0); // Ambient loops on reserved channel 0 (Phase 4)
-        ambCreated_ = true;
-        currentAmb_ = filename;
+        if (currentAmb_ != filename) {
+            mgr_.onSoundCreate(2, filename, false, true);
+            currentAmb_ = filename;
+        }
+        mgr_.onSoundPlay(2, loop ? -1 : 0);
     }
     void stopAmbient() override {
-        if (ambCreated_) {
-            mgr_.onSoundStop(2);
-            currentAmb_.clear();
-        }
+        mgr_.onSoundStop(2);
+        currentAmb_.clear();
     }
     void playSfx(const std::string& filename) override {
         if (filename.empty()) return;
@@ -60,7 +57,7 @@ public:
             id = it->second;
         } else {
             id = nextSfx_++;
-            if (nextSfx_ > 200) nextSfx_ = 10;
+            // Keep one stable slot per asset. The mixer bounds decoded data separately.
             mgr_.onSoundCreate(id, filename, false);
             sfxSlots_[filename] = id;
         }
@@ -73,8 +70,6 @@ public:
 
 private:
     inotia3::AudioManager& mgr_;
-    bool bgmCreated_ = false;
-    bool ambCreated_ = false;
     std::string currentBgm_;
     std::string currentAmb_;
     int nextSfx_ = 10;
@@ -280,6 +275,14 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
         }
     } else if (mode == inotia3::BottomScreenMode::MenuDeck && inPauseMenu) {
         mix(static_cast<uint64_t>(pauseTabIdx));
+        if (pauseTabIdx == 2) {
+            mix(p.shortcutPage);
+            for (const auto& slot : p.slots) {
+                mix(slot.kind);
+                mix(slot.itemOrActId);
+                mix(static_cast<uint64_t>(slot.itemCount));
+            }
+        }
         mix(static_cast<uint64_t>(p.menuCharIndex));
         mix(p.menuStatsHash);
         mix(p.menuEquipHash);
@@ -387,6 +390,8 @@ int main(int argc, char** argv) {
             running = false;
             break;
         }
+
+        audioMgr.update(st.audioWake || rawDt > 1.0, st.audioOutputRemoved);
 
         if (toastUntilMs > 0 && frameStart >= toastUntilMs) {
             statusToast.clear();
@@ -524,6 +529,10 @@ int main(int argc, char** argv) {
             if (act.worldWarp) { app.triggerWorldMapWarp(); hudMutated = true; }
             if (act.gameOverTitle) { app.handleWipeOutAction(false); hudMutated = true; }
             if (act.gameOverResurrect) { app.handleWipeOutAction(true); hudMutated = true; }
+            if (act.toggleSkillPane >= 0) {
+                app.selectPauseSkill(act.toggleSkillPane, act.selectedLearnedSkill);
+                hudMutated = true;
+            }
             if (act.learnSkillActId >= 0) {
                 if (app.learnOrUpgradeSkill(app.menuCharIdx(), static_cast<uint16_t>(act.learnSkillActId))) {
                     showToast("Skill upgraded");
@@ -539,6 +548,7 @@ int main(int argc, char** argv) {
                 hudMutated = true;
             }
             if (act.switchPartyIndex >= 0) { app.switchPartyMember(act.switchPartyIndex); hudMutated = true; }
+            if (act.selectEquipSlot >= 0) { app.selectEquipSlot(act.selectEquipSlot); hudMutated = true; }
             if (act.selectMenuChar >= 0) { app.setMenuCharIdx(act.selectMenuChar); hudMutated = true; }
             if (act.castSlotIndex >= 0) { app.castShortcutSlot(act.castSlotIndex); hudMutated = true; }
             if (act.assignBindTarget >= 0 && act.assignBindSlot >= 0) {
@@ -557,8 +567,10 @@ int main(int argc, char** argv) {
             if (act.assignSkillSlot >= 0 && act.selectedLearnedSkill >= 0 &&
                 act.selectedLearnedSkill < 8 && partyState.learnedSkills[act.selectedLearnedSkill].learned) {
                 uint16_t actId = partyState.learnedSkills[act.selectedLearnedSkill].actId;
-                app.assignSkillToShortcut(actId, act.assignSkillSlot);
-                showToast("Skill assigned to slot " + std::to_string(act.assignSkillSlot + 1));
+                if (app.assignSkillToShortcut(actId, act.assignSkillSlot)) {
+                    showToast(std::string("Skill assigned to ") + (app.shortcutPageIndex() ? "B" : "A") +
+                              std::to_string(act.assignSkillSlot + 1));
+                }
                 hudMutated = true;
             }
             if (act.openMenu) {
@@ -567,6 +579,7 @@ int main(int argc, char** argv) {
             }
             if (act.safeBack) {
                 if (hudBottom.overlayView() != BottomOverlayView::None) hudBottom.closeOverlay();
+                else if (app.mode() == native::AppMode::PauseMenu) in.back = true;
                 else app.closeActiveOverlayMode();
                 hudMutated = true;
             }
@@ -629,7 +642,7 @@ int main(int argc, char** argv) {
         }
 
         const float simDt = std::min(0.1f, dt * static_cast<float>(ffSpeed));
-        app.tick(simDt, in);
+        app.tick(simDt, in, dt);
         if (in.attack || in.back || in.menu || in.pageToggle || in.prevTab ||
             in.autoBattleToggle || in.cycleParty || st.btnXPressed || st.btnYPressed || st.btnL1JustPressed ||
             app.mode() != modeBeforeTick || app.worldMap().mapId() != mapIdBeforeTick) {
@@ -682,6 +695,10 @@ int main(int argc, char** argv) {
         else if (app.mode() == native::AppMode::WorldMap) botMode = BottomScreenMode::WorldMapDeck;
         else if (app.mode() == native::AppMode::GameOver) botMode = BottomScreenMode::GameOverDeck;
 
+        hudBottom.syncPauseSkill(app.pauseSkillPane(), inPause ? app.bindingSkillIndex() : -1);
+        if (inPause && app.pauseTab() == 1 && !app.pauseDetailOpen()) {
+            hudBottom.setSelectedEquipSlot(app.pauseCursor());
+        }
         const bool visualTick = hudBottom.tickVisualState(frameStart, partyState);
         const uint64_t curHash = computeBottomHudHash(
             app.mode(), app.selectedClassId(), partyState, uiSnap, bindings, botMode, ffSpeed,

@@ -34,7 +34,17 @@ struct SaveSlotSummary {
     std::string heroName;
 };
 
+struct PrologueBackup {
+    bool present = false;
+    Entity hero{};
+    std::array<uint16_t, Inventory::kEquipSlots> equipment{};
+    std::array<ItemStack, Inventory::kEquipSlots> equipmentItems{};
+    std::array<ShortcutEntry, Inventory::kShortcutSlots> shortcuts{};
+    int32_t page = 0;
+};
+
 struct NativeSaveState {
+    PrologueBackup prologue{};
     int32_t mapId = 10;
     float heroX = 312.0f;
     float heroY = 760.0f;

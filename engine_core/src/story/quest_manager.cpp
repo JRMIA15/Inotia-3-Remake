@@ -13,6 +13,31 @@ bool QuestManager::acceptQuest(uint16_t questId) {
     return true;
 }
 
+bool QuestManager::startWithSupplies(uint16_t id, Inventory& inv, const GameDatabase& db) {
+    if (isActive(id)) return true;
+    if (isCompleted(id)) return false;
+    const auto* info = db.table(TableId::QUESTINFOBASE);
+    if (!info || id >= info->rowCount || info->rowSize < 32) return false;
+    const auto* row = info->data.data() + id * info->rowSize;
+    const unsigned first = row[29] | (row[30] << 8);
+    const unsigned count = row[31];
+    if (!count) return acceptQuest(id);
+    const auto* supplies = db.table(TableId::QUESTPREPAREBASE);
+    if (!supplies || supplies->rowSize < 4 || first + count > supplies->rowCount) return false;
+    // Commit the entire starter bundle together so retrying cannot duplicate gold.
+    Inventory pending = inv;
+    for (unsigned i = first; i < first + count; ++i) {
+        const auto* item = supplies->data.data() + i * supplies->rowSize;
+        const uint16_t key = item[0] | (item[1] << 8);
+        const int qty = item[2] | (item[3] << 8);
+        if (!key) pending.gold += qty;
+        else if (!pending.addItem(key, qty, &db)) return false;
+    }
+    if (!acceptQuest(id)) return false;
+    inv = pending;
+    return true;
+}
+
 bool QuestManager::isActive(uint16_t questId) const {
     for (const auto& q : active) {
         if (q.questId == questId) return true;
@@ -208,13 +233,13 @@ bool QuestManager::canTurnIn(uint16_t questId) const {
     return false;
 }
 
-bool QuestManager::turnInQuest(uint16_t questId, const GameDatabase& db, QuestRewardInfo& outReward) {
+bool QuestManager::turnInQuest(uint16_t questId, const GameDatabase& db, QuestRewardInfo& outReward, int heroClass) {
     outReward = {};
     for (size_t i = 0; i < active.size(); ++i) {
         if (active[i].questId == questId) {
             QuestMetaInfo meta = db.questMeta(questId);
             if (active[i].complete == 0 && meta.completeType != 0) return false;
-            outReward = db.questRewards(questId);
+            outReward = db.questRewards(questId, heroClass);
             // 1:1 with QUESTSYSTEM_ChangeQuestState @0x9bc66: repeatable quest (flags & 0x01) resets to state 0
             if ((meta.flags & 0x01u) != 0u) {
                 completed.erase(questId);
