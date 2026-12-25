@@ -43,7 +43,14 @@ struct PrologueBackup {
     int32_t page = 0;
 };
 
+struct StoryMemberSnapshot {
+    Entity character{};
+    std::array<uint16_t, Inventory::kEquipSlots> equipment{};
+    std::array<ItemStack, Inventory::kEquipSlots> equipmentItems{};
+};
+
 struct NativeSaveState {
+    std::vector<StoryMemberSnapshot> absentStoryMembers;
     PrologueBackup prologue{};
     int32_t mapId = 10;
     float heroX = 312.0f;
@@ -54,6 +61,7 @@ struct NativeSaveState {
     std::array<Entity, 3> party{};
     std::array<bool, 3> partyPresent{};
     Inventory inventory{};
+    std::vector<uint16_t> pendingQuestItems;
     std::vector<SaveQuestRecord> quests;
     std::vector<uint16_t> storyFlags;
     std::vector<uint16_t> completedEvents;

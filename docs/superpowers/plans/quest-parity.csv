@@ -1,0 +1,313 @@
+﻿id,title,group flag,type,flags,dependencies,targets,prepare rows,reward rows,review
+0,The Village under Attack,1,6,16,,,0,0,check event; script start
+1,Reindeer Leather Delivery,1,1,0,,374x8,0,2,script start
+2,Adulthood Ceremony Dress,1,2,0,1>=3,375x1,0,3,
+3,Unidentified Item,0,1,0,2>=1,35x1,2,2,
+4,Traditional Dress Delivery,1,2,0,,376x1,0,2,script start
+5,Sacred Tree Leaf 1,1,0,2,,51x1,0,0,script start
+6,Sacred Tree Leaf 2,1,2,2,5>=3,378x1,0,1,
+7,The Latent Threat,0,3,0,5>=1,1x1,0,1,
+8,Named Subjugation: Introduction,0,4,0,7>=3,"22x1,300x1,53x1,55x1",0,2,
+9,Helping the Dying Orc,1,1,0,,"379x8,409x8",0,0,script start
+10,Dead Orc's Request 1,1,0,0,,8x1,0,1,script start
+11,Dead Orc's Request 2,1,0,0,,56x1,0,1,script start
+12,Warrior Emblem,0,7,0,11>=1,0x1,0,1,check event
+13,Prologue,0,4,60,,"6x1,7x1",0,0,script start
+14,Prologue 3,0,4,60,,"18x1,19x1,176x1,177x1",0,0,script start
+15,Prologue 5,1,4,60,,"452x1,8x2",0,0,script start
+16,Vasily's Help 1,1,1,2,11>=1,"381x1,382x10",0,1,
+17, Vasily's Help 2,1,2,0,16>=3,410x0,0,1,
+18,Proving Warrior Qualification,1,1,0,17>=3,383x1,0,2,
+19,Krawl,1,4,60,,"23x1,24x1,25x1",0,0,script start
+20,Wind Spirit King,1,1,0,,384x1,0,0,script start
+21,Insufficient Food Supply,0,1,2,20>=1,499x10,0,2,
+22,Medicinal Herb Delivery,0,2,2,20>=1,396x1,0,1,
+23,False Delivery Item List,0,2,2,22>=3,397x1,0,1,
+24,Handmade Item 1,0,1,2,23>=3,564x1,0,4,
+25,Handmade Item 2,0,1,0,24>=3,586x5,0,1,
+26,Healing Potion Delivery,0,2,2,25>=3,399x1,0,1,
+27,P'wak's Bouquet,0,2,2,32>=1,400x1,0,1,
+28,Frost Wind Warrior's Pendant 1,0,2,2,20>=1,402x1,0,1,
+29,Frost Wind Warrior's Pendant 2,0,1,2,,403x1,0,2,script start
+30,Reporting to the Orc Elder,1,0,0,,56x1,0,0,script start
+31,The Orc Elder,1,0,0,,56x1,0,0,script start
+32,Spirit Crystal Orb,1,2,0,,411x1,0,2,script start
+33,The Stolen Corpse,0,1,2,27>=3,413x1,0,2,
+34,The Necromancer's True Identity,0,1,2,33>=3,414x1,0,5,
+35,Calm the Madness!,0,3,0,34>=1,"128x10,129x10",0,1,
+36,Purifying the Ancestor Catacombs,1,4,0,,46x1,0,0,script start
+37,Gottbog's Hand,0,2,0,32>=1,419x1,0,1,
+38,Thrakbak's Foot,0,2,0,32>=1,420x1,0,1,
+39,Sharu's Head,0,2,0,32>=1,421x1,0,1,
+40,The Risen Orc Ancestors,1,4,60,,"48x3,49x3",0,0,script start
+41,The Village in Danger 1,1,6,16,,,0,0,check event; script start
+42,The Village in Danger 2,1,0,0,,9x1,0,0,script start
+43,In search for Colon,1,6,0,,,0,1,check event; script start
+44,Petrified Ameli 1,1,0,0,,151x1,0,1,script start
+45,Petrified Ameli 2,1,0,0,44>=3,105x1,0,1,
+46,Petrified Ameli 3,1,0,0,45>=3,106x1,0,1,
+47,Cancelling Petrification Spell 1,1,6,16,,,0,1,check event; script start
+48,Cancelling Petrification Spell 2,1,6,16,,,0,0,check event; script start
+49,Cancelling Petrification Spell 3,1,6,16,,,0,0,check event; script start
+50,Cancelling Petrification Spell 4,1,6,16,,,0,0,check event; script start
+51,Cancelling Petrification Spell 5,1,0,0,,18x1,0,1,script start
+52,Cancelling Petrification Spell 6,1,1,0,,476x1,0,1,script start
+53,Cancelling Petrification Spell 7,1,0,0,,227x1,0,1,script start
+54,Cancelling Petrification Spell 8,1,1,0,,477x1,0,1,script start
+55,Cancelling Petrification Spell 9,1,2,0,,478x1,0,1,script start
+56,Cancelling Petrification Spell 10,1,2,0,,479x1,0,1,script start
+57,Ghost Claw 1,1,1,0,,405x1,0,1,script start
+58,Ghost Claw 2,1,2,0,,428x1,0,1,script start
+59,Rampant Specters,0,4,0,57>=1,35x10,0,1,
+60,Grave Keeper Leryn,0,0,0,57>=1,100x1,0,1,
+61,Grave Keeper's Request 1,0,1,0,60>=3,434x10,0,1,
+62,Grave Keeper's Request 2,0,3,0,61>=3,363x1,0,1,
+63,Talas's Revenge,0,4,0,62>=3,80x1,0,5,
+64,Spirit Liberation,0,0,0,63>=3,102x1,0,1,
+65,Leryn's Journal,0,2,0,64>=3,406x1,0,5,
+66,Package Delivery to Dione,0,2,0,58>=1,444x1,0,1,
+67,Mysterious Girl 1,1,6,16,,,0,0,check event; script start
+68,Mysterious Girl 2,1,6,0,,,0,0,check event; script start
+69,Unwanted Memory,1,0,0,,157x1,0,0,script start
+70,Red Ostrich Comb,0,1,0,57>=1,445x10,0,1,
+71,Blue Ostrich Comb,0,1,0,58>=1,446x10,0,1,
+72,Black Ostrich Comb,0,1,0,120>=1,447x10,0,1,
+73,The Reason of Reproduction,0,3,0,72>=3,405x1,0,2,
+74,Always Short-Staffed,0,1,0,58>=1,449x10,0,1,
+75,Crimson Crystal Orb,1,4,60,,"91x1,92x1,93x1",0,0,script start
+76,Green Crystal Orb,1,4,60,,"88x1,89x1,90x1",0,0,script start
+77,Purple Crystal Orb,1,4,60,,"85x1,86x1,87x1",0,0,script start
+78,Silver Crystal Orb,1,4,60,,"94x1,95x1,96x1",0,0,script start
+79,The Four Key Keepers,1,1,0,,"452x1,451x1,450x1,453x1",0,1,
+80,The Assassin,0,4,60,,"81x1,82x1,83x1",0,0,script start
+81,Pickpocket 1,1,6,16,,,0,0,check event; script start
+82,Pickpocket 2,1,6,0,,,0,0,check event; script start
+83,Dione Bullies,1,4,60,,"106x1,107x1",0,0,script start
+84,Panther Captain,1,4,60,,"105x1,104x2",0,0,script start
+85,Robbing the Ancient Ogre Ruins 1,1,0,0,,177x1,0,0,script start
+86,Robbing the Ancient Ogre Ruins 2,1,1,0,85>=3,"456x3,457x10,458x10",0,1,
+87,Robbing the Ancient Ogre Ruins 3,1,0,0,,198x1,0,2,script start
+88,Robbing the Ancient Ogre Ruins 4,1,0,0,,202x1,0,1,script start
+89,Robbing the Ancient Ogre Ruins 5,1,0,0,,203x1,0,2,script start
+90,Robbing the Ancient Ogre Ruins 6,1,0,0,,204x1,0,2,script start
+91,Robbing the Ancient Ogre Ruins 7,1,0,0,,205x1,0,1,script start
+92,The Missing Children,0,0,0,85>=1,190x1,0,1,
+93,Aromatic Ogre Mineral Water,0,1,0,85>=1,460x10,0,1,
+94,Tribal Alliance Horn,1,0,0,87>=1,199x1,0,1,
+95,Counterattack,1,4,0,,"117x1,121x1,120x1,122x1",0,2,script start
+96,Merciless Punishment (R),0,1,1,95>=1,565x10,0,0,
+97,The Truth Behind the Enemy,1,7,0,95>=3,,0,1,check event
+98,Earth Spirit King,1,2,0,97>=3,462x1,0,1,
+99,The Vengeful Mind,1,2,0,97>=3,466x1,0,1,
+100,Golem Master Key,1,0,36,,217x1,0,1,script start
+101,Gathering Information 1,1,0,0,,16x1,0,1,script start
+102,Gathering Information 2,1,0,0,,228x1,0,1,script start
+103,Gathering Information 3,1,2,0,102>=3,480x1,0,1,
+104,Stolen Relief Supply,0,1,0,50>=1,467x1,0,2,
+105,Panther Fur?,0,1,0,50>=1,469x10,0,2,
+106,Finest Panther Fur,0,1,0,105>=3,483x10,0,2,
+107,Wanted: Red Blade Bandits,0,4,0,50>=1,"125x10,126x10,127x5,128x5",0,6,
+108,Wanted: Jacquard,0,1,0,50>=1,484x1,0,2,
+109,Juan's Ambush,1,4,60,,"141x1,142x1,143x1,144x1",0,0,script start
+110,Dark Elf Scout,1,4,60,,"145x1,146x1",0,0,script start
+111,Hill of Agony,1,6,16,,,0,0,check event; script start
+112,Twisted Destiny 1,1,2,0,,481x1,0,1,script start
+113,Twisted Destiny 2,1,2,0,123>=3,481x1,0,1,
+114,Twisted Destiny 3,1,0,0,,243x1,0,1,script start
+115,Twisted Destiny 4,1,0,0,,,0,0,script start
+116,Twisted Destiny 5,1,1,0,,513x1,0,1,script start
+117,Twisted Destiny 6,1,1,16,,530x1,0,0,script start
+118,Twisted Destiny 7,1,2,0,,530x1,0,1,script start
+119,Twisted Destiny 8,1,6,0,,,0,2,check event; script start
+120,Accursed Armor 1,1,7,16,"112>=3,103>=3",,0,0,check event
+121,Accursed Armor 2,1,3,0,,235x10,0,5,script start
+122,Accursed Armor 3,1,7,0,121>=3,,0,0,check event
+123,Accursed Armor 4,1,0,0,,16x1,0,1,script start
+124,Taming Wolf,0,3,0,120>=1,244x20,0,2,
+125,Venomous Snake Venom,0,1,0,120>=1,485x10,0,2,
+126,Errand for Some Old Man 1,1,1,0,113>=1,491x10,0,1,
+127,Errand for Some Old Man 2,1,4,0,126>=3,157x20,0,1,
+128,Errand for Some Old Man 3,1,1,0,127>=3,492x5,0,1,
+129,Chaos Composition Recipe,0,1,0,113>=1,"354x1,361x1",0,1,
+130,Jackpot or Nothing 1,0,1,0,129>=3,495x1,4,1,
+131,Jackpot or Nothing 2,0,1,0,130>=3,496x1,4,1,
+132,Chaos Composition,0,0,0,131>=3,247x1,0,2,
+133,Strength Test 1,1,0,44,,254x1,0,1,script start
+134,Agility Test 1,1,0,44,,255x1,0,1,script start
+135,Wisdom Test 1,1,0,44,,256x1,0,1,script start
+136,Strength Test 2,1,1,44,,500x1,0,3,script start
+137,Agility Test 2,1,1,44,,501x1,0,3,script start
+138,Wisdom Test 2,1,1,44,,502x1,0,2,script start
+139,Passing through the Poison Spider Forest,1,7,0,128>=3,,0,2,check event
+140,Regaining Trust 1,0,4,0,115>=1,167x15,0,1,
+141,Regaining Trust 2,0,7,0,140>=3,,0,1,check event
+142,Regaining Trust 3,0,4,0,141>=3,"169x10,170x10,171x10,172x5",0,2,
+143,Desperate Situation,0,1,0,115>=1,508x10,0,1,
+144,The Sturdy Shell,0,1,0,115>=1,509x10,0,2,
+145,Disgusting Maggots,1,4,0,115>=1,174x20,0,1,
+146,Perfect Blockade,1,3,0,145>=3,"271x1,272x1,273x1",0,2,
+147,Dragon's Pet,0,3,0,115>=1,281x1,0,2,
+148,Dragon's Favorite Food,0,2,0,115>=1,572x1,0,1,
+149,The Rebellious Thunder Lizards,0,2,0,115>=1,519x1,0,5,
+150,The Three Runes,0,3,16,149>=1,"276x1,278x1,277x1",0,0,
+151,The Giant's Plot,1,1,0,152>=3,527x1,0,1,
+152,The Giant's Plot Continued,1,6,60,,,0,0,check event; script start
+153,Fighting Juder,1,4,60,,"11x1,12x2",0,0,script start
+154,Conspiracy 1,1,0,0,,196x1,0,1,script start
+155,Conspiracy 2,1,6,0,,,0,1,check event; script start
+156,Verat's Trap 1,1,4,60,,"192x1,195x1,193x1,194x1",0,0,script start
+157,Verat's Trap 2,1,4,60,,"196x1,199x1,197x1,198x1",0,0,script start
+158,Verat's Trap 3,1,4,60,,"200x1,203x1,201x1,202x1",0,0,script start
+159,In Search of the Selendryls 1,1,6,16,,,0,0,check event; script start
+160,In Search of the Selendryls 2,1,6,16,,,0,0,check event; script start
+161,In Search of the Selendryls 3,1,6,16,,,0,0,check event; script start
+162,In Search of the Selendryls 4,1,0,0,,30x1,0,1,script start
+163,In Search of the Selendryls 5,1,6,0,,,0,0,check event; script start
+164,In Search of the Selendryls 6,1,0,0,,31x1,0,0,script start
+165,In Search of the Selendryls 7,1,6,16,,,0,1,check event; script start
+166,In Search of the Selendryls 8,1,2,0,,539x1,0,2,script start
+167,In Search of the Selendryls 9,1,6,0,,,0,1,check event; script start
+168,Spice for Leaf-holding Frog 1,1,1,0,161>=1,533x5,0,1,
+169,Spice for Leaf-holding Frog 2,1,1,0,168>=3,534x10,0,2,
+170,Spice for Leaf-holding Frog 3,1,1,0,169>=3,535x3,0,2,
+171,Forest Nymph's Wings,1,1,0,,541x10,0,2,script start
+172,Errand for Carp Hermit 1,1,1,0,165>=1,542x8,0,1,
+173,Errand for Carp Hermit 2,1,1,0,,"543x5,544x5",0,1,script start
+174,Errand for Carp Hermit 3,1,1,0,,546x10,0,1,script start
+175,Errand for Carp Hermit 4,1,7,0,202>=3,,0,2,check event
+176,Key of Crescent,1,1,44,,547x1,0,1,script start
+177,Key of Full Moon,1,1,44,,548x1,0,1,script start
+178,Water Spirit King,1,0,0,,338x1,0,1,script start
+179,Returning,1,6,16,,,0,1,check event; script start
+180,Missing Lydia 1,1,0,0,,229x1,0,1,script start
+181,Missing Lydia 2,1,7,16,180>=3,,0,0,check event
+182,Missing Lydia 3,1,6,16,,,0,0,check event; script start
+183,Missing Lydia 4,1,6,16,,,0,0,check event; script start
+184,Missing Lydia 5,1,6,16,,,0,0,check event; script start
+185,Missing Lydia 6,1,6,16,,,0,0,check event; script start
+186,Missing Lydia 7,1,6,16,,,0,0,check event; script start
+187,Missing Lydia 8,1,0,16,,,0,1,script start
+188,Missing Lydia 9,1,6,0,,,0,0,check event; script start
+189,Hungry Shepherd,1,1,0,182>=1,551x10,0,1,
+190,Farmer's Request,1,1,0,183>=1,552x1,0,1,script start
+191,Troubled Peddler 1,1,6,16,185>=1,,0,0,check event; script start
+192,Troubled Peddler 2,1,6,16,,,0,0,check event; script start
+193,Troubled Peddler 3,1,1,0,,553x1,0,5,script start
+194,Reclaiming the Kingdom 1,1,6,16,,,0,1,check event; script start
+195,Reclaiming the Kingdom 2,1,0,0,,178x1,0,1,script start
+196,Reclaiming the Kingdom 3,1,3,0,,"353x5,352x10",0,1,script start
+197,Reclaiming the Kingdom 4,1,6,0,,,0,5,check event; script start
+198,Knoll Prison,1,1,44,,558x1,0,1,script start
+199,Crazy Heig,0,1,0,120>=1,"570x8,571x8",0,1,
+200,Scout's Duty,0,4,0,113>=1,"248x10,249x10",0,1,
+201,Drained Rune,0,1,60,,531x1,0,0,script start
+202,Carp Hermit Continued,1,6,60,,,0,0,check event; script start
+203,Baking Carp Bread 1,1,4,60,,208x4,0,0,script start
+204,Baking Carp Bread 2,1,4,60,,209x4,0,0,script start
+205,Baking Carp Bread 3,1,4,60,,210x4,0,0,script start
+206,Baking Carp Bread 4,1,4,60,,211x4,0,0,script start
+207,Baking Carp Bread 5,1,4,60,,"260x1,211x2",0,0,script start
+208,Weakening Main De Lauren Castle 2,0,4,60,,"262x1,264x1",0,0,script start
+209,Weakening Main De Lauren Castle 2_1,0,4,60,,"262x1,263x1",0,0,script start
+210,Weakening Main De Lauren Castle 2_2,0,4,60,,"264x1,263x1",0,0,script start
+211,Weakening Main De Lauren Castle 3,0,4,60,,"262x1,264x1,263x1",0,0,script start
+212,The Showdown 1,1,6,16,,,0,0,check event; script start
+213,The Pair of Pendants,1,1,44,,"591x1,592x1",0,0,script start
+214,West Gatekeeper,1,4,60,,"285x3,286x1",0,0,script start
+215,The Owner of Destiny,1,6,16,,,0,0,check event; script start
+216,Blind Gale's Supply,0,1,0,,"649x1,650x1,651x1,652x4",0,0,
+217,Named Subjugation: Beginner,0,4,0,8>=3,"112x1,134x1,301x1,129x1",0,2,
+218,Named Subjugation: Intermediate,0,4,0,217>=3,"154x1,302x1,303x1,304x1",0,2,
+219,Named Subjugation: Advanced,0,4,0,218>=3,"305x1,306x1,307x1,308x1",0,5,
+220,Named Subjugation: Expert,0,4,0,219>=3,"309x1,310x1,234x1,311x1",0,5,
+221,Reindeer Leather Delivery,0,1,0,,374x8,0,1,script start
+222,Adult Ceremony Dress,0,2,0,221>=3,375x1,0,1,
+223,Distorted World,0,0,0,,64x1,0,1,script start
+224,Another Beginning,0,0,0,,64x1,0,1,script start
+225,The Rat Kingdom,0,4,0,224>=3,"327x20,328x20,329x20",0,1,
+226,The Rat Agents (R),0,1,1,224>=3,814x20,0,1,
+227,Breaking the Core,0,4,0,224>=3,"336x20,337x20",0,1,
+228,Condensed Chaos Core (R),0,1,1,224>=3,815x20,0,1,
+229,Hero in the Den of Rats,0,1,0,224>=3,816x1,0,1,
+230,To the Highlands of Spirit,0,0,0,229>=3,56x1,0,1,
+231,Insane Fairies,0,4,0,230>=3,"342x20,343x20,344x20,345x20",0,1,
+232,Fairy Gatekeeper,0,4,0,231>=3,"346x1,361x1,362x1,363x1",0,1,
+233,Energy Fragment (R),0,1,1,231>=3,817x20,0,0,
+234,Defeating the Water Spirit King,0,1,0,232>=3,818x1,0,1,
+235,Defeating the Fire Spirit King,0,1,0,232>=3,819x1,0,1,
+236,Defeating the Earth Spirit King,0,1,0,232>=3,820x1,0,1,
+237,Defeating the Wind Spirit King,0,1,0,232>=3,821x1,0,1,
+238,Chaos Spirit King,0,4,0,"237>=3,234>=3,235>=3,236>=3","359x1,360x10",0,1,
+239,The Haunted House?!,0,0,0,238>=3,64x1,0,1,
+240,Ghosts in Need of Help,0,0,0,239>=3,452x1,0,1,
+241,Mad Werewolf,0,4,0,240>=3,"364x20,365x20",0,1,
+242,Werewolf Blood (R),0,1,1,240>=3,822x20,0,1,
+243,Return My Fortune!,0,4,0,240>=3,"366x20,367x20",0,1,
+244,The Cause of Madness,0,3,0,243>=3,"454x20,455x20",0,1,
+245,Uncontrollable Power,0,4,0,244>=3,371x1,0,1,
+246,Troubled Vampires,0,0,0,245>=3,453x1,0,1,
+247,Collecting Bear and Ostrich Blood (R),0,1,1,246>=3,"823x20,824x20",0,1,
+248,Collecting Spider and Cerberus Blood (R),0,1,1,246>=3,"825x20,826x20",0,1,
+249,Collecting Buffalo and Panther Blood (R),0,1,1,246>=3,"827x20,828x20",0,1,
+250,Corrupt Vampire,0,4,0,246>=3,"378x20,379x20",0,1,
+251,Vampire's Nature,0,4,0,250>=3,381x1,0,1,
+252,Northern Pursuer Captain of Darkness,0,4,60,,120x1,0,0,script start
+253,Southern Pursuer Captain of Darkness,0,4,60,,122x1,0,0,script start
+254,Eastern Pursuer Captain of Darkness,0,4,60,,117x1,0,0,script start
+255,Western Pursuer Captain of Darkness,0,4,60,,121x1,0,0,script start
+256,To the Mage Tower,0,0,0,251>=3,64x1,0,1,
+257,Wizard Heig? (R),0,1,1,256>=3,840x40,0,1,
+258,Defeating Mutant Imps (R),0,1,1,256>=3,841x40,0,1,
+259,Defeating Mutant Vine Hands (R),0,1,1,256>=3,842x40,0,1,
+260,Defeating Mutant Dark Lives (R),0,1,1,256>=3,843x40,0,1,
+261,Defeating Mutant Demons (R),0,1,1,256>=3,844x40,0,1,
+262,Inevitable Choice,0,4,0,256>=3,400x1,0,1,
+263,To the Ancient Giant Temple...,0,0,0,262>=3,461x1,0,1,
+264,Troubled Ancient Giants,0,4,0,263>=3,"402x20,403x20",0,1,
+265,Ancient Giant's Shelter,0,2,0,264>=3,850x1,0,1,
+266,In Search of Ancient Giant Artifact,0,1,0,265>=3,"845x1,846x1,847x1,848x1",0,1,
+267,Mad Thunder Lizards (R),0,1,1,265>=3,849x40,0,1,
+268,To the Dragon Temple...,0,0,0,266>=3,64x1,0,1,
+269,The Return of the Dragon,0,4,0,268>=3,"417x20,418x20",0,1,
+270,Dragon Army (R),0,1,1,268>=3,851x40,0,1,
+271,Defeating Silver Scale Dark Elves,0,4,0,268>=3,"419x20,420x20",0,1,
+272,Defeating Silver Scale Giant Soldiers,0,4,0,268>=3,"421x20,422x20",0,1,
+273,Stop Their Breeding!,0,4,0,268>=3,423x40,0,1,
+274,The End of the Silver Dragon,0,1,0,273>=3,530x1,0,1,
+275,To Olympus...,0,0,0,274>=3,64x1,0,1,
+276,Demonic Beast Claws (R),0,1,1,275>=3,852x50,0,1,
+277,Incubus Horns (R),0,1,1,275>=3,853x50,0,1,
+278,Mithril Cores (R),0,1,1,275>=3,854x50,0,1,
+279,Sharp Sword Pieces (R),0,1,1,275>=3,855x50,0,1,
+280,Chaos Fragment (R),0,1,1,275>=3,856x50,0,1,
+281,Last Wish,0,4,0,275>=3,430x1,0,1,
+282,Census Registration,0,0,0,,480x1,0,1,
+283,Got Any Spare Change?,0,7,0,282>=3,,0,1,check event
+284,Net Money?,0,7,0,283>=3,,0,1,check event
+285,Free Spirit,0,0,0,284>=3,140x1,0,1,
+286,To the Arena!,0,7,0,285>=3,,0,1,check event
+287,Siege!,0,7,0,285>=3,,0,1,check event
+288,Dungeon of Dimension,0,1,0,,"858x1,859x1,860x1",0,1,
+289,Rainbow Crystal,0,1,0,,932x2,0,1,
+290,Defeating Dungeon of Dimension Monsters ALL,0,4,60,,"459x4,460x4,461x4",0,0,script start
+291,Defeating Dungeon of Dimension Monsters 1,0,4,60,,459x3,0,0,script start
+292,Defeating Dungeon of Dimension Monsters 2,0,4,60,,460x2,0,0,script start
+293,Defeating Dungeon of Dimension Boss 1,0,4,60,,463x1,0,0,script start
+294,Defeating Dungeon of Dimension Boss 2,0,4,60,,464x1,0,0,script start
+295,Defeating Dungeon of Dimension Boss 3,0,4,60,,465x1,0,0,script start
+296,Defeating Dungeon of Dimension Boss 4,0,4,60,,466x1,0,0,script start
+297,Write a Review,0,7,12,,,0,2,check event
+298,Meet the Portal Master of Carnia,0,0,12,,,0,0,
+299,Meet the Portal Master of Frost Wind,0,0,12,,,0,0,
+300,Meet Portal Master of Crene,0,0,12,,,0,0,
+301,Meet Portal Master of Dione,0,0,12,,,0,0,
+302,Meet Portal Master of the Derelict Land,0,0,12,,,0,0,
+303,Meet Portal Master of the Land of Twilight ,0,0,12,,,0,0,
+304,Get a ticket to meet the Carnia Boss,0,1,1,,1064x20,0,1,
+305,Get a Frost Wind Boss ticket,0,1,1,,1064x20,0,1,
+306,Get a Crene Boss ticket,0,1,1,,1064x20,0,1,
+307,Get a ticket to meet the Carnia Boss2,0,1,1,,1064x20,0,1,
+308,Get a Dione Boss ticket,0,1,1,,1064x20,0,1,
+309,Get a Derelict Land Boss ticket,0,1,1,,1064x20,0,1,
+310,Get a Land of Twilight Boss ticket,0,1,1,,1064x20,0,1,
+311,Get a Land of Twilight Boss ticket1,0,1,1,,,0,1,range invalid +23

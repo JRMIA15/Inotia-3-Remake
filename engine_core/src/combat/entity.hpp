@@ -2,6 +2,7 @@
 
 #include "engine_types.hpp"
 #include "stats_formula.hpp"
+#include "shortcut_bar.hpp"
 
 #include <array>
 #include <cstdint>
@@ -121,6 +122,7 @@ struct Entity {
     std::array<float, 4> bossSkillCooldowns{};
     uint32_t bossTetherTargetId = 0;
     bool isBoss = false;
+    bool eventCombatant = false;
     bool alive = true;
     uint32_t targetId = 0;
     std::vector<ActiveBuff> buffs;
@@ -155,6 +157,9 @@ struct Entity {
     bool isSilenced() const { return hasState(4); }
     bool isStealthed() const { return hasState(6); }
     void clearSleepStates() { stateTimers[2] = 0.0f; }
+
+    // For party members off lead. The leader's live bar stays in Inventory.
+    ShortcutBar storedShortcuts{};
 
     int skillLevel(uint16_t actId) const {
         auto it = skillLevels.find(actId);

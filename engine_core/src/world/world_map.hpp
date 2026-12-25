@@ -46,6 +46,8 @@ public:
     void triggerShake(float durationSec, float intensityPx);
 
     bool checkPortal(Vec2 pos, MapPortal& out) const;
+    void markPortalArrival(Vec2 pos);
+    bool enteredPortal(Vec2 pos, int heroFacing, MapPortal& out);
     bool checkPortal(Vec2 pos, int heroFacing, MapPortal& out) const;
     void renderGroundLayers(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp) const;
     void collectYProps(IRender2D& r, const SpritePack& sprites, const ViewportConfig& vp,
@@ -69,6 +71,7 @@ public:
 
 private:
     int mapId_ = -1;
+    int arrivalExit_ = -1;
     uint8_t colorSetId_ = 0;
     MapColorSet colorSet_{};
     std::string mapName_;

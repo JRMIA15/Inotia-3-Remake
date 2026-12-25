@@ -277,7 +277,62 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
         }
         writeVal(payload, backup.page);
     }
+    // Independent optional native tail. Departed characters do not occupy a
+    // player-controlled mercenary slot, nor do they leave equipment behind.
+    if (!state.absentStoryMembers.empty()) {
+        if (state.absentStoryMembers.size() > 256) return false;
+        writeVal<uint32_t>(payload, 0x31595453u); // STY1
+        writeVal<uint16_t>(payload, static_cast<uint16_t>(state.absentStoryMembers.size()));
+        for (const auto& entry : state.absentStoryMembers) {
+            const auto& e = entry.character;
+            writeVal(payload, e.refId);
+            writeVal(payload, e.classId);
+            writeVal(payload, e.portraitIdx);
+            writeVal(payload, e.level);
+            writeVal(payload, e.exp);
+            writeVal(payload, e.hp);
+            writeVal(payload, e.mp);
+            writeVal(payload, e.baseStats);
+            writeVal(payload, e.statPoints);
+            writeVal(payload, e.skillPoints);
+            writeStr(payload, e.name);
+            writeVal<uint16_t>(payload, static_cast<uint16_t>(e.skillLevels.size()));
+            for (const auto& skill : e.skillLevels) {
+                writeVal(payload, skill.first);
+                writeVal(payload, skill.second);
+            }
+            for (auto id : entry.equipment) writeVal(payload, id);
+            for (const auto& item : entry.equipmentItems) writeItemExt(item);
+        }
+    }
 
+    // Optional QIT1 tail after PRO1 / STY1. Old saves have no pending grants.
+    if (!state.pendingQuestItems.empty()) {
+        writeVal<uint32_t>(payload, 0x31544951u);
+        writeVal<uint32_t>(payload, static_cast<uint32_t>(state.pendingQuestItems.size()));
+        for (auto id : state.pendingQuestItems) writeVal(payload, id);
+    }
+    // Optional BAR1 after PRO1/STY1/QIT1. The active bar remains in the v2 prefix.
+    // Store only non-empty inactive bars, indexed by their serialized owner.
+    auto writeBar = [&](uint16_t owner, const Entity& e) {
+        for (const auto& entry : e.storedShortcuts) {
+            if (!entry.kind) continue;
+            writeVal<uint32_t>(payload, 0x31524142u);
+            writeVal(payload, owner);
+            for (const auto& sc : e.storedShortcuts) {
+                writeVal(payload, sc.kind);
+                writeVal(payload, sc.id);
+            }
+            break;
+        }
+    };
+    for (int i = 0; i < 3; ++i)
+        if (i != state.activePartyIdx && state.partyPresent[i]) writeBar(i, state.party[i]);
+    for (size_t i = 0; i < state.reserveMercenaries.size(); ++i)
+        if (state.reserveMercenaries[i].occupied)
+            writeBar(static_cast<uint16_t>(3 + i), state.reserveMercenaries[i].entity);
+    for (size_t i = 0; i < state.absentStoryMembers.size(); ++i)
+        writeBar(static_cast<uint16_t>(3 + state.reserveMercenaries.size() + i), state.absentStoryMembers[i].character);
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
@@ -310,6 +365,11 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
     const uint8_t* p = raw.data() + off;
     uint32_t calc = static_cast<uint32_t>(crc32(0L, p, len));
     if (calc != crc) return false;
+
+    // Older payloads omit inactive bars and story records.
+    for (auto& member : out.party) member.storedShortcuts = {};
+    out.reserveMercenaries = {};
+    out.absentStoryMembers.clear();
 
     size_t po = 0;
     if (!readVal(p, len, po, out.mapId) || !readVal(p, len, po, out.heroX) ||
@@ -527,6 +587,69 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
                         }
                         if (!readVal(p, len, po, backup.page)) return false;
                         backup.present = true;
+                        tag = 0;
+                        if (po + 4 <= len && !readVal(p, len, po, tag)) return false;
+                    }
+                    if (tag == 0x31595453u) {
+                        uint16_t size = 0;
+                        if (!readVal(p, len, po, size) || size > 256) return false;
+                        out.absentStoryMembers.resize(size);
+                        for (auto& entry : out.absentStoryMembers) {
+                            auto& e = entry.character;
+                            e.kind = EntityKind::Ally;
+                            uint16_t skills = 0;
+                            if (!readVal(p, len, po, e.refId) ||
+                                !readVal(p, len, po, e.classId) || e.classId < 0 || e.classId >= 6 ||
+                                !readVal(p, len, po, e.portraitIdx) || !readVal(p, len, po, e.level) ||
+                                !readVal(p, len, po, e.exp) || !readVal(p, len, po, e.hp) ||
+                                !readVal(p, len, po, e.mp) || !readVal(p, len, po, e.baseStats) ||
+                                !readVal(p, len, po, e.statPoints) || !readVal(p, len, po, e.skillPoints) ||
+                                !readStr(p, len, po, e.name) || !readVal(p, len, po, skills)) return false;
+                            for (uint16_t k = 0; k < skills; ++k) {
+                                uint16_t id = 0;
+                                uint8_t level = 0;
+                                if (!readVal(p, len, po, id) || !readVal(p, len, po, level)) return false;
+                                e.skillLevels[id] = level;
+                            }
+                            for (auto& id : entry.equipment) if (!readVal(p, len, po, id)) return false;
+                            for (auto& item : entry.equipmentItems) if (!readItemExt(item)) return false;
+                        }
+                        tag = 0;
+                        if (po + 4 <= len && !readVal(p, len, po, tag)) return false;
+                    }
+                    out.pendingQuestItems.clear();
+                    if (tag == 0x31544951u) {
+                        uint32_t count = 0;
+                        if (!readVal(p, len, po, count) || count > (len - po) / sizeof(uint16_t)) return false;
+                        out.pendingQuestItems.resize(count);
+                        for (auto& id : out.pendingQuestItems)
+                            if (!readVal(p, len, po, id) || !id) return false;
+                        tag = 0;
+                        if (po + 4 <= len && !readVal(p, len, po, tag)) return false;
+                    }
+                    const size_t storyStart = 3 + out.reserveMercenaries.size();
+                    int previousOwner = -1;
+                    while (tag == 0x31524142u) {
+                        uint16_t owner = 0;
+                        if (!readVal(p, len, po, owner) || owner <= previousOwner) return false;
+                        previousOwner = owner;
+                        Entity* e = nullptr;
+                        if (owner < 3) {
+                            if (!out.partyPresent[owner] || owner == out.activePartyIdx) return false;
+                            e = &out.party[owner];
+                        } else if (owner < storyStart) {
+                            if (!out.reserveMercenaries[owner - 3].occupied) return false;
+                            e = &out.reserveMercenaries[owner - 3].entity;
+                        } else {
+                            if (owner - storyStart >= out.absentStoryMembers.size()) return false;
+                            e = &out.absentStoryMembers[owner - storyStart].character;
+                        }
+                        for (auto& sc : e->storedShortcuts) {
+                            if (!readVal(p, len, po, sc.kind) || sc.kind > 2 ||
+                                !readVal(p, len, po, sc.id)) return false;
+                        }
+                        tag = 0;
+                        if (po < len && !readVal(p, len, po, tag)) return false;
                     }
                 } else {
                     po = savePo;
@@ -763,14 +886,18 @@ bool NativeSave::loadOriginalSaveDat(const std::string& path, NativeSaveState& o
     uint32_t ver = readU32(p + 25);
     if (buildNum != kLegacyBuildNumber && ver != kLegacyVersion) return false;
 
+    // A failed native decode may have populated part of the same output.
+    if (!blockSpan(1, p, len) || len < 3) return false;
+    out = NativeSaveState{};
     // Block 1: Player
-    if (blockSpan(1, p, len) && len >= 3) {
+    {
         out.mapId = readI16(p);
         out.activePartyIdx = std::max(0, std::min(2, static_cast<int>(static_cast<int8_t>(p[2]))));
     }
 
     // Block 2: CharacterAll
-    if (blockSpan(2, p, len) && len >= 34) {
+    if (!blockSpan(2, p, len) || len < 34) return false;
+    {
         Entity& h = out.party[0];
         h.classId = p[0];
         h.level = std::max<int>(1, p[1]);

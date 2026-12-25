@@ -37,6 +37,7 @@ public:
 
     void startNewGame(int classId);
     void tick(float dt, const InputSnapshot& input, float elapsed = -1.0f);
+    void setDialogTopInset(float y) { dialogTopInset_ = y; }
     void setNoticeBounds(float left, float right, float top) {
         noticeLeft_ = left;
         noticeRight_ = right;
@@ -46,6 +47,7 @@ public:
     void onRenderContextLost(IRender2D* r = nullptr);
 
     bool saveSlot(int slot0to3);
+    bool legacyExportFailed() const { return legacyExportFailed_; }
     bool loadSlot(int slot0to3);
     bool deleteSlot(int slot0to3);
     bool slotExists(int slot0to3) const;
@@ -97,9 +99,10 @@ public:
         int clamped = (t < 0) ? 0 : ((t > 5) ? 5 : t);
         if (clamped != pauseTab_) {
             pauseTab_ = clamped;
+            systemPage_ = SystemPage::Root;
             pauseSkillAction_ = -1;
             pauseSkillPane_ = 0;
-            pauseCursor_ = 0;
+            pauseCursor_ = pauseTab_ == 3 ? menuCharIdx_ : 0;
             pauseDetailOpen_ = false;
             pauseQuestScroll_ = 0;
             pauseBagPage_ = 0;
@@ -111,12 +114,28 @@ public:
         pauseDetailOpen_ = false;
         pauseCursor_ = slot;
     }
+    void selectPauseStat(int row, bool spend);
     void selectPauseSkill(int pane, int index);
     int pauseSkillPane() const { return pauseSkillPane_; }
-    int bindingSkillIndex() const { return pauseSkillAction_ >= 0 ? pauseCursor_ : -1; }
+    int bindingSkillIndex() const;
     int pauseCursor() const { return pauseCursor_; }
+    int reserveTargetSlot() const { return 1 + (pauseSubCursor_ & 1); }
+    void toggleReserveTarget() {
+        if (mode_ == AppMode::PauseMenu && pauseTab_ == 3 && mercenaries_.occupiedCount())
+            pauseSubCursor_ ^= 1;
+    }
+    int reserveFocusRow() const {
+        return mode_ == AppMode::PauseMenu && pauseTab_ == 3 && pauseMercPickerOpen_ &&
+               mercenaries_.occupiedCount() ? pauseMercCursor_ : -1;
+    }
+    void focusReserveRow(int row);
     bool pauseDetailOpen() const { return pauseDetailOpen_; }
-    bool discardBagIndex(int bagIdx);
+    int selectedSaveSlot() const { return pauseSaveSlot_; }
+    void selectSaveSlot(int slot) { if (slot >= 0 && slot < 4 && !pauseConfirmation()) pauseSaveSlot_ = slot; }
+    unsigned saveRevision() const { return saveRevision_; }
+    bool pauseConfirmation() const {
+        return mode_ == AppMode::PauseMenu && (dropCount_ > 0 || (pauseTab_ == 5 && pauseDetailOpen_));
+    }
     void executeSystemMenuAction(int idx);
     void resetOutOfCombatTimer();
     void playSfxById(int16_t sfxId) const;
@@ -133,7 +152,12 @@ public:
     int wipeOutCursor() const { return wipeOutCursor_; }
     static constexpr uint16_t kResurrectionScrollItemId = 880u;
     int menuCharIdx() const { return menuCharIdx_; }
-    void setMenuCharIdx(int idx) { if (idx >= 0 && idx < 3 && partyPresent_[idx]) { menuCharIdx_ = idx; pauseSkillAction_ = -1; } }
+    void setMenuCharIdx(int idx) {
+        if (idx < 0 || idx >= 3 || !partyPresent_[idx]) return;
+        menuCharIdx_ = idx;
+        pauseSkillAction_ = -1;
+        if (pauseTab_ == 3 && !pauseMercPickerOpen_) pauseCursor_ = idx;
+    }
     void advanceCutsceneDialog();
     void skipCutscene();
     void cancelNpcChatIfAllowed();
@@ -141,14 +165,15 @@ public:
     const std::vector<Entity>& monsters() const { return monsters_; }
     const std::vector<Entity>& npcs() const { return npcs_; }
     AppMode mode() const { return mode_; }
-    void setMode(AppMode m) { if (mode_ != m) pauseSkillAction_ = -1; mode_ = m; }
-    void switchPartyMember(int idx0to2);
+    void setMode(AppMode m);
+    bool switchPartyMember(int idx0to2);
     void toggleShortcutPage() { shortcutPage_ = (shortcutPage_ == 0) ? 6 : 0; }
     bool triggerAttack();
     bool interactNearestNpc();
     bool castShortcutSlot(int slot0to5);
     bool useOrEquipBagIndex(int bagIdx);
     bool useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx);
+    std::string skillUpgradeBlock(int charIdx, uint16_t actId, int cachedMaxLevel = 0) const;
     bool learnOrUpgradeSkill(int charIdx, uint16_t actId);
     bool assignSkillToShortcut(uint16_t actId, int slot0to5);
     void selectDialogChoice(int choiceIdx);
@@ -203,6 +228,15 @@ private:
     mutable WorldMap classSelectMap_;
     Inventory inventory_;
     GroundLootSystem groundLoot_;
+    // T68 pickups must not compete with ordinary loot for the 16 transient slots.
+    struct QuestPickup {
+        uint16_t quest, item, needed;
+        Vec2 pos;
+        bool taken;
+    };
+    std::vector<QuestPickup> questPickups_;
+    std::vector<uint16_t> pendingQuestItems_;
+    float retryGrantSec_ = 0.0f;
     ShopSession shop_;
     MixtureSession mixture_;
     MercenaryManager mercenaries_;
@@ -218,16 +252,28 @@ private:
     AppMode mode_ = AppMode::Title;
     int languageId_ = 0;
     int gameSpeed_ = 1;
+    void activatePartyBar(int next);
     int activePartyIdx_ = 0;
     int menuCharIdx_ = 0;
+    enum class SystemPage { Root, Slots, Settings };
+    SystemPage systemPage_ = SystemPage::Root;
+    int systemRowCount() const { return systemPage_ == SystemPage::Slots ? 2 : 4; }
+    void activateSystemRow();
+    void leaveSystemPage();
     int pauseTab_ = 0;
     int pauseSkillAction_ = -1; // -1 grid, 0..5 shortcut, 6 upgrade
     int pauseSkillPane_ = 0; // 0 = Active, 1 = Passive
     int pauseCursor_ = 0;
     int pauseSubCursor_ = 0;
     int pauseQuestScroll_ = 0;
+    mutable int pauseQuestMaxScroll_ = 0; // Last rendered detail, shared by touch and D-pad.
     int pauseBagPage_ = 0;
     int pauseSaveSlot_ = 0;
+    bool legacyExportFailed_ = false;
+    unsigned saveRevision_ = 0;
+    int dropCount_ = 0;
+    void adjustDropCount(int delta);
+    void confirmDrop();
     bool pauseQuestShowCompleted_ = false;
     bool pauseDetailOpen_ = false;
     bool pauseHelpRequested_ = false;
@@ -238,10 +284,17 @@ private:
     bool titleSavePickerOpen_ = false;
     int titleSaveSlot_ = 0;
     int wipeOutCursor_ = 0;
+    void unequipFromPause(int member, int slot);
+    float unequipErrorTime_ = 0;
     float pauseNavCooldown_ = 0.0f;
     int selectedClassId_ = 0;
     std::array<ClassStarterInfo, 6> classPreviews_{};
     std::array<float, 6> classAdvance_{};
+    float classDescElapsed_ = 0.0f;
+    mutable int classDescId_ = -1;
+    mutable int classDescColumns_ = 0;
+    mutable std::string classDescText_;
+    mutable std::vector<std::string> classDescLines_;
     int shortcutPage_ = 0;
     bool prevAttack_ = false;
     bool prevBack_ = false;
@@ -261,6 +314,8 @@ private:
     uint16_t dialogActorId_ = 0;
     uint8_t walkingActorType_ = 255;
     uint16_t walkingActorId_ = 0;
+    void restoreViewCenter(const WorldView& before);
+    bool isOffscreenCall() const;
     void updateDialogCamera(float dt);
     float regenTimerSec_ = 0.0f;
     float outOfCombatTimer_ = 0.0f;
@@ -288,6 +343,10 @@ private:
     void drawNotifications(IRender2D& r) const;
     bool cameraOverrideActive_ = false;
     Vec2 cameraOverridePos_{};
+    Vec2 panOrigin_{};
+    float panRemaining_ = 0.0f;
+    float panDuration_ = 0.0f;
+    bool placingParty_ = false;
     uint32_t rngSeed_ = 0x13579bdfu;
 
     std::array<Entity, 3> party_{};
@@ -351,6 +410,7 @@ private:
         Color tint = {255, 255, 255, 255};
         bool additive = false;
         int visibleTop = 0;
+        int mobLevel = 0;
         uint16_t lootItemId = 0;
     };
     mutable std::array<SaveSlotSummary, 4> saveSlotSummaries_{};
@@ -429,17 +489,34 @@ private:
     void refreshSaveSlotSummaries();
     void renderPauseMenu(IRender2D& r) const;
     bool findSpeakerWorldPos(uint8_t spkType, uint16_t spkId, Vec2& outPos) const;
+    float dialogTopInset_ = 0;
+    struct SpeechLayout {
+        struct Line { size_t begin, end; };
+        std::vector<Line> lines;
+        std::string text, speaker, name;
+        size_t columns = 0, longest = 0;
+    };
+    mutable SpeechLayout speechLayout_;
+    struct ChoiceRow { Rect bounds{}; std::vector<std::string> lines; };
+    struct ChoiceLayout { Rect frame{}; std::vector<ChoiceRow> rows; };
+    mutable ChoiceLayout choiceLayout_;
+    mutable std::vector<std::string> choiceLabels_;
+    mutable int choiceWidth_ = 0, choiceHeight_ = 0;
+    const ChoiceLayout& dialogChoiceLayout() const;
     static std::vector<std::string> wrapDialogLines(const std::string& text, int maxCols, int maxLines);
     void drawBubbleFrame(IRender2D& r, float bx, float by, float bw, float bh,
                          bool showTail, float tailX) const;
     void drawSpeechBubble(IRender2D& r, float anchorX, float anchorY, const std::string& speakerName,
                           const std::vector<std::string>& lines, bool showNextIndicator,
                           float maxBottomY, bool showTail = true, int miniPortraitIdx = -1) const;
+    void drawEventDialog(IRender2D& r, const WorldView& wv) const;
     void drawStoryDialog(IRender2D& r, const WorldView& wv) const;
     CachedSprite getPartySprite(IRender2D& r, int partyIdx, uint8_t actKind, int facing, uint32_t step) const;
     TextureHandle getSheetTex(IRender2D& r, const RgbaImage& img) const;
-    bool beginQuest(uint16_t id);
+    bool beginQuest(uint16_t id, bool scripted = false);
     bool investigateItem(int index);
+    bool initStoryMember(int slot, uint16_t actorId);
+    std::vector<StoryMemberSnapshot> absentStoryMembers_;
     EventCallbacks makeEventCallbacks();
     std::string slotPath(int slot0to3) const;
     CachedSprite getEntitySprite(IRender2D& r, uint8_t packKind, uint16_t spriteId, uint32_t stepIdx,

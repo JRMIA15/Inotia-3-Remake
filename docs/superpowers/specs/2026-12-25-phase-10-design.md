@@ -28,10 +28,10 @@ Identifikasi perintah dialog Parker dari teks dan urutan event, lalu cari instan
 | Layar | Sasaran |
 |---|---|
 | Display | Ukur bidang gambar, rasio dan huruf pada mode rebuild saat ini sebelum memilih pembanding yang setara dengan Full Screen lama. Jangan paksa skala global atau ubah preferensi tersimpan. |
-| Menu | Dekatkan ukuran logo dan posisi tombol dengan acuan. Cek fungsi OST & CREDIT. Gunakan hanya jika ada jalur yang berfungsi. Jika tidak, catat sebagai selisih fitur terpisah. |
+| Menu | Dekatkan ukuran logo dan posisi tombol dengan acuan. Pertahankan New Game dan Continue saja sesuai keputusan pengguna. |
 | Role | Enam sprite kelas dapat dibedakan. Pertahankan identitas kelas pada deskripsi, preview dan pilihan. Cocokkan judul, karakter latar dan penyajian LUK dengan bukti. |
 | Status | Kembalikan keterbacaan nilai dasar dan bonus. Pastikan AI Setting sesuai peran. |
-| Equip | Perjelas tab, identitas kelas, nominal uang dan nama item lengkap saat dipilih. |
+| Equip | Perjelas tab, identitas kelas, nominal GOLD sebagai satu-satunya mata uang dan nama item lengkap saat dipilih. |
 | Skill | Bingkai bulat, level terpisah dari gambar, pilihan yang sama di kedua layar, label sesuai pemetaan tombol. |
 | Party | Pulihkan ringkasan atribut dan akses daftar 15 cadangan di atas. Pertahankan 3 anggota aktif serta 8+7 cadangan di bawah. Hindari tindakan kosong atau penghapusan tak sengaja. |
 | Quest | Ikon dan penanda MAIN sesuai data. Objektif singkat tanpa pengulangan. Pertahankan Active dan Completed. |

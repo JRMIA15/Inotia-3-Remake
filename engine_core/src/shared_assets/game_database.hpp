@@ -122,6 +122,8 @@ struct SkillInfo {
     int mpCost = 10;
     float cooldownSec = 3.0f;
     std::string name;
+    std::string description;
+    bool variableEffect = false;
 };
 
 struct ItemRecoverInfo {
@@ -161,6 +163,7 @@ struct MapInfo {
 struct QuestObjectiveDef {
     uint16_t targetId = 0;
     uint16_t requiredCount = 0;
+    int16_t completionEventId = -1;
 };
 
 struct QuestMetaInfo {
@@ -277,13 +280,14 @@ struct EffectInfoData {
 struct NpcAbilityData {
     int classId = 0;
     int level = 1;
-    int str = 0, dex = 0, vit = 0, intel = 0, men = 0;
+    int str = 0, dex = 0, vit = 0, intel = 0, men = 0, luk = 0;
     bool hasStats = false;
     uint16_t headId = 0;
     uint16_t armorId = 0;
     uint16_t weaponId = 0;
     uint16_t offhandId = 0;
     std::array<uint16_t, 8> equipSlots{};
+    std::vector<uint16_t> openSkills;
     std::vector<std::pair<uint16_t, uint8_t>> skills;
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game_database.hpp"
+#include "../combat/shortcut_bar.hpp"
 
 #include <array>
 #include <cstdint>
@@ -46,17 +47,13 @@ struct ItemStack {
     }
 };
 
-struct ShortcutEntry {
-    uint8_t kind = 0; // 0=empty, 1=skill, 2=item
-    uint16_t id = 0;
-    float cooldownSec = 0.0f;
-    float maxCooldownSec = 0.0f;
-};
-
 class Inventory {
 public:
-    static constexpr int kNormalSlots = 4 * 16;
-    static constexpr int kQuestSlots = 16;
+    // Physical 5 x 16 layout. Unlocked capacity is still a port policy.
+    static constexpr int kBagPageSize = 16;
+    static constexpr int kBagPages = 5;
+    static constexpr int kNormalSlots = (kBagPages - 1) * kBagPageSize;
+    static constexpr int kQuestSlots = kBagPageSize;
     static constexpr int kMaxBagSlots = kNormalSlots + kQuestSlots;
     void bindDatabase(const GameDatabase& db);
     int usedSlots(bool quest) const;
@@ -68,14 +65,14 @@ public:
     static constexpr int kMaxStorageSlots = 40;
     static constexpr int kMaxStackSize = 99;
     static constexpr int kEquipSlots = 8;
-    static constexpr int kShortcutSlots = 12; // Page A (0..5) + Page B (6..11)
+    static constexpr int kShortcutSlots = static_cast<int>(ShortcutBar{}.size()); // Page A (0..5) + Page B (6..11)
 
     int gold = 100;
     std::vector<ItemStack> bag;
     std::vector<ItemStack> storage;
     std::array<std::array<uint16_t, kEquipSlots>, 3> equipped{};
     std::array<std::array<ItemStack, kEquipSlots>, 3> equippedItems{};
-    std::array<ShortcutEntry, kShortcutSlots> shortcuts{};
+    ShortcutBar shortcuts{};
 
     bool addItem(uint16_t itemId, int count = 1, const GameDatabase* db = nullptr);
     bool addItemStack(const ItemStack& st, const GameDatabase* db = nullptr);

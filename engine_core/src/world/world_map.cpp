@@ -14,6 +14,7 @@ bool WorldMap::loadMap(const std::string& resDir, int mapId, const GameDatabase&
     }
     map_ = std::move(nextMap);
     mapId_ = mapId;
+    arrivalExit_ = -1;
     collision_.bindMap(&map_);
     const MapInfo& info = db.mapInfo(static_cast<uint16_t>(mapId));
     mapName_ = info.name.empty() ? ("Map " + std::to_string(mapId)) : info.name;
@@ -129,6 +130,20 @@ void WorldMap::triggerShake(float durationSec, float intensityPx) {
     shakeDuration_ = durationSec;
     shakeTimer_ = durationSec;
     shakeIntensity_ = intensityPx;
+}
+
+// Several routes (Carnia -> Islet, for example) land on the return link.
+// Keep that exit disarmed until the hero leaves its entire strip of tiles.
+void WorldMap::markPortalArrival(Vec2 pos) {
+    MapPortal exit{};
+    arrivalExit_ = checkPortal(pos, exit) ? static_cast<int>(exit.destMapId) : -1;
+}
+
+bool WorldMap::enteredPortal(Vec2 pos, int heroFacing, MapPortal& out) {
+    const bool found = checkPortal(pos, heroFacing, out);
+    if (found && arrivalExit_ == out.destMapId) return false;
+    arrivalExit_ = -1;
+    return found;
 }
 
 bool WorldMap::checkPortal(Vec2 pos, MapPortal& out) const {
@@ -410,6 +425,9 @@ void WorldMap::collectYProps(IRender2D& r, const SpritePack& sprites, const View
     const WorldView wv = computeWorldView(vp);
     const float margin = 128.0f * wv.scale;
     for (const auto& f : map_.mapFeatures[0]) {
+        // Ruined Village contains a standalone digit sprite at this doorway.
+        // Omit only that placement from rendering. Leave collision and events intact.
+        if (mapId_ == 10 && f.featureId == 20 && f.x == 8 && f.y == 6) continue;
         if (f.featureId >= sprites.features().counts[0]) continue;
         float px = (static_cast<float>(f.x * CollisionGrid::kTilePx + 8) - wv.camX) * wv.scale;
         float py = (static_cast<float>(f.y * CollisionGrid::kTilePx + 8) - wv.camY) * wv.scale;

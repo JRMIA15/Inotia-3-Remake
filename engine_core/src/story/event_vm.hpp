@@ -27,6 +27,7 @@ struct EventTriggerContext {
 
 struct EventCallbacks {
     std::function<void(int mapId)> onLoadMap;
+    std::function<bool(int, int, bool, uint16_t)> onPanCamera;
     std::function<void(uint8_t bgmId)> onPlayBgm;
     std::function<void()> onStopBgm;
     std::function<void(uint16_t sfxId)> onPlaySfx;
@@ -43,6 +44,7 @@ struct EventCallbacks {
     std::function<void(uint8_t actorType, uint16_t actorId, int mapId, int tileX, int tileY)> onRegisterMapNpc;
     std::function<void(uint8_t actorType, uint16_t actorId)> onUnregisterMapNpc;
     std::function<void(uint8_t actorType, uint16_t actorId, int mapId)> onHideMapActor;
+    std::function<void(uint8_t actorType, uint16_t actorId, int mapId)> onShowMapActor;
     std::function<void(uint8_t actorType, uint16_t actorId, int dir)> onFaceActor;
     std::function<void(uint8_t actorType, uint16_t actorId, uint8_t actionKind)> onActorAction;
     std::function<void(int effectType)> onMapEffect;
@@ -76,6 +78,8 @@ struct EventCallbacks {
     std::function<int(uint16_t itemId)> getItemCount;
     std::function<std::string()> getHeroName;
     std::function<int()> getHeroClassId;
+    std::function<std::string(uint16_t)> storyText;
+    int dialogWidth = 480;
 };
 
 class EventVm {
@@ -94,10 +98,19 @@ public:
     int selectedChoiceIdx = 0;
     std::string speaker;
     std::string dialogText;
+    std::string dialogHighlight; // One flag per ASCII glyph, including line breaks.
+    float pageSeconds = 0.0f;
+    bool pageRevealed = false;
+    size_t visibleDialogBytes() const;
+    bool canSkipDialog() const { return active && skippable && choices.empty(); }
+    bool canAdvanceDialog() const {
+        return active && choices.empty() && !waitingForMove && !waitingForTimer && !dialogText.empty();
+    }
     std::vector<std::string> choices;
     std::unordered_set<uint16_t> flags;
     std::unordered_set<uint16_t> completedEvents;
 
+    void restoreActorVisibility(const GameDatabase& db, std::unordered_set<uint64_t>& hidden) const;
     void reset();
     bool checkAndTriggerEvents(const GameDatabase& db, const EventTriggerContext& ctx, const EventCallbacks& cb);
     bool triggerEventById(uint16_t evId, const GameDatabase& db, const EventCallbacks& cb);
@@ -127,14 +140,16 @@ private:
     bool hasPendingReg_ = false;
     uint8_t pendingRegType_ = 2;
     uint16_t pendingRegId_ = 0;
-    std::vector<std::string> pendingPages_;
+    struct DialogPage { std::string text, highlight; };
+    std::vector<DialogPage> pendingPages_;
+    void showNextPage();
 
     void startEvent(uint16_t evId, uint32_t startCmd0Based, uint32_t cmdCount, uint8_t evFlags,
                     const GameDatabase& db, const EventCallbacks& cb);
     void markActiveEventCompleteIfOnce();
     void stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, bool skipDialogs);
     void dispatchPendingChoiceIfIdle(const GameDatabase& db, const EventCallbacks& cb);
-    void queueDialogPages(const std::string& raw);
+    void queueDialogPages(const std::string& raw, int columns, int rows);
 };
 
 } // namespace inotia3::native

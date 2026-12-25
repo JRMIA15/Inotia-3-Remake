@@ -642,3 +642,101 @@ Story travel rules for Frost Wind route inferred from Q11/17/18, require live pr
 - **Host `inotia3_native_check`:** **PASS** (5/5 — `ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!`).
 - **RG DS Plus (`aarch64`):** **PASS** (`dist_bananaos/ports/inotia3/inotia3_rgds.aarch64`, `3,138,848` bytes, SHA-256 `c41deb2a9c8d4be0bfdefa0ed0c2000ed09172c5afef78bf30aad9f111f87589`, ELF `AArch64`, `NEEDED`: `libSDL2-2.0.so.0`, `libSDL2_mixer-2.0.so.0`, `libm.so.6`, `libc.so.6`, `ld-linux-aarch64.so.1`).
 - **Android (`arm64-v8a`):** **PASS** (`gradle :app:testDebugUnitTest :app:assembleDebug` — `BUILD SUCCESSFUL in 47s`).
+
+## Quest parity, role selection and pause audit (precompile)
+Scoped static review, docs/superpowers/plans/quest-parity.csv records original rows before corrections. 312 rows, 155 T63 links, no dependency cycles. 143 have no start NPC. One invalid T64 range (311) uses guarded fallback to Q310, inferred from matching description and 20x ID1064. Verify associated NPC availability in game.
+Local Thumb disassembly QUESTSYSTEM_IsReadyToBegin 0x9a7c8, OnEvent 0x9bccc: remove extra readiness flag filter, check ranges, count type 3 interactions separately from NPC turn-in. T65 maps 18 target rows for 11 quests. Wounded NPC timing after kill and Q12 recruitment are inferred. Verify script coverage and save/resume. Skip preserves choices. Route limits around maps 11-16 remain provisional.
+Role UI2 reference 0xbc910..0xbca7c. Pause status/equip/party/quest/skill references 0xc7d18/0xc8f64/0xca0b8/0xc7b7c/0xb0208. Updated touch selection, objective display, action guards, confirmation and repeated sorting. Scoped diff check passed. Tests added, no compilation, runtime or hardware checks. No claim of pixel or story parity.
+
+## Delivery and late story precompile
+QUESTSYSTEM_ApplyPrepare 0x9ab88..0x9abe6 issues T64 items for type 2. 29 rows. Added missing-only delivery grants, storage recovery and load/recipient retry. Q17 zero quantity interpreted as one. Q2 item 375, NPC 9 map 5, Carnia (3,12) to Islet (8,19). Fixed portal bounce, NPC movement sync and 16 op39 reveals including event 365. Visibility recovery assumes completed-event ID order. HUD delivery targets and type 3 progress, role text scroll, pause preview and back button updated. Added native checks, scoped git diff --check passed. No compile, device comparison or full playthrough yet.
+
+## Story party and cutscene precompile
+T50 + CHARSYSTEM_ApplyNPCInfo 0x83a28 and CHAR_SetLevel 0x78644. Ameli 39 class 4 level 2 SP 1 weapon 165 armor 388 actions 78/87. Kuntu 76 class 0 level 11 SP 10 weapon 105 armor 227 action 14. Lasien 496 lacks T50, fallback retained. Native STY1 preserves departed members. Only identifiable uninvested old placeholders migrated.
+EVTSYSTEM_Process 0x8836e distinguishes moving focus 6/8 from snaps. New pan timing and 75ms movement step cap are tuning. Map-load wait lookahead, active leader placement and nearest duplicate speaker selection need device checks. No runtime or compile. Scoped diff check passed.
+
+## Quest spawn and progression audit fixes — precompile
+- QUESTSYSTEM_MakeGen 0x9ae14 and LoadGenInfo 0x9c928: consume 46 T68 rows for quests 9/24/33/93/95/104/171/216. Static coordinate bounds passed on eight maps. Last byte treated as search radius, timing/respawn not confirmed. Separate pickups avoid transient drop eviction. No 16-spawn cutoff (Q54 Calyx, Q8 Berserker); idle AI culled beyond 480 px, event combatants tracked separately.
+- T64 +4 linked event counters for 20/116/190/213 where completed events persist. Repeatable events such as 313 are not recorded by VM. QIT1 optional native tail defers new event/reward items when bag full. Not in legacy export. Cannot restore historical losses without evidence.
+- Frost Wind travel checks include return routes, Q11/17/18 still inferred. No new offers for online-only 284/286/287/297. Existing progress retained.
+- Scoped git diff --check passed. Native regression cases added for pendants, offline offers and deferred grants. No compile, gameplay run or FPS measurement yet.
+
+
+## Pause Phase 1 - precompile
+GameApp shares slot selection and revision with RG DS and Android. Empty delete blocked, existing quick saves and loads require repeat tap within 3 seconds. Equip DROP starts at one with quantity and confirmation. Files: game_app.cpp/.hpp, main_rgds.cpp, hud_bottom.cpp/.hpp, android_engine.cpp/.hpp. No save format changes. Original UI parity, device input and persistence UNVERIFIED. No compile or runtime tests.
+
+## Pause Phase 2 - precompile
+GameApp checks living leaders, handles failed unequip, and restricts editing shared shortcuts to the current leader. Companion upgrades remain available. RG DS main_rgds, hud_bottom and native_hud_adapter use mapped bag cells and shared speed. Android engine uses shared speed. No save format changes. Leader-only editing is a port decision. Original parity, hardware UI and runtime behavior UNVERIFIED. No build or runtime tests.
+
+## Pause Phase 3 - precompile
+GameApp: common skill eligibility, level-based MP, menu notices, consistent submenu reset. RG DS native_hud_adapter, native_hud_types, hud_bottom and main_rgds: effective bonuses, separate PTS/SP, skill requirements, reserve pages 8+7, confirmation input filtering. Original asset and engine parity, notification placement, controls and runtime UNVERIFIED. No compile or runtime tests.
+
+## Pause Phase 4 - precompile
+GameApp shares stat selection and spending across inputs. RG DS hud_bottom, main_rgds, native_hud_adapter and native_hud_types expose row focus and + buttons. Empty reserve focuses Close and accepts A/B. Confirmation focus follows the A action. Adjusted preview bounds and long labels. Android HUD and engine provide a dismissible English pause guide and hide the inactive SYS shortcut during pause. No save format or asset changes. Original parity, clipping, focus rendering and device input UNVERIFIED. No build or runtime tests.
+
+## 2026-12-25 - Pause 5D-5G (static review only)
+
+- Baseline audit in artifacts/pause/20261225-134928-3228a57/report.md. Native save is primary. A legacy export warning means the .dat may be stale. Preserve the native file and retry export by saving again after correcting storage errors. Delete removes legacy first and verifies both paths. Load requires map success. Legacy fallback starts fresh and requires player and character blocks.
+- RG DS and Android confirmation invalidation and Android independent 3-second deadlines. RG DS refreshes pause selections on input. Check slot 1 -> 2 -> 1, timeout, modal close and interrupted input on device.
+- CHAR_GetShortcutID 0x73ff8, CHAR_SetShortcutID 0x7400a and PLAYER_MakeShortcut 0x99cfc support per-character bars. Leader-only editing remains a port policy. Optional native v2 BAR1 records store 12 kind/id pairs for inactive party, reserve and absent members. Active bar stays in prefix. No cooldown persistence. Missing records cannot reconstruct prior layouts. Legacy format unchanged. Older writers can discard the extension.
+- INVEN_Initialize 0x8b978 clears 5 x 16 entries. INVEN_GetBagSize 0x8b9c4 reads bag data. Dynamic capacity parity UNVERIFIED. Retain 64 normal and 16 quest.
+- Pause toast and swap hint moved, Close Zoom shows world height 192, stat plus hit area matches drawing. Wait Room uses fixed indices and Skills reuses class limits. FPS and visual results UNVERIFIED.
+- Before release verify old/new save round trips, invalid maps, partial I/O, leader death, reserve swap and story removal/return with disposable saves. No build, runtime, SSH or hardware checks in 5D-5G.
+
+Phase 7A/B - BananaOS 0.8.1. Phase 6 release SHA256 54DE904402C40441D67DF2B0D14D7B064D8AC6D18D4A2FBFDF5766D1963C7F9E verified. SSH selected offscreen single display 640x960. Separate Inotia3-Pause-Test.sh deployed to SD2 Ports, test saves under /data/inotia3-pause-5g-01/saves. Ten production hashes unchanged after deployment. See artifacts/pause/phase7-5g-01/manifest.md for runtime status.
+
+## Phase 8 - Pause UI review against the older RG DS port
+
+- Reference images in artifacts/pause/old-port-516/comparison (03 through 08, both panels). These represent the old port, not a capture of the original Android release. UI1/UI2 atlas, portrait0..8 metadata, game.dat PORTRAITBASE, game_database.cpp, sprite_pack.cpp and RG DS HUD/input paths reviewed. Modified engine_core/src/core/game_app.cpp and game_app.hpp. Shared renderer affects Android too. Lower HUD kept intact.
+- Status uses name (163,40), level/class (163,63), original inks and gauge origins (185,92/112/132) from TouchUIView_DrawStatus 0xc7d18. Portrait_DrawUI 0xc6254, TouchUIView_DrawSkill 0xc9928 and TouchUIView_DrawParty 0xca0b8 support the portrait choice. Reuse cached neutral portrait pieces with aspect fit. 24 type 0/2 rows had in-bounds pieces, 18 have no base piece. Fall back to party sprite when absent. No portrait lookup by unrelated mini icon.
+- Equip (0xc8f64) two columns flank the sprite. Five direct bag selectors, existing capacity. Skill keeps two grids and binding/upgrade controls. Party keeps AI, leader selection and Wait Room in a compact list beside the portrait, not the complete original roster subpanels. Quest now shows five rows. System (0xc7b64) root follows the reference Save, Help, Settings, Main Menu. Save contains Save/Load. Settings contains speed, preset, language and sound. B returns one level. Confirmation paths retained.
+- Static layout review covered 74 primary rectangles grouped by tab at 480x320. No same-level pair intersections in this sample. Nested controls (stat plus, AI and slot arrows), glyphs, animation extents and final compositing require runtime checks. No build, deployment, SSH or save writes in this pass. Exact parity, hardware performance and Android behavior UNVERIFIED.
+- Next check all six tabs with matching character and preset. Compare both panel captures with old-port-516. Check D-pad/portrait synchronization, empty skill pane, all five bag pages, quest row 5/6, Wait Room outside tap, slot-arrow margins, Back and cancel. Use disposable saves only for overwrite/load tests.
+
+## Phase 8B - Story dialogue (pre-compile)
+
+- Supersedes the unified speech-bubble notes for database events. Local NPC chat retains bubbles. No change to Phase 8 pause layouts, save formats or event command indices.
+- Original ARM references: EVTSYSTEM_Draw 0x86dc4, DrawDialog 0x86c9c, DrawTellCenter 0x86c50, PressKey 0x87938, Portrait_DrawEvent 0xc6228, Portrait_Draw 0xc6060 and TEXTCTRL2_Draw 0xb0a7c. The resolved UI3 address is gImgUI3 0xd5ba48. UI3.pngi pieces 22/21/20 are 480x131, 241x101 and 236x101. PORTRAITBASE neutral piece +6 and emotion pieces +8..10 share PNGI baseline offsets, flipped together on the right. Table lookups without valid art leave the text panel visible.
+- engine_core/src/story/event_vm.{cpp,hpp} and core/game_app.{cpp,hpp}: preserve explicit and overflow pages, highlight state, speaker identity and event 0. Resolve actor 283 through NPCINFOBASE. Hero uses party slot 0. Use FontLoader for French event text, NPC/monster names and choices, with English fallback. Repair two malformed inline tags in EN/FR. Text reveal uses UI time. First advance completes a partial page. Choice layout and hit areas share a cache keyed on labels and viewport.
+- targets/rgds_plus/src/{hud_bottom.cpp,hud_bottom.hpp,native_hud_adapter.cpp,native_hud_types.hpp,main_rgds.cpp} and targets/android_phone/app/src/main/cpp/android_hud.cpp: skip availability, choice gating, Next and refresh. RG DS choice mode uses D-pad/A or main panel touch after swap. No quick save/load/delete on that deck during a choice.
+- Offline data/layout simulation only (not an engine test): 2163 commands in each language at widths 320/480/512. At 480 and 512, EN 3179 pages including 8 overflow pages, FR 2997 including 18. Event 365 command 11317 text 14823 kept the ending in five narration lines at 480. Choice table 60 measured up to 174 logical px high at 320. Of 808 nonzero emotion rows, 802 mapped directly to in-bounds expression pieces by raw actor key. Three type-0 id-1 cases normalize to hero 0. NPC 59 and monster 13 lack matching original portraits.
+- UNVERIFIED: exact bitmap font, text color codes, 45 glyphs/sec, 0.22s narration fade, flip alignment, portrait-less fallback, language quality (ASCII folding), mid-dialog viewport changes, camera transitions and runtime performance. Compare opening event 0, event 1 expressions, actor 283 after event 6, choices 59/284/293, event 365, locked Skip and NPC chat on hardware. No compilation, device run or deployment during Phase 8B.
+
+## Phase 10 - Planning only
+
+- Baseline evidence in artifacts/pause/phase9c/laporan-phase-9c.md. Draft design in docs/superpowers/specs/2026-12-25-phase-10-design.md and checklist in docs/superpowers/plans/2026-12-25-phase-10.md. No gameplay changes, build, tests, deployment or new ARM findings in this planning pass.
+- User prefers readable speech bubbles for cutscene conversations and the current rebuild System menu with visual fixes only. Preserve Phase 8B paging, highlights, input and speaker identity. Verify the Parker position and stray 3 independently. Different display modes and party composition limit direct comparisons. All Phase 10 changes remain proposed.
+
+## Phase 10A-C - Precompile
+
+See artifacts/pause/phase10/hasil.md. game_app.cpp/.hpp, event_vm.cpp and hud_bottom.cpp now use UI1 event speech bubbles, retain center narration and emphasize Next. Event 3 offscreen Parker no longer pulls camera before command 174. See the follow-up below for the revised camera and map findings. No new ARM disassembly, build, SSH or device test. System unchanged.
+
+## Phase 10D-F - Precompile
+
+See artifacts/pause/phase10/hasil.md. game_app.cpp/.hpp, hud_bottom.cpp/.hpp and main_rgds.cpp changed for title, class identity, status bonuses, equipment labels, skill focus, reserve grid and quest detail scrolling. System untouched. Static geometry checks only. No new ARM findings, build or deployment. User scope confirmed in 10G. Omit OST & CREDIT and retain GOLD (G) only. Circular skill frames sourced from UI.png.jpg pending hardware review. Check final pixels and input on hardware after build approval.
+
+
+## Phase 10G - Precompile review
+
+System retains rebuild controls. Updated text positioning in engine_core/src/core/game_app.cpp and resolution, guide and slot text in targets/rgds_plus/src/hud_bottom.cpp. Reviewed shared game_app.hpp, event_vm.cpp, hud_bottom.hpp, main_rgds.cpp, native_hud_types.hpp, bitmap_text.cpp and world_map.hpp contracts across Phase 10. User decisions recorded in Phase 10 plan and design. No new ARM findings. See artifacts/pause/phase10/hasil.md for static geometry results, outstanding hardware cases and Parker evidence. Ready for approved test build only. No compile, deployment or save operations performed.
+
+### Phase 10G follow-up before build approval
+
+- STORY-01. The map 10 Event 3 call from NPC 62 holds the shot and uses a bubble without a tail. The later scripted pan and Event 4 focus remain intact. No actor relocation. Verify on device.
+- STORY-02. Feature 20 at tile (8,6) on map 10 matched 140/140 sampled pixels in each Phase 9C doorway frame. Exclude just this placement in world_map.cpp. No damage filter. Removed the temporary Parker logging.
+- game_app.cpp/.hpp, android_hud.hpp and android_engine.cpp preserve the cutscene camera center across display changes and adapt bubble bounds to screen controls. hud_bottom.cpp/.hpp and main_rgds.cpp share reserve focus and target with the core. Checked the HUD adapter, mercenary slot order and event page limits. See artifacts/pause/phase10/hasil.md for static checks and outstanding on-device cases. Build, deployment and hardware verification await separate instructions.
+
+### Phase 11 - Review before compilation
+
+The Phase 10 hardware captures in artifacts/pause/phase10/hasil.md are the baseline. No new ARM analysis or claim of exact visual parity. Updated the native C++ renderer and SDL HUD with shared panel styles, gold rims and teal focus. No web runtime or external art required.
+
+- engine_core/src/core/game_app.cpp and .hpp cover pause, Shop and gameplay. Equipment hides DMG and uses proportional pixel-snapped sprite sizing. Upper and lower Status now use the database EXP threshold. Skill selection opens details with the existing learn and shortcut actions. Quest arrows reflect available scrolling. Monster levels use the same entity as the HP bar, with up to three lanes. Labels without space are suppressed. Summons and cutscenes are excluded.
+- engine_core/src/shared_assets/game_database.cpp and .hpp cache EN and FR skill text. Descriptions start at 1441, four entries per skill in name order starting at 1258. Do not use atlas order for Sniping and Ice Sniping. N marks variable formula values, not a calculated effect preview.
+- targets/rgds_plus/src/hud_bottom.cpp, native_hud_adapter.cpp, native_hud_types.hpp and main_rgds.cpp cover menu styling, save-slot affordances, rewards and Shop controls. The physical Shop enchant button stays X even after battle remapping. No changes to combat calculations, prices, save format or quest state.
+- Static checks covered 96 skill mappings in game.dat and 192 localized descriptions, text wrapping, sampled geometry, monster label bounds and source delimiters. Longest simulated description 9 lines at 36 columns, 6 at 54 and 5 at 57. No compilation, execution or deployment. Verify on device after approval, especially sprite sharpness, contrast, locked skill icons, detail and shortcut interaction, Shop tabs, and crowded encounters.
+
+### Phase 11 - Build results
+
+- RG DS+ Release AArch64 built successfully. targets/rgds_plus/build_aarch64/inotia3_rgds (3280064 bytes). SHA-256 d226c104f0fae0f9b403151adce6892bd597d3d1502b985a30d637fb68591e9f
+- Android Debug arm64-v8a built successfully. targets/android_phone/app/build/outputs/apk/debug/app-debug.apk (5436278 bytes). SHA-256 ee7ac2cef5482014faefc958de4f8009b9b4070f1c25f42a5424b2317fa5c392
+- Verified ELF headers. No deployment or runtime checks during this build.

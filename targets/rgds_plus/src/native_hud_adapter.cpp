@@ -45,8 +45,12 @@ void buildNativeHudState(const native::GameApp& app,
         outUi.gameState = 6;
         outUi.uiViewState = app.worldMapFocusNode() + 1;
     } else if (app.mode() == native::AppMode::Cutscene) {
-        outUi.inStoryCutscene = (app.eventVm().activeEventId != 0);
-        outUi.cutsceneSkipAvailable = app.eventVm().skippable;
+        const auto& event = app.eventVm();
+        outUi.inStoryCutscene = event.isDbEvent();
+        outUi.cutsceneSkipAvailable = event.canSkipDialog();
+        outUi.awaitingChoice = !event.choices.empty();
+        outUi.canAdvanceDialog = event.canAdvanceDialog();
+        outUi.revealingDialog = outUi.canAdvanceDialog && event.visibleDialogBytes() < event.dialogText.size();
     }
 
     outParty = LivePartyState{};
@@ -77,7 +81,7 @@ void buildNativeHudState(const native::GameApp& app,
         m.maxMp = std::max(1, e.stats.maxMp);
         m.level = e.level;
         m.exp = e.exp;
-        m.nextExp = std::max(1u, native::nextExpForLevel(e.level));
+        m.nextExp = std::max(1u, native::nextExpForLevel(e.level, &db));
         m.expPercent = std::clamp(static_cast<int>((static_cast<uint64_t>(m.exp) * 100ULL) / m.nextExp), 0, 100);
         m.portraitIdx = e.portraitIdx;
         m.worldX = static_cast<int>(e.pos.x);
@@ -118,18 +122,21 @@ void buildNativeHudState(const native::GameApp& app,
     // Learned Active & Passive skills for the currently selected menu party member (independent of field leader)
     const auto& menuChar = party[static_cast<size_t>(menuIdx)];
     const auto& cskills = db.activeSkillsForClass(static_cast<uint8_t>(menuChar.classId));
+    const bool showSkills = app.mode() == native::AppMode::PauseMenu && app.pauseTab() == 2;
     for (size_t i = 0; i < 8 && i < cskills.size(); ++i) {
         int slv = menuChar.skillLevel(cskills[i].actId);
         outParty.learnedSkills[i] = {slv > 0, cskills[i].actId, static_cast<int16_t>(cskills[i].iconId),
                                      static_cast<uint8_t>(slv), std::max<uint8_t>(1, cskills[i].maxLevel),
-                                     false, cskills[i].name};
+                                     false, cskills[i].name,
+                                     showSkills ? app.skillUpgradeBlock(menuIdx, cskills[i].actId, cskills[i].maxLevel) : ""};
     }
     const auto& pskills = db.passiveSkillsForClass(static_cast<uint8_t>(menuChar.classId));
     for (size_t i = 0; i < 8 && i < pskills.size(); ++i) {
         int slv = menuChar.skillLevel(pskills[i].actId);
         outParty.passiveSkills[i] = {slv > 0, pskills[i].actId, static_cast<int16_t>(pskills[i].iconId),
                                      static_cast<uint8_t>(slv), std::max<uint8_t>(1, pskills[i].maxLevel),
-                                     true, pskills[i].name};
+                                     true, pskills[i].name,
+                                     showSkills ? app.skillUpgradeBlock(menuIdx, pskills[i].actId, pskills[i].maxLevel) : ""};
     }
 
     // Cached save slot summaries (no disk I/O per frame)
@@ -174,6 +181,8 @@ void buildNativeHudState(const native::GameApp& app,
         QuestMetaInfo meta = db.questMeta(aq.questId);
         LiveQuestEntry qe;
         qe.questId = aq.questId;
+        const auto reward = db.questRewards(aq.questId, party[0].classId);
+        qe.rewardLabel = std::to_string(reward.gold) + " G   " + std::to_string(reward.exp) + " EXP";
         qe.isMainQuest = meta.isMainQuest;
         qe.complete = (aq.complete != 0);
         qe.completeType = meta.completeType;
@@ -193,13 +202,15 @@ void buildNativeHudState(const native::GameApp& app,
                 lo.required = std::max<int>(1, obj.requiredCount);
                 if (meta.completeType == 1 || meta.completeType == 2) {
                     lo.label = db.itemName(obj.targetId);
-                    lo.current = std::min(lo.required, inv.itemCount(obj.targetId));
+                    lo.current = obj.completionEventId >= 0 && oi < aq.objProgress.size()
+                        ? std::min<int>(lo.required, aq.objProgress[oi])
+                        : std::min(lo.required, inv.itemCount(obj.targetId));
                     const auto& drops = db.questDropMonstersForItem(obj.targetId);
-                    if (!drops.empty()) {
+                    if (meta.completeType == 1 && !drops.empty()) {
                         lo.dropSource = db.monsterName(drops[0]);
                     }
-                } else if (meta.completeType == 4) {
-                    lo.label = db.monsterName(obj.targetId);
+                } else if (meta.completeType == 4 || meta.completeType == 3) {
+                    lo.label = meta.completeType == 4 ? db.monsterName(obj.targetId) : db.npcName(obj.targetId);
                     int pval = (oi < 4) ? static_cast<int>(aq.objProgress[oi]) : 0;
                     if (pval == 0 && oi == 0 && aq.progress > 0 && meta.objectives.size() == 1) {
                         pval = static_cast<int>(aq.progress);
@@ -223,12 +234,20 @@ void buildNativeHudState(const native::GameApp& app,
             qe.objectives.push_back(std::move(lo));
         }
 
-        if (qe.complete) {
+        if (meta.completeType == 2 && !qe.turnInNpc.empty()) {
+            qe.actionHint = "Deliver to " + qe.turnInNpc;
+            if (!qe.targetMapName.empty()) qe.actionHint += " - " + qe.targetMapName;
+        } else if (qe.complete) {
             qe.actionHint = qe.turnInNpc.empty() ? "Ready to turn in" : ("Turn in to " + qe.turnInNpc);
         } else if (!qe.objectives.empty()) {
             const auto& first = qe.objectives[0];
             if (meta.completeType == 4) qe.actionHint = "Hunt " + first.label;
-            else if (meta.completeType == 1 || meta.completeType == 2) qe.actionHint = "Collect " + first.label;
+            else if (meta.completeType == 1) qe.actionHint = "Collect " + first.label;
+            else if (meta.completeType == 2) qe.actionHint = "Deliver " + first.label;
+            else if (meta.completeType == 3) {
+                for (const auto& target : qe.objectives)
+                    if (target.current < target.required) { qe.actionHint = "Interact: " + target.label; break; }
+            }
             else qe.actionHint = first.label;
         }
         hashMix(qh, qe.questId);
@@ -313,6 +332,8 @@ void buildNativeHudState(const native::GameApp& app,
     outParty.menuStats.className = db.className(me.classId);
     outParty.menuStats.level = me.level;
     outParty.menuStats.statPoints = me.statPoints;
+    if (app.mode() == native::AppMode::PauseMenu && app.pauseTab() == 0)
+        outParty.menuStats.selectedStat = app.pauseCursor();
     outParty.menuStats.skillPoints = me.skillPoints;
     outParty.menuCharEffects.clear();
     for (const auto& b : me.buffs) {
@@ -322,18 +343,21 @@ void buildNativeHudState(const native::GameApp& app,
         outParty.menuCharEffects.push_back({b.name, b.isDebuff, true, remSec, ratio});
     }
     outParty.menuStats.baseStat = {me.baseStats.str, me.baseStats.dex, me.baseStats.vit, me.baseStats.intel, me.baseStats.men};
-    outParty.menuStats.bonusStat = {me.bonusStats.str, me.bonusStats.dex, me.bonusStats.vit, me.bonusStats.intel, me.bonusStats.men};
+    const bool hasEffective = me.stats.effectivePrimary.str > 0 || me.stats.effectivePrimary.vit > 0;
     const int effPrim[5] = {
-        me.stats.effectivePrimary.str > 0 ? me.stats.effectivePrimary.str : (me.baseStats.str + me.bonusStats.str),
-        me.stats.effectivePrimary.dex > 0 ? me.stats.effectivePrimary.dex : (me.baseStats.dex + me.bonusStats.dex),
-        me.stats.effectivePrimary.vit > 0 ? me.stats.effectivePrimary.vit : (me.baseStats.vit + me.bonusStats.vit),
-        me.stats.effectivePrimary.intel > 0 ? me.stats.effectivePrimary.intel : (me.baseStats.intel + me.bonusStats.intel),
-        me.stats.effectivePrimary.men > 0 ? me.stats.effectivePrimary.men : (me.baseStats.men + me.bonusStats.men),
+        hasEffective ? me.stats.effectivePrimary.str : (me.baseStats.str + me.bonusStats.str),
+        hasEffective ? me.stats.effectivePrimary.dex : (me.baseStats.dex + me.bonusStats.dex),
+        hasEffective ? me.stats.effectivePrimary.vit : (me.baseStats.vit + me.bonusStats.vit),
+        hasEffective ? me.stats.effectivePrimary.intel : (me.baseStats.intel + me.bonusStats.intel),
+        hasEffective ? me.stats.effectivePrimary.men : (me.baseStats.men + me.bonusStats.men),
     };
     for (int k = 0; k < 5; ++k) {
-        outParty.menuStats.totalStat[static_cast<size_t>(k)] = effPrim[k];
+        const auto idx = static_cast<size_t>(k);
+        outParty.menuStats.totalStat[idx] = effPrim[k];
+        outParty.menuStats.bonusStat[idx] = effPrim[k] - outParty.menuStats.baseStat[idx];
     }
     outParty.menuStats.physDmg = me.stats.physDmg;
+    outParty.menuStats.minPhysDmg = me.stats.minPhysDmg;
     outParty.menuStats.magDmg = me.stats.magDmg;
     outParty.menuStats.physDef = me.stats.physDef;
     outParty.menuStats.magDef = me.stats.magDef;
@@ -346,8 +370,10 @@ void buildNativeHudState(const native::GameApp& app,
     hashMix(sh, static_cast<uint64_t>(menuIdx));
     hashMix(sh, static_cast<uint64_t>(me.level));
     hashMix(sh, static_cast<uint64_t>(me.stats.physDmg));
+    hashMix(sh, static_cast<uint64_t>(me.stats.minPhysDmg));
     hashMix(sh, static_cast<uint64_t>(me.stats.physDef));
     hashMix(sh, static_cast<uint64_t>(me.statPoints));
+    hashMix(sh, static_cast<uint64_t>(outParty.menuStats.selectedStat + 1));
     hashMix(sh, static_cast<uint64_t>(me.skillPoints));
     for (const auto& ls : outParty.learnedSkills) {
         hashMix(sh, static_cast<uint64_t>(ls.learned ? ls.level : 0));
@@ -391,10 +417,11 @@ void buildNativeHudState(const native::GameApp& app,
             hashMix(eh, eid);
         }
     }
-    if (app.mode() == native::AppMode::PauseMenu && app.pauseTab() == 1 &&
-        app.pauseDetailOpen() && app.pauseCursor() >= 0 &&
-        app.pauseCursor() < static_cast<int>(inv.bag.size())) {
-        const auto& bst = inv.bag[static_cast<size_t>(app.pauseCursor())];
+    outParty.menuEquip.selectedFromInventory = app.mode() == native::AppMode::PauseMenu &&
+        app.pauseTab() == 1 && app.pauseDetailOpen();
+    const int bagIndex = outParty.menuEquip.selectedFromInventory ? inv.bagIndexForCell(app.pauseCursor()) : -1;
+    if (bagIndex >= 0) {
+        const auto& bst = inv.bag[static_cast<size_t>(bagIndex)];
         uint16_t bid = bst.itemId;
         const uint8_t gr = bst.hasCustomRoll() ? bst.grade : 2u;
         const uint8_t en = bst.hasCustomRoll() ? bst.enchantLevel : 0u;
@@ -411,10 +438,11 @@ void buildNativeHudState(const native::GameApp& app,
         sel.iconAtlasIdx = static_cast<int16_t>(db.itemIconId(bid));
         sel.equipSlot = db.itemEquipSlot(bid);
         sel.name = db.itemName(bid);
-        outParty.menuEquip.selectedFromInventory = true;
         outParty.menuEquip.compareSlot = sel.equipSlot;
         outParty.menuEquip.selectedItem = std::move(sel);
         hashMix(eh, bid);
+        hashMix(eh, gr);
+        hashMix(eh, en);
     }
     outParty.menuEquipHash = eh;
 
@@ -433,6 +461,8 @@ void buildNativeHudState(const native::GameApp& app,
         if (!rm.occupied) continue;
         outParty.reserveMercs.push_back({ri, rm.entity.classId, rm.entity.level, rm.entity.portraitIdx,
                                          false, -1, rm.entity.name, db.className(rm.entity.classId)});
+        hashStr(ph, rm.entity.name);
+        hashMix(ph, static_cast<uint64_t>(rm.entity.classId));
         hashMix(ph, static_cast<uint64_t>(ri));
         hashMix(ph, static_cast<uint64_t>(rm.entity.level));
     }
@@ -473,6 +503,15 @@ void buildNativeHudState(const native::GameApp& app,
             if (itemId > 0) {
                 int d = 0, md = 0;
                 int pwr = db.itemBasePower(itemId, d, md);
+                const auto recovery = db.itemRecoverInfo(itemId);
+                if (recovery.type && (recovery.minVal || recovery.maxVal)) {
+                    comp.shopUse = std::string("Restore ") + std::to_string(recovery.minVal);
+                    if (recovery.maxVal > recovery.minVal)
+                        comp.shopUse += "-" + std::to_string(recovery.maxVal);
+                    comp.shopUse += recovery.type == 2 ? " MP" : (recovery.type == 3 ? " HP / MP" : " HP");
+                } else if (db.isQuestItem(itemId)) comp.shopUse = "Quest item";
+                else if (db.isMercenarySoulItem(itemId)) comp.shopUse = "Mercenary seal";
+                comp.shopCanEnchant = (db.itemClassFlags(itemId) & 0x06u) != 0;
                 comp.shopSelectedItem.present = true;
                 comp.shopSelectedItem.itemId = itemId;
                 comp.shopSelectedItem.iconAtlasIdx = static_cast<int16_t>(db.itemIconId(itemId));
@@ -506,6 +545,9 @@ void buildNativeHudState(const native::GameApp& app,
         hashMix(ch, static_cast<uint64_t>(comp.shopTab));
         hashMix(ch, static_cast<uint64_t>(comp.shopCursor));
         hashMix(ch, static_cast<uint64_t>(comp.shopCount));
+        hashMix(ch, static_cast<uint64_t>(comp.shopSelectedItem.itemId));
+        hashMix(ch, static_cast<uint64_t>(comp.shopSelectedPrice));
+        hashStr(ch, comp.shopSelectedItem.name);
         hashMix(ch, static_cast<uint64_t>(inv.gold));
     } else if (app.mode() == native::AppMode::Mixture) {
         const auto& mx = app.mixture();

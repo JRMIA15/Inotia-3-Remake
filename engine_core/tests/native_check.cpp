@@ -242,6 +242,51 @@ int main(int argc, char** argv) {
               << " persistentNpcs=" << app.persistentNpcs().size() << "\n";
 
     // [5/5] Quests Check (completeType=0 talk turn-in & QUESTREWARDBASE)
+    {
+        QuestManager captures;
+        captures.acceptQuest(35);
+        captures.onTalkNpc(118, app.database());
+        CHECK(!captures.canTurnIn(35), "Talking must not complete Sleep Powder");
+        for (int i = 0; i < 10; ++i) captures.advanceTarget(3, 128, app.database());
+        CHECK(!captures.canTurnIn(35), "Both orc objectives required");
+        for (int i = 0; i < 10; ++i) captures.advanceTarget(3, 129, app.database());
+        CHECK(captures.canTurnIn(35), "Both counters reached ten");
+        const auto ticket = app.database().questMeta(311);
+        CHECK(ticket.objectives.size() == 1 && ticket.objectives[0].targetId == 1064 &&
+              ticket.objectives[0].requiredCount == 20, "Missing crystal objective");
+    }
+    for (uint16_t id = 0; id < app.database().questCount(); ++id) {
+        const auto delivery = app.database().questMeta(id);
+        if (delivery.completeType != 2) continue;
+        Inventory bag;
+        bag.bindDatabase(app.database());
+        QuestManager chain;
+        CHECK(chain.startWithSupplies(id, bag, app.database()), "Delivery preparation");
+        CHECK(chain.restoreDeliveries(bag, app.database()) && chain.canTurnIn(id), "Delivery readiness");
+        for (const auto& obj : delivery.objectives) {
+            CHECK(bag.itemCount(obj.targetId) == std::max<int>(1, obj.requiredCount), "Duplicate delivery");
+        }
+        if (id == 2) {
+            CHECK(bag.itemCount(375) == 1 && delivery.endNpcId == 9, "Dress Fabric for Shuiga");
+            bag.removeItem(375, 1);
+            CHECK(chain.restoreDeliveries(bag, app.database()) && bag.itemCount(375) == 1,
+                  "Recover missing Dress Fabric");
+        }
+    }
+    {
+        QuestManager pendants;
+        pendants.acceptQuest(213);
+        auto missing = [](uint16_t) { return 0; };
+        pendants.reconcileItems(missing, app.database(), {339});
+        CHECK(!pendants.canTurnIn(213), "One pendant event must not satisfy both");
+        pendants.reconcileItems(missing, app.database(), {339, 342});
+        CHECK(pendants.canTurnIn(213), "Both completed events should satisfy Q213");
+        for (uint16_t id : {284, 286, 287, 297}) {
+            CHECK(!app.database().isQuestReadyToBegin(id, [id](uint16_t q) -> uint8_t {
+                return q == id ? 0 : 3;
+            }), "Offline build must not offer online-only quests");
+        }
+    }
     QuestManager qm;
     CHECK(qm.acceptQuest(1), "acceptQuest(1) failed");
     CHECK(qm.isActive(1), "Quest 1 should be active");
@@ -474,6 +519,7 @@ int main(int argc, char** argv) {
 
     NativeSaveState re5Save{};
     re5Save.mapId = 10;
+    re5Save.pendingQuestItems = {380, 531};
     re5Save.gold = 250;
     re5Save.inventory.bag.push_back(richItem);
     re5Save.inventory.storage.push_back(richItem);
@@ -487,6 +533,7 @@ int main(int argc, char** argv) {
     CHECK(NativeSave::saveAtomic(re5Path, re5Save), "RE-5 saveAtomic failed");
     NativeSaveState re5Load{};
     CHECK(NativeSave::load(re5Path, re5Load), "RE-5 load failed");
+    CHECK(re5Load.pendingQuestItems == re5Save.pendingQuestItems, "Deferred grants lost on load");
     CHECK(re5Load.recipeBookBits[0] == 0x5Au && re5Load.worldMapVisited[10] == 1u &&
           re5Load.reserveMercenaries[0].occupied && re5Load.reserveMercenaries[0].entity.name == "MercTest" &&
           re5Load.inventory.storage.size() == 1 && re5Load.inventory.bag[0].enchantLevel == 7,

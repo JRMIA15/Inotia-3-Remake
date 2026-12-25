@@ -17,6 +17,7 @@ enum class AndroidModal {
     System,
     Quest,
     Map,
+    Help,
 };
 
 struct AndroidViewport {
@@ -65,6 +66,12 @@ public:
     bool isPhysicalGamepadActive() const { return gamepadActive_; }
 
     AndroidModal modal() const { return modal_; }
+    void cancelDelete() { deleteConfirmSlot_ = -1; }
+    void expireDelete(double now) {
+        inputTimeMs_ = now;
+        if (now >= deleteDeadlineMs_) cancelDelete();
+    }
+    void openHelp() { modal_ = AndroidModal::Help; deleteConfirmSlot_ = -1; }
     void closeModal() { modal_ = AndroidModal::None; deleteConfirmSlot_ = -1; }
     void resetPointers();
 
@@ -73,6 +80,7 @@ public:
     bool joyActive() const { return joyPointerId_ >= 0; }
 
     const AndroidViewport& gameViewport() const { return vp_; }
+    float dialogControlsBottom() const { return btnNext_.y + btnNext_.h; }
     float noticeLeft() const { return partyRects_[0].x + partyRects_[0].w; }
     float noticeRight() const { return minimapRect_.x; }
     int logicalW() const { return logicalW_; }
@@ -113,6 +121,7 @@ private:
     AndroidModal modal_ = AndroidModal::None;
 
     int activeSlot_ = 0;
+    double inputTimeMs_ = 0, deleteDeadlineMs_ = 0;
     int deleteConfirmSlot_ = -1;
     int selectedQuestIdx_ = 0;
 

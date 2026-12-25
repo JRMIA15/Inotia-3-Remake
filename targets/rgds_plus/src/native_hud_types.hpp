@@ -17,6 +17,9 @@ struct GameUiSnapshot {
     bool inSkillEquip = false;
     bool inStoryCutscene = false;
     bool cutsceneSkipAvailable = false;
+    bool awaitingChoice = false;
+    bool canAdvanceDialog = false;
+    bool revealingDialog = false;
 };
 
 struct ButtonSkillBindings {
@@ -33,6 +36,7 @@ struct LearnedSkillInfo {
     uint8_t maxLevel = 1;
     bool isPassive = false;
     std::string name;
+    std::string upgradeBlock;
 };
 
 struct LiveShortcutSlot {
@@ -60,6 +64,7 @@ struct LiveQuestObjective {
 };
 
 struct LiveQuestEntry {
+    std::string rewardLabel;
     uint16_t questId = 0;
     bool isMainQuest = false;
     bool complete = false;
@@ -107,11 +112,13 @@ struct LiveMenuCharStats {
     std::string className;
     int level = 0;
     int statPoints = 0;
+    int selectedStat = -1;
     int skillPoints = 0;
     std::array<int, 5> baseStat{};
     std::array<int, 5> bonusStat{};
     std::array<int, 5> totalStat{};
     int physDmg = 0;
+    int minPhysDmg = 0;
     int magDmg = 0;
     int physDef = 0;
     int magDef = 0;
@@ -204,6 +211,8 @@ struct LiveCompanionState {
     std::string shopTitle;
     LiveItemSummary shopSelectedItem{};
     int shopSelectedPrice = 0;
+    std::string shopUse;
+    bool shopCanEnchant = false;
     int shopCompareSlot = -1;
     LiveItemSummary shopCompareEquipped{};
 

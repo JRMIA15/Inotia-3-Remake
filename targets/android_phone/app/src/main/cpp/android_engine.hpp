@@ -91,8 +91,10 @@ private:
     int safeL_ = 0, safeT_ = 0, safeR_ = 0, safeB_ = 0;
     float density_ = 2.0f;
     int viewportMode_ = 0; // 0=Wide Fill, 1=Classic 3:2 Fit
-    int ffSpeed_ = 1;
-    int activeSaveSlot_ = 0;
+    unsigned saveRevision_ = 0;
+    double quickDeadlineMs_ = 0;
+    int pendingQuickSlot_ = -1;
+    bool pendingLoad_ = false;
     std::array<bool, 4> slotExists_{};
     std::array<native::SaveSlotSummary, 4> saveSummaries_{};
     std::string toastText_;

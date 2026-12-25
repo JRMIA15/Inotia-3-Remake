@@ -17,13 +17,12 @@ inline uint32_t readU32LE(const uint8_t* p) {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-void replaceAll(std::string& s, const std::string& from, const std::string& to) {
-    if (from.empty()) return;
-    size_t pos = 0;
-    while ((pos = s.find(from, pos)) != std::string::npos) {
-        s.replace(pos, from.size(), to);
-        pos += to.size();
+std::string eventText(const GameDatabase& db, const EventCallbacks& cb, uint16_t id) {
+    if (cb.storyText) {
+        auto translated = cb.storyText(id);
+        if (!translated.empty()) return translated;
     }
+    return db.rawTextString(id);
 }
 
 } // namespace
@@ -43,6 +42,9 @@ void EventVm::reset() {
     selectedChoiceIdx = 0;
     speaker.clear();
     dialogText.clear();
+    dialogHighlight.clear();
+    pageSeconds = 0;
+    pageRevealed = false;
     choices.clear();
     choiceSlotIndices_.clear();
     pendingChoiceId_ = -1;
@@ -62,18 +64,82 @@ void EventVm::reset() {
     pendingRegId_ = 0;
 }
 
-void EventVm::queueDialogPages(const std::string& raw) {
+size_t EventVm::visibleDialogBytes() const {
+    if (!isDbEvent_ || isCenterNarration || pageRevealed) return dialogText.size();
+    constexpr float glyphsPerSecond = 45.0f; // Port pacing, unverified against original timing.
+    return std::min(dialogText.size(), static_cast<size_t>(pageSeconds * glyphsPerSecond));
+}
+
+void EventVm::showNextPage() {
+    dialogText = std::move(pendingPages_.front().text);
+    dialogHighlight = std::move(pendingPages_.front().highlight);
+    pendingPages_.erase(pendingPages_.begin());
+    pageSeconds = 0;
+    pageRevealed = false;
+}
+
+// Explicit page breaks and soft overflow both pause the same VM command.
+// Normalize before measuring so expanded ellipses and accents use renderer widths.
+void EventVm::queueDialogPages(const std::string& raw, int columns, int rows) {
     pendingPages_.clear();
-    size_t start = 0;
-    while (start <= raw.size()) {
-        size_t pos = raw.find("&P", start);
-        std::string page = (pos == std::string::npos) ? raw.substr(start) : raw.substr(start, pos - start);
-        replaceAll(page, "&N", "\n");
-        page = GameDatabase::cleanGameText(page);
-        if (!page.empty()) pendingPages_.push_back(std::move(page));
-        if (pos == std::string::npos) break;
-        start = pos + 2;
+    const std::string text = foldLatin1Utf8ToAscii(raw);
+    DialogPage block;
+    bool highlight = false;
+    auto flush = [&]() {
+        DialogPage page;
+        size_t pos = 0;
+        int lines = 0;
+        while (pos < block.text.size()) {
+            const size_t nl = block.text.find('\n', pos);
+            size_t end = std::min({block.text.size(), nl, pos + static_cast<size_t>(columns)});
+            if (end < block.text.size() && end != nl) {
+                const size_t space = block.text.rfind(' ', end);
+                if (space != std::string::npos && space > pos) end = space;
+            }
+            if (lines) {
+                page.text += '\n';
+                page.highlight += '\0';
+            }
+            page.text.append(block.text, pos, end - pos);
+            page.highlight.append(block.highlight, pos, end - pos);
+            pos = end;
+            if (pos == nl) ++pos;
+            while (pos < block.text.size() && block.text[pos] == ' ') ++pos;
+            if (++lines == rows || pos == block.text.size()) {
+                if (page.text.find_first_not_of(" \n") != std::string::npos)
+                    pendingPages_.push_back(std::move(page));
+                page = {};
+                lines = 0;
+            }
+        }
+        block = {};
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        char ch = text[i];
+        const char next = i + 1 < text.size() ? text[i + 1] : '\0';
+        // Two malformed tags in the shipped tables. Match the surrounding text
+        // rather than treating arbitrary ampersands or dollar signs as commands.
+        if (ch == '&' && text.compare(i, 7, "&She...") == 0) ch = ' ';
+        if (ch == '&' && text.compare(i, 13, "&ASelendryl$B") == 0) ch = '$';
+        if (ch == '$' && (next == 'A' || next == 'B')) {
+            highlight = next == 'A';
+            ++i;
+            continue;
+        }
+        if (ch == '&' && (next == 'P' || next == 'p')) {
+            flush();
+            ++i;
+            continue;
+        }
+        if (ch == '&' && (next == 'N' || next == 'n')) {
+            ch = '\n';
+            ++i;
+        }
+        if (ch == '\r') continue;
+        block.text += ch < ' ' && ch != '\n' ? ' ' : ch;
+        block.highlight += highlight ? '\1' : '\0';
     }
+    flush();
 }
 
 void EventVm::markActiveEventCompleteIfOnce() {
@@ -147,8 +213,17 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
         uint16_t cmdCnt = readU16LE(er + 5);
         if (condCnt == 0 || cmdCnt == 0) continue;
 
+        // Single-condition area and quest rows cannot answer a discrete
+        // NPC, combat or choice request. Skip before looking up quest state.
+        if (condCnt == 1 && condId < tCond->rowCount &&
+            (ctx.triggerReason == 1 || ctx.triggerReason == 4 ||
+             ctx.triggerReason == 6 || ctx.triggerReason == 7) &&
+            tCond->data[static_cast<size_t>(condId) * tCond->rowSize] < 3) continue;
+
         bool matched = true;
-        bool matchedNpc = false;
+        // A one-shot interaction must not be consumed by an unrelated area
+        // or quest event. Those are evaluated by the regular walk/load pass.
+        bool matchedTrigger = ctx.triggerReason == 0 || ctx.triggerReason == 5;
         for (uint8_t k = 0; k < condCnt; ++k) {
             uint32_t ci = static_cast<uint32_t>(condId) + k;
             if (ci >= tCond->rowCount) { matched = false; break; }
@@ -181,13 +256,14 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
                     matched = false;
                     break;
                 }
-                matchedNpc = true;
+                matchedTrigger = true;
             } else if (type == 4) {
                 if (ctx.triggerReason != 6 || ctx.objectType != sub ||
                     ctx.objectId != static_cast<uint16_t>(param32)) {
                     matched = false;
                     break;
                 }
+                matchedTrigger = true;
             } else if (type == 5) {
                 if (!ctx.isNewGame) { matched = false; break; }
             } else if (type == 6) {
@@ -196,6 +272,7 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
                     matched = false;
                     break;
                 }
+                matchedTrigger = true;
             } else if (type == 7) {
                 if (ctx.triggerReason != 5) { matched = false; break; }
             } else if (type == 8) {
@@ -205,13 +282,13 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
                     matched = false;
                     break;
                 }
+                matchedTrigger = true;
             } else {
                 matched = false;
                 break;
             }
         }
-        // A talk request must match the selected NPC, even inside a repeatable area.
-        if (matched && (ctx.triggerReason != 1 || matchedNpc)) {
+        if (matched && matchedTrigger) {
             if ((er[7] & 0x04u) != 0u && ctx.triggerReason == 0) {
                 // Re-evaluate flags before suppressing repeat dialogue. An unchanged
                 // barrier still consumes the tile so a portal cannot bypass it.
@@ -232,8 +309,36 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
     return false;
 }
 
+// Existing saves retain completed event IDs, but not map visibility overrides.
+// In the shipped scripts the hide/reveal pairs are ordered by event ID.
+// Rebuild only these two commands, never replay dialogue, rewards or warps.
+void EventVm::restoreActorVisibility(const GameDatabase& db, std::unordered_set<uint64_t>& hidden) const {
+    hidden.clear();
+    const auto* info = db.table(TableId::EVTINFOBASE);
+    const auto* cmds = db.table(TableId::EVENTDATABASE);
+    if (!info || info->rowSize < 8 || !cmds || cmds->rowSize < 10) return;
+    for (uint32_t i = 0; i < info->rowCount; ++i) {
+        if (!completedEvents.count(static_cast<uint16_t>(i))) continue;
+        const auto* row = info->data.data() + i * info->rowSize;
+        const uint32_t start = readU16LE(row + 3);
+        const uint32_t end = start + readU16LE(row + 5);
+        if (end > cmds->rowCount) continue;
+        for (uint32_t j = start; j < end; ++j) {
+            const auto* op = cmds->data.data() + j * cmds->rowSize;
+            if (op[0] != 38 && op[0] != 39) continue;
+            const uint64_t key = (static_cast<uint64_t>(readU16LE(op + 4)) << 32)
+                               | (static_cast<uint64_t>(op[1]) << 16) | readU16LE(op + 2);
+            if (op[0] == 38) hidden.insert(key);
+            else hidden.erase(key);
+        }
+    }
+}
+
 void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, bool skipDialogs) {
     dialogText.clear();
+    dialogHighlight.clear();
+    pageSeconds = 0;
+    pageRevealed = false;
     speaker.clear();
     activePortraitIdx = -1;
     const GameTable* tCmd = db.table(TableId::EVENTDATABASE);
@@ -259,7 +364,9 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
         int ty = static_cast<int>(param32 & 0xffu);
 
         // 1:1 with EVTSYSTEM_Process @0x87e4e: respect EVTCMDBASE when skipping
-        if (skipDialogs && tCmdMeta && op < tCmdMeta->rowCount && tCmdMeta->rowSize >= 1) {
+        // Events 59, 284 and 293 are skippable but branch via mandatory
+        // choices. In particular event 284's selection starts quests 208-211.
+        if (skipDialogs && op != 52 && tCmdMeta && op < tCmdMeta->rowCount && tCmdMeta->rowSize >= 1) {
             uint8_t mode = tCmdMeta->data[static_cast<size_t>(op) * tCmdMeta->rowSize];
             if ((mode & 2u) != 0u && (mode & 1u) == 0u) {
                 continue;
@@ -276,32 +383,30 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             activeSpeakerType = opHi;
             activeSpeakerId = a;
             activeDialogEmotion = static_cast<int>(param32 & 0x03u);
-            if (opHi == 0) {
+            const bool lasiel = opHi == 0 && cb.isPrologueActive && cb.isPrologueActive();
+            if (lasiel) {
+                activeSpeakerType = 2;
+                activeSpeakerId = 283;
+            }
+            if (opHi == 0 && !lasiel) {
+                activeSpeakerId = 0;
                 speaker = cb.getHeroName ? cb.getHeroName() : "Lucio";
-                if (cb.isPrologueActive && cb.isPrologueActive()) {
-                    activePortraitIdx = db.portraitIconForChar(2, 283, 0);
-                } else {
-                    activePortraitIdx = db.portraitIconForChar(0, 0, cb.getHeroClassId ? cb.getHeroClassId() : 1);
-                }
-            } else if (opHi == 2 && a == 283) {
-                speaker = (activeEventId <= 6) ? "Lasiel" : (cb.getHeroName ? cb.getHeroName() : "Lucio");
-                activePortraitIdx = db.portraitIconForChar(2, 283, 0);
-            } else if (opHi == 2) {
-                speaker = db.npcName(a);
-                if (speaker.empty()) speaker = "Villager";
-                activePortraitIdx = db.portraitIconForChar(opHi, a, -1);
-            } else if (opHi == 1) {
-                speaker = db.monsterName(a);
-                if (speaker.empty()) speaker = "Monster";
-                activePortraitIdx = db.portraitIconForChar(opHi, a, -1);
+                activePortraitIdx = db.portraitIconForChar(0, 0);
+            } else if (activeSpeakerType == 2 || activeSpeakerType == 1) {
+                const bool npc = activeSpeakerType == 2;
+                const uint16_t id = activeSpeakerId;
+                const auto* names = db.table(npc ? TableId::NPCINFOBASE : TableId::MONDATABASE);
+                if (names && names->rowSize >= 2 && id < names->rowCount)
+                    speaker = eventText(db, cb, readU16LE(&names->data[size_t(id) * names->rowSize]));
+                if (speaker.empty()) speaker = npc ? (id == 283 ? "Lasiel" : "Villager") : "Monster";
+                activePortraitIdx = db.portraitIconForChar(activeSpeakerType, id);
             } else {
                 speaker.clear();
                 activePortraitIdx = -1;
             }
-            queueDialogPages(db.rawTextString(seq));
+            queueDialogPages(eventText(db, cb, seq), std::clamp((cb.dialogWidth - 68) / 6, 16, 42), 4);
             if (!pendingPages_.empty()) {
-                dialogText = pendingPages_.front();
-                pendingPages_.erase(pendingPages_.begin());
+                showNextPage();
                 active = true;
                 return;
             }
@@ -314,6 +419,12 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                     return;
                 }
             }
+        } else if ((op == 6 || op == 8) && !skipDialogs && cb.onPanCamera) {
+            // EVTSYSTEM_Process 0x8836e dispatches MAP_MoveFocus for 6/8.
+            if (cb.onPanCamera(op == 6 ? tx : opHi, ty, op == 8, a)) {
+                waitingForMove = true;
+                return;
+            }
         } else if (op == 4 || op == 7 || op == 8) {
             if (cb.onFocusActor) cb.onFocusActor(opHi, a);
         } else if (op == 5 || op == 6 || op == 73) {
@@ -323,6 +434,20 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             else if (cb.onQuestOp) cb.onQuestOp(a, opHi >= 2);
         } else if (op == 10) {
             if (cb.onLoadMap) cb.onLoadMap(static_cast<int>(a));
+            // Some scripts load, wait, then place the hero. Prime the new map
+            // before that wait without consuming commands or crossing a scene cut.
+            if (cb.onMoveHero && !skipDialogs) {
+                bool wait = false;
+                for (auto j = cmdCur_; j < limit; ++j) {
+                    const auto* next = tCmd->data.data() + static_cast<size_t>(j) * tCmd->rowSize;
+                    if (next[0] == 14) wait = true;
+                    else if (next[0] == 0 || next[0] == 41) {
+                        if (next[1] != 0) continue;
+                        if (wait) cb.onMoveHero(next[5], next[4]);
+                        break;
+                    } else if (next[0] != 55 && next[0] != 54) break;
+                }
+            }
         } else if (op == 11 || op == 12 || op == 13 || op == 46) {
             if (cb.onFade) cb.onFade(op == 11 || op == 13 || op == 46);
         } else if (op == 14) {
@@ -381,6 +506,8 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             if (cb.onCameraShake) cb.onCameraShake(static_cast<int>(param32));
         } else if (op == 38) {
             if (cb.onHideMapActor) cb.onHideMapActor(opHi, a, static_cast<int>(param32));
+        } else if (op == 39) {
+            if (cb.onShowMapActor) cb.onShowMapActor(opHi, a, static_cast<int>(param32));
         } else if (op == 44) {
             markActiveEventCompleteIfOnce();
             triggerEventById(a, db, cb);
@@ -392,10 +519,9 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             activeSpeakerType = 255;
             activeSpeakerId = 0;
             activeDialogEmotion = 0;
-            queueDialogPages(db.rawTextString(seq));
+            queueDialogPages(eventText(db, cb, seq), std::clamp((cb.dialogWidth - 48) / 6, 16, 60), 6);
             if (!pendingPages_.empty()) {
-                dialogText = pendingPages_.front();
-                pendingPages_.erase(pendingPages_.begin());
+                showNextPage();
                 active = true;
                 return;
             }
@@ -405,7 +531,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             if (cb.onMapEffect) cb.onMapEffect(1);
         } else if (op == 51) {
             if (cb.onMapEffect) cb.onMapEffect(0);
-        } else if (op == 52 && !skipDialogs) {
+        } else if (op == 52) {
             choices.clear();
             choiceSlotIndices_.clear();
             activeChoiceId = static_cast<int>(opHi);
@@ -415,7 +541,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                 for (int i = 0; i < 5; ++i) {
                     uint16_t tid = readU16LE(cr + static_cast<size_t>(i) * 2u);
                     if (tid == 0) continue;
-                    std::string label = db.textString(tid);
+                    std::string label = GameDatabase::cleanGameText(eventText(db, cb, tid));
                     if (!label.empty()) {
                         choices.push_back(std::move(label));
                         choiceSlotIndices_.push_back(i);
@@ -462,7 +588,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             if (cb.onPartyFullHeal) cb.onPartyFullHeal();
         } else if (op == 70 || op == 71) {
             if (cb.onWeatherOp) cb.onWeatherOp(op == 70 ? static_cast<int>(a) : 0);
-        } else if (op == 20 || op == 29 || op == 39 || op == 59 || op == 60 || op == 74 || op == 75) {
+        } else if (op == 20 || op == 29 || op == 59 || op == 60 || op == 74 || op == 75) {
             // Explicitly accounted safe no-op / legacy mobile-only opcodes
         }
     }
@@ -508,6 +634,9 @@ void EventVm::startCutscene(const std::string& who, const std::string& text, boo
     activeDialogEmotion = 0;
     speaker = who;
     dialogText = text;
+    dialogHighlight.clear();
+    pageSeconds = 0;
+    pageRevealed = true;
     pendingPages_.clear();
     choices.clear();
     choiceSlotIndices_.clear();
@@ -533,8 +662,7 @@ void EventVm::advanceDialog(const GameDatabase& db, const EventCallbacks& cb) {
         return;
     }
     if (!pendingPages_.empty()) {
-        dialogText = pendingPages_.front();
-        pendingPages_.erase(pendingPages_.begin());
+        showNextPage();
         return;
     }
     if (cmdCur_ < cmdEnd_) {
@@ -586,7 +714,7 @@ void EventVm::selectChoice(int choiceIdx, const GameDatabase& db, const EventCal
 }
 
 void EventVm::skipIfAllowed(const GameDatabase& db, const EventCallbacks& cb) {
-    if (!active || !skippable) return;
+    if (!active || !skippable || (isDbEvent_ && !choices.empty())) return;
     pendingPages_.clear();
     choices.clear();
     choiceSlotIndices_.clear();

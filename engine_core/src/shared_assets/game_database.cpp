@@ -172,7 +172,24 @@ void GameDatabase::rebuildTextCaches() {
             sk.trainId = static_cast<int8_t>(r);
             sk.isPassive = (trainCategory != 0 || actType == 0);
             sk.iconId = (slotInClass < 16) ? static_cast<uint16_t>((cls << 4) | (slotInClass & 0x0Fu)) : 0u;
-            sk.name = foldLatin1Utf8ToAscii(textEn_.get(readU16LE(ar)));
+            const uint16_t nameId = readU16LE(ar);
+            sk.name = foldLatin1Utf8ToAscii(textEn_.get(nameId));
+            // MemoryText EN/FR: each skill has four entries starting with its description.
+            // Use name order. Sniping and Ice Sniping have reversed atlas positions.
+            if (nameId >= 1258 && nameId < 1258 + 96) {
+                sk.description = foldLatin1Utf8ToAscii(textEn_.get(1441 + 4 * (nameId - 1258)));
+                auto replaceAll = [&](const std::string& key, const std::string& value) {
+                    auto& body = sk.description;
+                    for (size_t at = 0; (at = body.find(key, at)) != std::string::npos; at += value.size())
+                        body.replace(at, key.size(), value);
+                };
+                sk.variableEffect = sk.description.find("%d") != std::string::npos;
+                replaceAll("$S", "");
+                replaceAll("$B", "");
+                replaceAll("%%", "%");
+                replaceAll("%d", "N");
+                replaceAll("detectionand", "detection and");
+            }
             uint16_t rawCd = (tAct->rowSize >= 16) ? readU16LE(ar + 14) : 0;
             sk.cooldownSec = sk.isPassive ? 0.0f : (rawCd > 0 ? std::max(0.5f, static_cast<float>(rawCd)) : 3.0f);
             sk.mpCost = sk.isPassive ? 0 : evalActManaCost(actId, 1);
@@ -626,6 +643,13 @@ QuestMetaInfo GameDatabase::questMeta(uint16_t questId) const {
     uint8_t compCount = std::min<uint8_t>(row[25], 4u);
     if (compCount > 0u) {
         if (const GameTable* tComp = table(TableId::QUESTCOMPLETEBASE); tComp && tComp->rowSize >= 4) {
+            // Shipped Q311 points one past T64. Its summary matches Q310:
+            // 20 Condensed Power Crystals. Never override a valid replacement row.
+            if (questId == 311 && compStart == 371 && tComp->rowCount == 371 &&
+                compCount == 1 && meta.completeType == 1) {
+                const auto* last = tComp->data.data() + 370 * tComp->rowSize;
+                if (readU16LE(last) == 1064 && readU16LE(last + 2) == 20) --compStart;
+            }
             for (uint8_t j = 0; j < compCount; ++j) {
                 uint32_t idx = static_cast<uint32_t>(compStart) + j;
                 if (idx >= tComp->rowCount) break;
@@ -633,6 +657,7 @@ QuestMetaInfo GameDatabase::questMeta(uint16_t questId) const {
                 QuestObjectiveDef obj;
                 obj.targetId = readU16LE(crow + 0);
                 obj.requiredCount = readU16LE(crow + 2);
+                if (tComp->rowSize >= 6) obj.completionEventId = readI16LE(crow + 4);
                 meta.objectives.push_back(obj);
             }
         }
@@ -653,23 +678,25 @@ bool GameDatabase::isQuestReadyToBegin(uint16_t questId,
     if (!tInfo || questId >= tInfo->rowCount || tInfo->rowSize < 26) return false;
     const uint8_t* row = &tInfo->data[static_cast<size_t>(questId) * tInfo->rowSize];
     const uint8_t completeType = row[12];
-    const uint8_t flags = row[13];
     if (completeType == 6u) return false;
-    if ((flags & 0x20u) != 0u) return false;
+    // Offline build: no completion callback for currency exchange, arena,
+    // siege or app review. Filter offers/badges only, never mutate old saves.
+    if (completeType == 7u && (questId == 284 || questId == 286 ||
+                              questId == 287 || questId == 297)) return false;
     if (getQuestState(questId) != 0u) return false;
 
     const uint16_t linkStart = readU16LE(row + 20);
     const uint8_t linkCount = row[22];
     if (linkCount > 0u) {
         const GameTable* tLink = table(TableId::QUESTLINKBASE);
-        if (tLink && tLink->rowSize >= 5) {
+        if (!tLink || tLink->rowSize < 5 || linkStart + linkCount > tLink->rowCount) return false;
+        {
             for (uint8_t k = 0; k < linkCount; ++k) {
                 const uint32_t idx = static_cast<uint32_t>(linkStart) + k;
-                if (idx >= tLink->rowCount) break;
                 const uint8_t* lr = &tLink->data[static_cast<size_t>(idx) * tLink->rowSize];
                 const uint16_t reqQ = readU16LE(lr + 2);
                 const uint8_t reqMin = lr[4];
-                if (getQuestState(reqQ) < reqMin) return false;
+                if (reqQ >= tInfo->rowCount || getQuestState(reqQ) < reqMin) return false;
             }
         }
     }
@@ -1440,13 +1467,17 @@ NpcAbilityData GameDatabase::npcAbilityData(uint16_t npcId) const {
             else if (sub == 2) out.vit = val;
             else if (sub == 3) out.intel = val;
             else if (sub == 4) out.men = val;
+            else if (sub == 5) out.luk = val;
         } else if (type == 2) {
             if (sub < 8) out.equipSlots[sub] = val;
             if (sub == 0) out.headId = val;
             else if (sub == 4) out.armorId = val;
             else if (sub == 6) out.weaponId = val;
             else if (sub == 7) out.offhandId = val;
-        } else if (type == 3 && val > 0) {
+        } else if (type == 3) {
+            // CHARSYSTEM_ApplyNPCInfo opens the slot even if the action isn't learned.
+            out.openSkills.push_back(sub);
+            if (!val) continue;
             out.skills.emplace_back(static_cast<uint16_t>(sub), static_cast<uint8_t>(std::min<uint16_t>(val, 255)));
         }
     }

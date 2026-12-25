@@ -147,7 +147,7 @@ void AndroidHud::recomputeLayout(int viewportMode) {
     // Cutscene controls
     const float cw = std::clamp(112.0f * dp, 124.0f, 210.0f);
     const float ch = std::max(minTap, 46.0f * dp);
-    btnNext_ = {sr - cw, sb - ch, cw, ch};
+    btnNext_ = {sl, st, cw, ch};
     btnSkip_ = {sr - cw, st, cw, ch * 0.9f};
 }
 
@@ -182,6 +182,8 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
                 closeModal();
                 return out;
             }
+            const int previousDelete = deleteConfirmSlot_;
+            cancelDelete();
             if (modal_ == AndroidModal::System) {
                 float y = my + 78.0f;
                 const float btnW = (mw - 64.0f) * 0.25f;
@@ -199,8 +201,11 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
                 if (RectF{mx + 28.0f + actW, y, actW, 50.0f}.contains(px, py)) { out.loadSlot = activeSlot_; deleteConfirmSlot_ = -1; return out; }
                 if (RectF{mx + 36.0f + actW * 2.0f, y, actW, 50.0f}.contains(px, py)) {
                     if (slotExists[static_cast<size_t>(activeSlot_)]) {
-                        if (deleteConfirmSlot_ == activeSlot_) { out.deleteSlot = activeSlot_; deleteConfirmSlot_ = -1; }
-                        else deleteConfirmSlot_ = activeSlot_;
+                        if (previousDelete == activeSlot_) out.deleteSlot = activeSlot_;
+                        else {
+                            deleteConfirmSlot_ = activeSlot_;
+                            deleteDeadlineMs_ = inputTimeMs_ + 3000.0;
+                        }
                     }
                     return out;
                 }
@@ -308,9 +313,12 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
                 deleteConfirmSlot_ = -1;
                 return out;
             }
-            if (inCutscene) {
-                if (btnNext_.contains(px, py)) { out.advanceDialog = true; return out; }
-                if (btnSkip_.contains(px, py) && snap.cutsceneSkippable) { out.skipCutscene = true; return out; }
+            if (inCutscene && snap.choices.empty()) {
+                if (!snap.dialogText.empty() && btnNext_.contains(px, py)) { out.advanceDialog = true; return out; }
+                if (btnSkip_.contains(px, py)) {
+                    out.skipCutscene = snap.cutsceneSkippable;
+                    return out;
+                }
             }
         }
     }
@@ -486,23 +494,44 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
         }
     } else {
         // Non-gameplay screens: discreet non-overlapping corner triggers
-        drawBtn(btnMenuSys_, "SYS");
-        if (inCutscene) {
-            drawBtn(btnNext_, "NEXT", true);
+        if (snap.mode == native::AppMode::Title) drawBtn(btnMenuSys_, "SYS");
+        if (inCutscene && snap.choices.empty()) {
+            if (!snap.dialogText.empty()) drawBtn(btnNext_, "NEXT", true);
             r.drawBevelPanel(btnSkip_.x, btnSkip_.y, btnSkip_.w, btnSkip_.h,
                              snap.cutsceneSkippable ? kElevated : kSurface,
                              snap.cutsceneSkippable ? kBorder : kMuted, 1.5f);
             r.drawTextCentered(btnSkip_.cx(), btnSkip_.cy() - 4.0f * static_cast<float>(tsSm), tsSm,
                                snap.cutsceneSkippable ? "SKIP" : "LOCKED",
                                snap.cutsceneSkippable ? kText : kMuted);
-        } else if (snap.mode != native::AppMode::Title && snap.mode != native::AppMode::GameOver) {
-            r.drawCircle(btnBack_.cx(), btnBack_.cy(), btnBack_.w * 0.5f, kElevated, 24);
-            r.drawRing(btnBack_.cx(), btnBack_.cy(), btnBack_.w * 0.5f - 2.0f, btnBack_.w * 0.5f, kBorder, 24);
-            r.drawTextCentered(btnBack_.cx(), btnBack_.cy() - 4.0f * static_cast<float>(tsSm), tsSm, "B", kText);
         }
     }
 
-    if (modal_ == AndroidModal::System) {
+    if (modal_ == AndroidModal::Help) {
+        const float mw = std::min(screenW_ * 0.86f, 940.0f);
+        const float mh = std::min(screenH_ * 0.84f, 580.0f);
+        const float mx = (screenW_ - mw) * 0.5f, my = (screenH_ - mh) * 0.5f;
+        r.drawRect(0, 0, screenW_, screenH_, {0, 0, 0, 165});
+        r.drawBevelPanel(mx, my, mw, mh, kSurface, kAccent, 2.5f);
+        r.drawText(mx + 20, my + 24, tsSm, "PAUSE HELP", kAccent);
+        r.drawBevelPanel(mx + mw - 122, my + 12, 108, 48, kElevated, kBorder, 1.5f);
+        r.drawTextCentered(mx + mw - 68, my + 28, tsSm, "CLOSE", kText);
+        const char* lines[] = {
+            "Tap a portrait to inspect a hero.",
+            "Status: tap + to spend one point.",
+            "Equip: select an item, then USE / EQ.",
+            "Drop: choose a quantity, then confirm.",
+            "Skills: select a skill to learn or upgrade.",
+            "Tap a learned leader skill to set a slot.",
+            "Party: tap a living member to lead.",
+            "System: use the arrows to pick a save slot."
+        };
+        const float step = (mh - 76) / 8;
+        int size = ts;
+        for (const auto* line : lines)
+            while (size > 1 && (r.measureText(line, size) > mw - 32 || size * 10 > step)) --size;
+        for (int i = 0; i < 8; ++i)
+            r.drawText(mx + 16, my + 68 + i * step, size, lines[i], kText);
+    } else if (modal_ == AndroidModal::System) {
         renderSystemModal(r, ffSpeed, viewportMode, snap.languageId, activeSlot, slotExists, saveSummaries);
     } else if (modal_ == AndroidModal::Quest) {
         renderQuestModal(r, snap);

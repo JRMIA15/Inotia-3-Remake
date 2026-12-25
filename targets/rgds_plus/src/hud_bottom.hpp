@@ -80,10 +80,14 @@ struct BottomHudAction {
     bool worldWarp = false;
     bool gameOverTitle = false;
     bool gameOverResurrect = false;
+    int selectStat = -1;
+    bool spendStat = false;
     bool menuConfirm = false;
     int learnSkillActId = -1;
     int toggleSkillPane = -1;
     int swapReserveSlot = -1;
+    int focusReserveRow = -1;
+    bool toggleReserveTarget = false;
 };
 
 /// 1024x768 Bottom Touchscreen: Command Deck, Cutscene Deck, and Pause/Menu Deck (zero mirroring).
@@ -98,7 +102,8 @@ public:
                                 int activeSaveSlot = 0,
                                 const std::array<bool, 4>& slotExists = {},
                                 const LivePartyState* party = nullptr,
-                                int pauseTabIdx = -1);
+                                int pauseTabIdx = -1, bool confirmation = false,
+                                const GameUiSnapshot* ui = nullptr);
 
     /// Updates transient pressed flash and critical HP blink phase; returns true when redraw needed.
     bool tickVisualState(uint32_t nowMs, const LivePartyState& party);
@@ -121,7 +126,11 @@ public:
 
     bool isBindMode() const { return bindMode_; }
     int bindTarget() const { return bindTarget_; }
-    void syncPauseSkill(int pane, int index) { skillPane_ = pane; selectedSkillIdx_ = index; }
+    void syncPauseSkill(int pane, int index, int focus) {
+        skillPane_ = pane;
+        selectedSkillIdx_ = index;
+        focusedSkillIdx_ = focus;
+    }
     int selectedSkillIdx() const { return selectedSkillIdx_; }
     int selectedQuestIdx() const { return selectedQuestIdx_; }
     int questScrollLine() const { return questScrollLine_; }
@@ -132,8 +141,15 @@ public:
     int selectedEquipSlot() const { return selectedEquipSlot_; }
     int skillPane() const { return skillPane_; }
     int worldListScroll() const { return worldListScroll_; }
-    int mercSwapTargetSlot() const { return mercSwapTargetSlot_; }
+    void syncReserve(int target, int focus, bool hasSecondPage) {
+        mercSwapTargetSlot_ = target;
+        reserveFocus_ = focus;
+        if (!hasSecondPage) reservePage_ = 0;
+        else if (focus >= 0) reservePage_ = focus / 8;
+    }
+    int reservePage() const { return reservePage_; }
     int pressedId() const { return pressedId_; }
+    void cancelDelete() { deleteConfirmSlot_ = -1; }
     int deleteConfirmSlot() const { return deleteConfirmSlot_; }
     bool critBlinkOn() const { return critBlinkOn_; }
     BottomOverlayView overlayView() const { return overlayView_; }
@@ -157,6 +173,7 @@ private:
     BottomOverlayView overlayView_ = BottomOverlayView::None;
     int bindTarget_ = 0; // 0=X, 1=Y, 2=R2
     int selectedSkillIdx_ = -1;
+    int focusedSkillIdx_ = -1;
     int selectedQuestIdx_ = 0;
     int questScrollLine_ = 0;
     int questListScroll_ = 0;
@@ -165,6 +182,8 @@ private:
     int selectedEquipSlot_ = 0;
     int skillPane_ = 0; // 0=Active, 1=Passive
     int worldListScroll_ = 0;
+    int reservePage_ = 0;
+    int reserveFocus_ = -1;
     int mercSwapTargetSlot_ = 1; // 1=Slot 2, 2=Slot 3
     mutable int cachedQuestMaxScroll_ = 0;
     int deleteConfirmSlot_ = -1;
