@@ -66,8 +66,8 @@ void AndroidRender2D::drawBorder(const native::Rect& dst, float t, native::Color
 }
 
 void AndroidRender2D::drawText(float x, float y, int scale, const std::string& text, native::Color c) {
-    int s = std::max(1, static_cast<int>(scale * std::max(1.0f, sy_ * 0.6f)));
-    r_.drawText(ox_ + x * sx_, oy_ + y * sy_, s, text, {c.r, c.g, c.b, c.a});
+    const float sc = static_cast<float>(std::max(1, scale));
+    r_.drawTextScaled(ox_ + x * sx_, oy_ + y * sy_, sc * sx_, sc * sy_, text, {c.r, c.g, c.b, c.a});
 }
 
 void AndroidRender2D::setClip(const native::Rect& clip) {

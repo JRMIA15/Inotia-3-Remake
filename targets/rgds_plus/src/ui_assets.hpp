@@ -1,10 +1,14 @@
 #pragma once
 
 #include <SDL.h>
+#include <array>
 #include <cstdint>
 #include <string>
 
 namespace inotia3 {
+namespace native { class SpritePack; }
+
+enum class Ornament { Wood, Stone, Light, Dark, Pile, Gear, Speech, Coin, TL, BL, TR, BR, GearSlot, GearFocus, BagActive, Bag, QuestBag, Bar, BarFocus, Empty0, Empty1, Empty2, Empty3, Empty4, Empty5, Empty6, Empty7, Signpost, Question, Exclamation, Count };
 
 /// Decodes original PNG icon & portrait sheets once and creates per-renderer SDL textures.
 class UiAssets {
@@ -12,6 +16,9 @@ public:
     ~UiAssets() { shutdown(); }
 
     bool init(const std::string& resDir, SDL_Renderer* botRen);
+    void cacheGrimoire(const native::SpritePack& pack);
+    bool drawOrnament(SDL_Renderer* ren, Ornament id, const SDL_Rect& dst) const;
+    bool drawBust(SDL_Renderer* ren, int index, const SDL_Rect& dst) const;
     void shutdown();
 
     bool drawSkillIconByIndex(SDL_Renderer* ren, int iconIdx,
@@ -27,6 +34,8 @@ public:
     bool hasWorldMap() const { return botWorldMap_ != nullptr; }
 
 private:
+    std::array<SDL_Texture*, static_cast<size_t>(Ornament::Count)> ornaments_{};
+    std::array<SDL_Texture*, 20> busts_{};
     SDL_Renderer* botRen_ = nullptr;
     SDL_Texture* botSkill_ = nullptr;
     SDL_Texture* botItem1_ = nullptr;

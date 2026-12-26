@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 namespace inotia3 {
 
@@ -45,9 +46,9 @@ constexpr int kPressIdMenuCharBase = 190;
 constexpr int kPressIdCutNext = 120;
 constexpr int kPressIdCutSkip = 121;
 constexpr int kPressIdCutSpeed = 122;
-constexpr int kPressIdCutSave = 124;
-constexpr int kPressIdCutLoad = 125;
-constexpr int kPressIdCutDel = 126;
+constexpr int kPressIdQuickSave = 124;
+constexpr int kPressIdQuickLoad = 125;
+constexpr int kPressIdQuickDel = 126;
 
 constexpr int kPressIdMap = 10;
 constexpr int kPressIdMenu = 11;
@@ -85,6 +86,17 @@ constexpr int kPressIdSysGfxBase = 310;
 constexpr int kPressIdSysSaveSlotBase = 320;
 constexpr int kPressIdPartyRowBase = 330;
 
+// Bounds are local to the 1024x768 touch panel. Only rendering adds oy.
+SDL_Rect newGameRect(int oy) { return {30,oy+148,964,104}; }
+SDL_Rect tomeRect(int i, int oy) { return {30+244*i,oy+308,232,232}; }
+SDL_Rect preferenceRect(int i, int oy) { return {30+490*i,oy+678,474,64}; }
+SDL_Rect classCardRect(int i, int oy) { return {28+492*(i%2),oy+106+191*(i/2),476,177}; }
+SDL_Rect classBackRect(int oy) { return {28,oy+682,220,64}; }
+SDL_Rect classStartRect(int oy) { return {264,oy+682,732,64}; }
+SDL_Rect nextRect(int oy) { return {30,oy+584,568,80}; }
+SDL_Rect skipRect(int oy) { return {614,oy+584,380,80}; }
+SDL_Rect speedRect(int oy) { return {202,oy+684,368,56}; }
+
 SDL_Rect pauseDockSlotRect(int idx, int oy) {
     return {268 + idx * 64, oy + 689, 58, 70};
 }
@@ -92,6 +104,25 @@ SDL_Rect pauseDockSlotRect(int idx, int oy) {
 SDL_Rect menuTabRect(int idx, int oy) {
     return {24 + idx * 136, oy + 16, 128, 58};
 }
+
+SDL_Rect gearRow(int i,int oy) { return {36,oy+156+i*62,456,56}; }
+SDL_Rect bagTab(int i,int oy) { return {530+i*93,oy+602,88,54}; }
+SDL_Rect partyCard(int i,int oy) { return {24+i*328,oy+88,320,166}; }
+SDL_Rect partyAiBox(int i,int oy) { return {36+i*328,oy+207,90,36}; }
+SDL_Rect reservePageBox(int oy) { return {616,oy+279,140,46}; }
+SDL_Rect reserveTargetBox(int oy) { return {768,oy+279,210,46}; }
+SDL_Rect reserveCard(int i,int oy) { return {46+236*(i%4),oy+345+143*(i/4),224,132}; }
+SDL_Rect journalTabBox(int i,int oy) { return {82+i*229,oy+89,220,58}; }
+SDL_Rect journalStep(int i,int oy) { return {734+i*135,oy+89,128,58}; }
+SDL_Rect journalArrow(int i,int oy) { return {890,oy+454+i*60,66,52}; }
+SDL_Rect journalButton(bool detail,int oy) { return {detail?24:232,oy+688,detail?976:768,66}; }
+SDL_Rect journalBack(int oy) { return {24,oy+688,196,66}; }
+SDL_Rect shopAction(int i,int oy) { return {28+324*i,oy+648,i==2?320:308,92}; }
+SDL_Rect shopTabRect(int t,int oy,bool storage) {
+    const int w=storage?476:312;
+    return {28+t*(w+16),oy+108,w,64};
+}
+SDL_Rect gearAction(int i,int oy) { return {24+330*i,oy+690,316,64}; }
 
 SDL_Rect statRowRect(int index, int oy) {
     return {44, oy + 362 + index * 52, 440, 44};
@@ -107,21 +138,15 @@ SDL_Rect menuPartySwitchRect(int idx, int oy) {
 }
 
 SDL_Rect learnedSkillRect(int idx, int oy) {
-    int col = idx % 4;
-    int row = idx / 4;
-    return {36 + col * 128, oy + 152 + row * 252, 120, 240};
+    return {28+488*(idx%2),oy+248+72*(idx/2),480,68};
 }
-
-SDL_Rect skillUpgradeRect(int idx, int oy) {
-    const auto card = learnedSkillRect(idx, oy);
-    return {card.x + 4, card.y + 166, card.w - 8, 64};
+SDL_Rect skillUpgradeRect(int idx,int oy) {
+    const auto b=learnedSkillRect(idx,oy);
+    return {b.x+334,b.y+6,140,56};
 }
-
-SDL_Rect menuSkillSlotRect(int idx, int oy) {
-    int col = idx % 3;
-    int row = idx / 3;
-    return {590 + col * 132, oy + 144 + row * 228, 122, 218};
-}
+SDL_Rect menuSkillSlotRect(int idx,int oy) { return {30+162*idx,oy+554,154,114}; }
+SDL_Rect skillGroupRect(int pane,int oy) { return {560+150*pane,oy+96,142,38}; }
+SDL_Rect skillPageRect(int oy) { return {872,oy+96,116,36}; }
 
 void drawWrappedLabelCentered(SDL_Renderer* ren, int cx, int y, size_t maxCharsPerLine,
                               const std::string& text, uint8_t r, uint8_t g, uint8_t b, int scale = 1) {
@@ -152,7 +177,7 @@ void drawWrappedLabelCentered(SDL_Renderer* ren, int cx, int y, size_t maxCharsP
     }
 }
 
-SDL_Rect cutsceneSlotRect(int idx, int oy) {
+SDL_Rect menuQuickSlotRect(int idx, int oy) {
     return {520 + idx * 116, oy + 392, 108, 44};
 }
 
@@ -202,7 +227,8 @@ void drawSlotPill(SDL_Renderer* ren, const SDL_Rect& r, int idx, bool selected,
                            selected ? kColGoldHi.b : 74, 255);
     SDL_RenderDrawRect(ren, &r);
     char tag[16];
-    std::snprintf(tag, sizeof(tag), "S%d", std::clamp(idx, 0, 99) + 1);
+    if (idx == 3) std::snprintf(tag, sizeof(tag), "AUTO");
+    else std::snprintf(tag, sizeof(tag), "S%d", std::clamp(idx, 0, 99) + 1);
     BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + std::max(4, (r.h - 16) / 2 - 3),
                                      2, tag,
                                      selected ? kColGoldHi.r : kColText.r,
@@ -627,6 +653,140 @@ void drawKeycapTag(SDL_Renderer* ren, int rightX, int y, const char* tag) {
     BitmapText::drawShadowed(ren, cap.x + 6, cap.y + 5, 2, tag, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 }
 
+namespace deck {
+constexpr RgbaColor bg{18,14,11,255}, rail{26,20,16,255}, channel{20,16,13,255};
+constexpr RgbaColor brass{141,117,86,255}, gold{242,194,88,255}, accent{229,169,60,255};
+constexpr RgbaColor muted{203,185,155,255}, focus{45,212,191,255}, onGold{20,17,15,255};
+constexpr RgbaColor paper{239,225,196,255}, bronze{92,52,16,255};
+constexpr RgbaColor edge{122,99,71,255};
+
+SDL_Rect inner(SDL_Rect b, int n) { return {b.x+n,b.y+n,b.w-2*n,b.h-2*n}; }
+
+struct Paint {
+    SDL_Renderer* ren;
+    const UiAssets* assets;
+    std::string& buffer;
+
+    void fill(SDL_Rect b, RgbaColor c) const {
+        SDL_SetRenderDrawColor(ren,c.r,c.g,c.b,c.a);
+        SDL_RenderFillRect(ren,&b);
+    }
+    void rim(SDL_Rect b, RgbaColor c, int width = 1) const {
+        SDL_SetRenderDrawColor(ren,c.r,c.g,c.b,c.a);
+        for (int i = 0; i < width; ++i) {
+            const SDL_Rect line = inner(b,i);
+            SDL_RenderDrawRect(ren,&line);
+        }
+    }
+    void label(SDL_Rect b, std::string_view text, int size, RgbaColor c, bool centered = false) const {
+        if (text.empty()) return;
+        while (size > 1 && text.size()*6*size > size_t(b.w)) --size;
+        const size_t count = std::min(text.size(),size_t(std::max(0,b.w)/(6*size)));
+        buffer.assign(text.data(),count);
+        if (count < text.size() && count >= 3) buffer.replace(count-3,3,"...");
+        const int x = b.x + (centered ? (b.w-BitmapText::measureWidth(buffer,size))/2 : 0);
+        BitmapText::draw(ren,x,b.y+(b.h-8*size)/2,size,buffer,c.r,c.g,c.b);
+    }
+    void paragraph(SDL_Rect b, std::string_view text, int size, RgbaColor c, bool centered,
+                   size_t shown = std::string_view::npos) const {
+        if (text.empty() || size <= 0 || b.w < 6 || b.h < 11) return;
+        std::array<std::string_view,32> lines{};
+        int n = 0, step = 0;
+        do {
+            n = 0;
+            step = 11*size;
+            const size_t cols = size_t(std::max(1,b.w/(6*size)));
+            auto rest = text;
+            while (!rest.empty() && n < int(lines.size())) {
+                size_t end = std::min({cols,rest.size(),rest.find('\n')});
+                if (end < rest.size() && rest[end] != '\n') {
+                    const auto sp = rest.rfind(' ',end);
+                    if (sp && sp != std::string_view::npos) end = sp;
+                }
+                lines[n++] = rest.substr(0,end);
+                rest.remove_prefix(end);
+                while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\n')) rest.remove_prefix(1);
+            }
+            if (step*n <= b.h || size == 1) break;
+            --size;
+        } while (size > 0);
+        const int y = b.y+std::max(0,(b.h-step*n)/2);
+        for (int i = 0; i < n && (i+1)*step <= b.h; ++i) {
+            const auto offset = size_t(lines[i].data()-text.data());
+            if (offset >= shown) break;
+            const int x = centered ? b.x+(b.w-int(lines[i].size())*6*size)/2 : b.x;
+            label({x,y+i*step,b.w,step},lines[i].substr(0,shown-offset),size,c);
+        }
+    }
+    void gradient(SDL_Rect b, RgbaColor start, RgbaColor end) const {
+        constexpr int steps = 12;
+        for (int i = 0; i < steps; ++i) {
+            auto lerp = [i](int a,int z) { return uint8_t(a+(z-a)*i/(steps-1)); };
+            const int top = b.h*i/steps;
+            fill({b.x,b.y+top,b.w,b.h*(i+1)/steps-top},
+                 {lerp(start.r,end.r),lerp(start.g,end.g),lerp(start.b,end.b),255});
+        }
+    }
+    void iron(SDL_Rect b, bool active = false, bool rivets = false) const {
+        const int middle = b.h*52/100;
+        gradient({b.x,b.y,b.w,middle},{39,32,26,255},{28,22,18,255});
+        gradient({b.x,b.y+middle,b.w,b.h-middle},{28,22,18,255},{21,17,14,255});
+        rim(b,active ? focus : brass,2);
+        rim(inner(b,2),channel,2);
+        rim(inner(b,4),{62,51,40,255});
+        SDL_SetRenderDrawBlendMode(ren,SDL_BLENDMODE_BLEND);
+        fill({b.x+3,b.y+2,b.w-6,1},{248,226,176,70});
+        SDL_SetRenderDrawBlendMode(ren,SDL_BLENDMODE_NONE);
+        if (rivets) for (int x : {b.x+10,b.x+b.w-10}) for (int y : {b.y+10,b.y+b.h-10}) {
+            fill({x-3,y-3,6,6},{94,67,30,255});
+            fill({x-2,y-2,4,4},gold);
+        }
+    }
+    void sprite(Ornament id, SDL_Rect b) const {
+        if (assets) assets->drawOrnament(ren,id,b);
+    }
+    void folio(SDL_Rect b, int /*side*/ = 34) const {
+        iron(b, false, true);
+    }
+    void divider(int x, int y, int w) const {
+        const int mid = x+w/2;
+        SDL_SetRenderDrawBlendMode(ren,SDL_BLENDMODE_BLEND);
+        for (int i = 0; i < 16; ++i) {
+            const int a = w*i/32, b = w*(i+1)/32;
+            const RgbaColor color{accent.r,accent.g,accent.b,uint8_t(255-16*i)};
+            fill({mid+a,y,b-a,1},color);
+            fill({mid-b,y,b-a,1},color);
+        }
+        SDL_SetRenderDrawBlendMode(ren,SDL_BLENDMODE_NONE);
+        for (int dy = -6; dy <= 6; ++dy) {
+            const int half = 6-std::abs(dy);
+            fill({mid-half,y+dy,2*half+1,1},bronze);
+            if (half) fill({mid-half+1,y+dy,2*half-1,1},gold);
+        }
+    }
+    void seal(SDL_Rect b, std::string_view text) const {
+        fill(b,{142,27,22,255});
+        rim(b,{217,155,38,255});
+        rim(inner(b,1),{168,65,55,255});
+        label(inner(b,3),text,2,{255,249,236,255},true);
+    }
+    void key(SDL_Rect b, std::string_view text) const {
+        gradient(b,{58,46,36,255},{32,25,20,255});
+        rim(b,brass);
+        label(b,text,2,gold,true);
+    }
+    void cta(SDL_Rect b, std::string_view text, bool down, int size = 3) const {
+        gradient(b,down ? accent : gold,down ? gold : RgbaColor{197,135,24,255});
+        rim(b,{248,226,176,255},2);
+        label(inner(b,6),text,size,onGold,true);
+    }
+    void bust(SDL_Rect b, int portrait) const {
+        fill(b,paper);
+        if (assets) assets->drawBust(ren,portrait,inner(b,3));
+        rim(b,edge,3);
+    }
+};
+} // namespace deck
 } // namespace
 
 void HudBottom::shutdown() {
@@ -721,6 +881,24 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
             out.deleteArmed = true;
         }
     };
+
+    // Cutscenes own the whole deck, even if an old save overlay was open.
+    if (mode == BottomScreenMode::CutsceneDeck) {
+        bindMode_ = false;
+        closeOverlay();
+        if (!input.touchJustPressed || !ui || ui->awaitingChoice) return out;
+        if (ui->canAdvanceDialog && hitRect(tx,ty,nextRect(0))) {
+            markPressed(kPressIdCutNext);
+            out.advanceDialog = true;
+        } else if (ui->cutsceneSkipAvailable && hitRect(tx,ty,skipRect(0))) {
+            markPressed(kPressIdCutSkip);
+            out.skipCutscene = true;
+        } else if (hitRect(tx,ty,speedRect(0))) {
+            markPressed(kPressIdCutSpeed);
+            out.toggleFastForward = true;
+        }
+        return out;
+    }
 
     if (overlayView_ != BottomOverlayView::None) {
         if (!input.touchJustPressed) return out;
@@ -845,21 +1023,21 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
 
     if (mode == BottomScreenMode::TitleDeck) {
         if (!input.touchJustPressed) return out;
-        if (hitRect(tx, ty, {212, 186, 600, 118})) { markPressed(400); out.titleNewGame = true; return out; }
+        if (hitRect(tx, ty, newGameRect(0))) { markPressed(400); out.titleNewGame = true; return out; }
         for (int i = 0; i < 4; ++i) {
-            if (hitRect(tx, ty, {36 + i * 242, 344, 228, 178})) {
+            if (hitRect(tx, ty, tomeRect(i,0))) {
                 markPressed(410 + i);
                 if (slotExists[static_cast<size_t>(i)]) out.titleLoadSlot = i;
                 return out;
             }
         }
-        if (hitRect(tx, ty, {36, 566, 468, 92})) {
+        if (hitRect(tx, ty, preferenceRect(0,0))) {
             markPressed(420);
             overlayView_ = BottomOverlayView::UpscalePanel;
             out.overlayChanged = true;
             return out;
         }
-        if (hitRect(tx, ty, {520, 566, 468, 92})) {
+        if (hitRect(tx, ty, preferenceRect(1,0))) {
             markPressed(421);
             out.cycleLanguage = true;
             return out;
@@ -870,16 +1048,14 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
     if (mode == BottomScreenMode::ClassSelectDeck) {
         if (!input.touchJustPressed) return out;
         for (int i = 0; i < 6; ++i) {
-            int col = i % 3, row = i / 3;
-            SDL_Rect r{36 + col * 324, 96 + row * 224, 306, 206};
-            if (hitRect(tx, ty, r)) {
+            if (hitRect(tx, ty, classCardRect(i,0))) {
                 markPressed(430 + i);
                 out.selectClassId = i;
                 return out;
             }
         }
-        if (hitRect(tx, ty, {36, 568, 456, 108})) { markPressed(440); out.classSelectBack = true; return out; }
-        if (hitRect(tx, ty, {532, 568, 456, 108})) { markPressed(441); out.confirmStartClass = true; return out; }
+        if (hitRect(tx, ty, classBackRect(0))) { markPressed(440); out.classSelectBack = true; return out; }
+        if (hitRect(tx, ty, classStartRect(0))) { markPressed(441); out.confirmStartClass = true; return out; }
         return out;
     }
 
@@ -887,18 +1063,18 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
         if (!input.touchJustPressed || !party) return out;
         const auto& c = party->companion;
         int tabCount = c.shopIsStorage ? 2 : 3;
-        int tabW = c.shopIsStorage ? 476 : 312;
+
         for (int t = 0; t < tabCount; ++t) {
-            if (hitRect(tx, ty, {28 + t * (tabW + 16), 108, tabW, 64})) {
+            if (hitRect(tx, ty, shopTabRect(t,0,c.shopIsStorage))) {
                 markPressed(460 + t);
                 out.setShopTab = t;
                 return out;
             }
         }
-        if (!c.shopIsStorage && c.shopTab == 2) {
-            if (hitRect(tx, ty, {28, 648, 308, 92})) { markPressed(470); out.shopConfirm = true; return out; }
-            if (c.shopCanEnchant && hitRect(tx, ty, {352, 648, 308, 92})) { markPressed(471); out.shopEnchant = true; return out; }
-            if (hitRect(tx, ty, {676, 648, 320, 92})) { markPressed(472); out.safeBack = true; return out; }
+        if (!c.shopIsStorage) {
+            if (hitRect(tx, ty, shopAction(0,0))) { markPressed(470); out.shopConfirm = true; return out; }
+            if (c.shopTab==2 && c.shopCanEnchant && c.shopCompareSlot>=0 && hitRect(tx, ty, shopAction(1,0))) { markPressed(471); out.shopEnchant = true; return out; }
+            if (hitRect(tx, ty, shopAction(2,0))) { markPressed(472); out.safeBack = true; return out; }
         } else {
             if (hitRect(tx, ty, {28, 648, 476, 92})) { markPressed(470); out.shopConfirm = true; return out; }
             if (hitRect(tx, ty, {520, 648, 476, 92})) { markPressed(472); out.safeBack = true; return out; }
@@ -970,6 +1146,51 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                     out.openMenu = true;
                     return out;
                 }
+                if(pauseTabIdx==4 && party) {
+                    const bool detail=party->journalDetail, completed=party->journalCompleted;
+                    const int total=completed?party->completedCount:int(party->quests.size());
+                    for(int i=0;i<2;++i) {
+                        if(!detail && hitRect(tx,ty,journalTabBox(i,0))) {
+                            out.journalTab=i;
+                            out.uiInteraction=true;
+                        }
+                        const int next=party->journalIndex+(i?1:-1);
+                        if(!detail && next>=0 && next<total && hitRect(tx,ty,journalStep(i,0))) {
+                            out.journalTab=completed?1:0;
+                            out.journalIndex=next;
+                            out.uiInteraction=true;
+                        }
+                        if((i?journalScroll_<journalMax_:journalScroll_>0) && hitRect(tx,ty,journalArrow(i,0))) {
+                            journalScroll_=std::clamp(journalScroll_+(i?4:-4),0,journalMax_);
+                            out.uiInteraction=true;
+                        }
+                    }
+                    if(!detail && hitRect(tx,ty,journalBack(0))) out.safeBack=true;
+                    if(total && hitRect(tx,ty,journalButton(detail,0))) out.menuConfirm=true;
+                    return out;
+                }
+                if (pauseTabIdx==2 && ty>=682) {
+                    if (hitRect(tx,ty,gearAction(0,0))) { markPressed(kPressIdMenuBack); out.safeBack=true; return out; }
+                    if (hitRect(tx,ty,gearAction(1,0))) { out.openSkillBind=true; return out; }
+                    if (party && hitRect(tx,ty,gearAction(2,0))) {
+                        const auto& arr = (skillPane_ == 0) ? party->learnedSkills : party->passiveSkills;
+                        const auto& focus = arr[std::clamp(focusedSkillIdx_, 0, 7)];
+                        if (focus.actId && focus.level < focus.maxLevel && focus.upgradeBlock.empty()) {
+                            out.learnSkillActId = static_cast<int>(focus.actId);
+                        } else {
+                            out.openSkillBind = true;
+                        }
+                        return out;
+                    }
+                    return out;
+                }
+                if (pauseTabIdx==1 && ty>=682) {
+                    if (hitRect(tx,ty,gearAction(0,0))) out.safeBack=true;
+                    if (party && hitRect(tx,ty,gearAction(1,0)) && !party->menuEquip.selectedFromInventory &&
+                        party->menuEquip.equipped[std::clamp(party->menuEquip.cursor,0,7)].present) out.menuConfirm=true;
+                    if (party && party->menuEquip.selectedFromInventory && hitRect(tx,ty,gearAction(2,0))) out.menuConfirm=true;
+                    return out;
+                }
                 if (hitRect(tx, ty, {16, 689, 118, 70})) { markPressed(kPressIdMenuOk); out.menuConfirm = true; return out; }
                 if (hitRect(tx, ty, {142, 689, 118, 70})) { markPressed(kPressIdMenuBack); out.safeBack = true; return out; }
                 for (int s = 0; s < 4; ++s) {
@@ -1003,6 +1224,10 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                     return out;
                 }
                 if (pauseTabIdx == 1) {
+                    for(int i=0;i<5;++i) if(hitRect(tx,ty,bagTab(i,0))) {
+                        out.selectBag=i;
+                        return out;
+                    }
                     for (int i = 0; i < 3; ++i) {
                         if (hitRect(tx, ty, menuPartySwitchRect(i, 0))) {
                             if (party && !party->members[static_cast<size_t>(i)].present) return out;
@@ -1012,7 +1237,7 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                         }
                     }
                     for (int s = 0; s < 8; ++s) {
-                        SDL_Rect sr{36, 156 + s * 62, 456, 56};
+                        const auto sr=gearRow(s,0);
                         if (hitRect(tx, ty, sr)) {
                             markPressed(kPressIdEquipSlotBase + s);
                             out.selectEquipSlot = s;
@@ -1024,24 +1249,29 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                 }
                 if (pauseTabIdx == 3) {
                     for (int i = 0; i < 3; ++i) {
-                        SDL_Rect pr{40, 146 + i * 168, 488, 154};
+                        const auto pr=partyCard(i,0);
                         if (hitRect(tx, ty, pr)) {
                             if (reserveFocus_ >= 0) return out; // Leader changes are blocked in the reserve picker.
                             if (party && !party->members[static_cast<size_t>(i)].present) return out;
+                            if(hitRect(tx,ty,partyAiBox(i,0))) {
+                                out.cycleAi=i;
+                                out.uiInteraction=true;
+                                return out;
+                            }
                             markPressed(kPressIdPartyRowBase + i);
                             out.switchPartyIndex = i;
                             out.selectMenuChar = i;
                             return out;
                         }
                     }
-                    if (party && !party->reserveMercs.empty() && hitRect(tx, ty, {824, 98, 162, 36})) {
+                    if (party && !party->reserveMercs.empty() && hitRect(tx, ty, reserveTargetBox(0))) {
                         out.toggleReserveTarget = true;
                         out.uiInteraction = true;
                         return out;
                     }
                     if (party) {
                         if (party->reserveMercs.size() <= 8) reservePage_ = 0;
-                        else if (hitRect(tx, ty, {698, 98, 116, 36})) {
+                        else if (hitRect(tx, ty, reservePageBox(0))) {
                             reservePage_ = 1 - reservePage_;
                             if (reserveFocus_ >= 0) out.focusReserveRow = reservePage_ * 8;
                             out.uiInteraction = true;
@@ -1051,7 +1281,7 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                         for (size_t index = reservePage_ * 8; index < party->reserveMercs.size(); ++index) {
                             const auto& mc = party->reserveMercs[index];
                             if (row >= 8) break;
-                            SDL_Rect mr{576, 146 + row * 62, 408, 54};
+                            const auto mr=reserveCard(row,0);
                             if (hitRect(tx, ty, mr)) {
                                 markPressed(540 + row);
                                 // In the grid, the first tap selects the row just like top-panel touch.
@@ -1062,12 +1292,6 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                             }
                             ++row;
                         }
-                    }
-                    return out;
-                }
-                if (pauseTabIdx == 4) {
-                    if (handleQuestBodyTouch(tx, ty, 88, 580, party, nowMs)) {
-                        out.uiInteraction = true;
                     }
                     return out;
                 }
@@ -1126,7 +1350,7 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                     }
                     return out;
                 }
-                if (hitRect(tx, ty, {872, 96, 116, 36})) {
+                if (hitRect(tx, ty, skillPageRect(0))) {
                     markPressed(kPressIdMenuPage);
                     out.togglePage = true;
                     return out;
@@ -1142,13 +1366,13 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                         return out;
                     }
                 }
-                if (hitRect(tx, ty, {592, 616, 188, 38})) {
+                if (hitRect(tx, ty, skillGroupRect(0,0))) {
                     skillPane_ = 0;
                     selectedSkillIdx_ = -1;
                     out.toggleSkillPane = 0;
                     return out;
                 }
-                if (hitRect(tx, ty, {796, 616, 188, 38})) {
+                if (hitRect(tx, ty, skillGroupRect(1,0))) {
                     skillPane_ = 1;
                     selectedSkillIdx_ = -1;
                     out.toggleSkillPane = 1;
@@ -1161,13 +1385,12 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                         const auto& ls = arr[static_cast<size_t>(i)];
                         if (ls.actId == 0) return out;
                         markPressed(kPressIdLearnedBase + i);
-                        if (hitRect(tx, ty, skillUpgradeRect(i, 0))) {
-                            if (ls.level < ls.maxLevel) out.learnSkillActId = static_cast<int>(ls.actId);
-                            return out;
-                        }
                         out.selectedLearnedSkill = i;
                         out.toggleSkillPane = skillPane_;
                         selectedSkillIdx_ = skillPane_ == 0 && ls.learned && party->menuCharIndex == party->activeIndex ? i : -1;
+                        if (hitRect(tx, ty, skillUpgradeRect(i, 0)) &&
+                            ls.level < ls.maxLevel && ls.upgradeBlock.empty())
+                            out.learnSkillActId = static_cast<int>(ls.actId);
                         return out;
                     }
                 }
@@ -1178,6 +1401,8 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                             out.selectedLearnedSkill = selectedSkillIdx_;
                             out.assignSkillSlot = i;
                             selectedSkillIdx_ = -1;
+                        } else {
+                            out.openSkillBind = true;
                         }
                         return out;
                     }
@@ -1187,39 +1412,17 @@ BottomHudAction HudBottom::handleTouch(const InputState& input, const MapData& m
                 if (hitRect(tx, ty, {532, 188, 444, 156})) { markPressed(kPressIdMenuBack); out.safeBack = true; return out; }
                 if (hitRect(tx, ty, {48, 392, 444, 108})) { markPressed(kPressIdCutSpeed); out.toggleFastForward = true; return out; }
                 for (int s = 0; s < 4; ++s) {
-                    if (hitRect(tx, ty, cutsceneSlotRect(s, 0))) {
+                    if (hitRect(tx, ty, menuQuickSlotRect(s, 0))) {
                         markPressed(kPressIdSaveSlotBase + s);
                         deleteConfirmSlot_ = -1;
                         out.selectSaveSlot = s;
                         return out;
                     }
                 }
-                if (hitRect(tx, ty, {520, 444, 146, 56})) { markPressed(kPressIdCutSave); deleteConfirmSlot_ = -1; out.quickSave = true; return out; }
-                if (hitRect(tx, ty, {674, 444, 146, 56})) { markPressed(kPressIdCutLoad); deleteConfirmSlot_ = -1; out.quickLoad = true; return out; }
-                if (hitRect(tx, ty, {828, 444, 148, 56})) { handleDeleteTap(kPressIdCutDel); return out; }
+                if (hitRect(tx, ty, {520, 444, 146, 56})) { markPressed(kPressIdQuickSave); deleteConfirmSlot_ = -1; out.quickSave = true; return out; }
+                if (hitRect(tx, ty, {674, 444, 146, 56})) { markPressed(kPressIdQuickLoad); deleteConfirmSlot_ = -1; out.quickLoad = true; return out; }
+                if (hitRect(tx, ty, {828, 444, 148, 56})) { handleDeleteTap(kPressIdQuickDel); return out; }
             }
-        }
-        return out;
-    }
-
-    if (mode == BottomScreenMode::CutsceneDeck) {
-        bindMode_ = false;
-        if (!ui || ui->awaitingChoice) return out;
-        if (input.touchJustPressed) {
-            if (ui->canAdvanceDialog && hitRect(tx, ty, {48, 188, 444, 156})) { markPressed(kPressIdCutNext); out.advanceDialog = true; return out; }
-            if (ui->cutsceneSkipAvailable && hitRect(tx, ty, {532, 188, 444, 156})) { markPressed(kPressIdCutSkip); out.skipCutscene = true; return out; }
-            if (hitRect(tx, ty, {48, 392, 444, 108})) { markPressed(kPressIdCutSpeed); out.toggleFastForward = true; return out; }
-            for (int s = 0; s < 4; ++s) {
-                if (hitRect(tx, ty, cutsceneSlotRect(s, 0))) {
-                    markPressed(kPressIdSaveSlotBase + s);
-                    deleteConfirmSlot_ = -1;
-                    out.selectSaveSlot = s;
-                    return out;
-                }
-            }
-            if (hitRect(tx, ty, {520, 444, 146, 56})) { markPressed(kPressIdCutSave); deleteConfirmSlot_ = -1; out.quickSave = true; return out; }
-            if (hitRect(tx, ty, {674, 444, 146, 56})) { markPressed(kPressIdCutLoad); deleteConfirmSlot_ = -1; out.quickLoad = true; return out; }
-            if (hitRect(tx, ty, {828, 444, 148, 56})) { handleDeleteTap(kPressIdCutDel); return out; }
         }
         return out;
     }
@@ -1380,6 +1583,90 @@ bool HudBottom::handleQuestBodyTouch(int tx, int ty, int topY, int bodyH,
         }
     }
     return false;
+}
+
+void HudBottom::renderJournal(SDL_Renderer* ren,const LivePartyState& state,int oy,const UiAssets* assets) const {
+    const deck::Paint p{ren,assets,deckText_};
+    const bool detail=state.journalDetail, completed=state.journalCompleted;
+    const int total=completed?state.completedCount:int(state.quests.size());
+    const int index=state.journalIndex;
+    char text[100];
+    if(assets) assets->drawOrnament(ren,Ornament::Signpost,{30,oy+98,39,39});
+    if(detail) p.label({88,oy+90,560,52},"Quest Detail Open",3,deck::gold);
+    else {
+        for(int i=0;i<2;++i) {
+            auto b=journalTabBox(i,oy);
+            std::snprintf(text,sizeof(text),i?"Completed (%d)":"Active (%d)",i?state.completedCount:int(state.quests.size()));
+            if(i==int(completed)) p.cta(b,text,false,2);
+            else { p.iron(b); p.label(b,text,2,kColText,true); }
+            if(i?index+1<total:index>0) {
+                p.iron(journalStep(i,oy));
+                p.label(journalStep(i,oy),i?"Next >":"< Prev",2,deck::gold,true);
+            }
+        }
+        p.iron(journalBack(oy));
+        p.label(journalBack(oy),"Back (B)",2,kColText,true);
+    }
+    SDL_Rect sheet{24,oy+159,976,505};
+    p.folio(sheet);
+    if(index<0 || index>=total) {
+        journalKey_=-1;
+        journalMax_=journalScroll_=0;
+        p.label(sheet,completed?"No completed quests":"No active quests",3,deck::muted,true);
+        return;
+    }
+    const auto& q=completed?state.completedEntry:state.quests[index];
+    if(assets) assets->drawOrnament(ren,q.complete?Ornament::Question:Ornament::Exclamation,{q.complete?54:56,oy+183,q.complete?24:20,30});
+    p.seal({90,oy+180,158,36},q.isMainQuest?"MAIN QUEST":"SIDE QUEST");
+    p.label({260,oy+179,484,38},completed?"Completed":q.complete?"Ready to Turn In":"In Progress",2,deck::gold);
+    std::snprintf(text,sizeof(text),"%d / %d",index+1,total);
+    p.label({760,oy+180,190,34},text,2,deck::muted,true);
+    p.label({56,oy+221,904,48},q.title,3,deck::gold);
+    auto field=[&](int x,const char* label,const std::string& value) {
+        p.fill({x,oy+274,451,69},deck::rail);
+        p.rim({x,oy+274,451,69},deck::brass);
+        p.label({x+10,oy+276,432,24},label,2,deck::muted);
+        p.label({x+10,oy+302,432,34},value.empty()?"-":value,2,kColText);
+    };
+    field(54,"Area",q.targetMapName);
+    field(519,"Turn In NPC",q.turnInNpc);
+    p.label({56,oy+347,420,26},"Objective",2,deck::gold);
+    if(q.objectives.empty()) p.label({56,oy+376,896,28},completed?"Completed":"See notes",2,kColText);
+    for(size_t i=0;i<q.objectives.size() && i<4;++i) {
+        const auto& obj=q.objectives[i];
+        int x=56+int(i%2)*460,y=oy+375+int(i/2)*25;
+        p.label({x,y,336,24},obj.label,2,kColText);
+        std::snprintf(text,sizeof(text),"%d/%d",obj.current,obj.required);
+        p.label({x+338,y,108,24},text,2,deck::gold,true);
+    }
+    p.fill({54,oy+429,916,147},deck::rail);
+    p.rim({54,oy+429,916,147},deck::brass);
+    p.label({67,oy+432,788,24},"Adventurer's Journal  /  Notes",2,deck::gold);
+    const auto& notes=q.summary.empty() && q.complete?q.completeSummary:q.summary;
+    int key=int(q.questId)*4+2*int(completed)+int(detail);
+    if(journalKey_!=key || journalNotes_!=notes) {
+        journalKey_=key;
+        journalNotes_=notes;
+        journalLines_=wrapLines(notes,67,notes.size()+1);
+        for(const auto& obj:q.objectives) if(!obj.dropSource.empty()) {
+            auto drops=wrapLines("Drop: "+obj.dropSource,67);
+            for(auto& line:drops) journalLines_.push_back(std::move(line));
+        }
+        journalScroll_=0;
+        journalMax_=std::max(0,int(journalLines_.size())-5);
+    }
+    for(int i=0;i<5 && journalScroll_+i<int(journalLines_.size());++i)
+        p.label({67,oy+457+i*22,810,22},journalLines_[journalScroll_+i],2,kColText);
+    for(int i=0;i<2;++i) if(i?journalScroll_<journalMax_:journalScroll_>0) {
+        auto b=journalArrow(i,oy);
+        p.iron(b);
+        p.label(b,i?"Down":"Up",2,deck::gold,true);
+    }
+    p.iron({54,oy+583,916,57});
+    p.label({74,oy+588,380,46},"Completion Rewards",2,deck::gold);
+    if(assets) assets->drawOrnament(ren,detail?Ornament::Pile:Ornament::Coin,{472,oy+600,detail?34:24,23});
+    p.label({520,oy+588,420,46},q.rewardLabel,2,deck::gold);
+    p.cta(journalButton(detail,oy),detail?"Close Detail / OK (A / B)":"View Full Detail (A)",false,2);
 }
 
 void HudBottom::renderQuestBody(SDL_Renderer* ren, const LivePartyState& party,
@@ -1698,7 +1985,12 @@ void HudBottom::render(SDL_Renderer* ren,
     const char* delLabel = delArmed ? "Sure?" : "Del";
     const RgbaColor delFill = delArmed ? RgbaColor{128, 36, 36, 255} : RgbaColor{74, 34, 34, 255};
 
-    if (oy == 0 && ensureStaticChromeCache(ren)) {
+    const bool chronicle = mode == BottomScreenMode::CutsceneDeck;
+    const bool front = chronicle || (overlayView_ == BottomOverlayView::None &&
+        (mode == BottomScreenMode::TitleDeck || mode == BottomScreenMode::ClassSelectDeck));
+    if (front) {
+        deck::Paint{ren,uiAssets,deckText_}.fill({0,oy,1024,768},deck::bg);
+    } else if (oy == 0 && ensureStaticChromeCache(ren)) {
         SDL_Rect dst{0, 0, 1024, 768};
         SDL_RenderCopy(ren, bgCacheTex_, nullptr, &dst);
     } else {
@@ -1707,12 +1999,22 @@ void HudBottom::render(SDL_Renderer* ren,
 
     auto drawSwappedPill = [&]() {
         if (!screensSwapped) return;
+        if (front) {
+            deck::Paint{ren,uiAssets,deckText_}.label({814,oy,186,20},"R2 Swap Back",2,deck::gold,true);
+            return;
+        }
         const SDL_Rect pill = inPauseMenu ? SDL_Rect{800, oy + 668, 200, 14}
                                          : SDL_Rect{818, oy + 12, 186, 28};
         drawBevelFrame(ren, pill, kColHover, true, false, false);
         BitmapText::drawCenteredShadowed(ren, pill.x + pill.w / 2, pill.y + (inPauseMenu ? 3 : 7), inPauseMenu ? 1 : 2,
                                          "R2: Swap Back", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
     };
+
+    if (chronicle) {
+        renderChronicle(ren,oy,uiSnap,uiAssets,ffSpeed,statusToast);
+        drawSwappedPill();
+        return;
+    }
 
     auto drawButton = [&](int id, const SDL_Rect& r, const char* lbl,
                           RgbaColor baseFill, bool active = false, int scale = 2) {
@@ -1735,7 +2037,8 @@ void HudBottom::render(SDL_Renderer* ren,
             drawBevelFrame(ren, r, pressed ? kColPressed : (sel ? kColHover : kColSurface), sel, pressed, true);
 
             char title[24];
-            std::snprintf(title, sizeof(title), "Slot %d", s + 1);
+            if (s == 3) std::snprintf(title, sizeof(title), "Auto-Save");
+            else std::snprintf(title, sizeof(title), "Slot %d", s + 1);
             BitmapText::drawShadowed(ren, r.x + 24, r.y + 24, 3, title,
                                      sel ? kColGoldHi.r : kColText.r,
                                      sel ? kColGoldHi.g : kColText.g,
@@ -1760,11 +2063,22 @@ void HudBottom::render(SDL_Renderer* ren,
         }
 
         char sLbl[24], lLbl[24], dLbl[24];
-        std::snprintf(sLbl, sizeof(sLbl), "Save Slot %d", safeSlot + 1);
-        std::snprintf(lLbl, sizeof(lLbl), "Load Slot %d", safeSlot + 1);
-        if (delArmed) std::snprintf(dLbl, sizeof(dLbl), "Confirm Delete");
-        else std::snprintf(dLbl, sizeof(dLbl), "Delete Slot %d", safeSlot + 1);
-        drawButton(kPressIdSave, saveActionSaveRect(oy), sLbl, {38, 60, 44, 255}, false, 2);
+        if (safeSlot == 3) {
+            std::snprintf(sLbl, sizeof(sLbl), "Auto Only");
+            std::snprintf(lLbl, sizeof(lLbl), "Load AUTO");
+            if (delArmed) std::snprintf(dLbl, sizeof(dLbl), "Confirm Delete");
+            else std::snprintf(dLbl, sizeof(dLbl), "Delete AUTO");
+            const deck::Paint disabled{ren, uiAssets, deckText_};
+            SDL_Rect saveR = saveActionSaveRect(oy);
+            disabled.iron(saveR);
+            disabled.label(saveR, sLbl, 2, kColDimText, true);
+        } else {
+            std::snprintf(sLbl, sizeof(sLbl), "Save Slot %d", safeSlot + 1);
+            std::snprintf(lLbl, sizeof(lLbl), "Load Slot %d", safeSlot + 1);
+            if (delArmed) std::snprintf(dLbl, sizeof(dLbl), "Confirm Delete");
+            else std::snprintf(dLbl, sizeof(dLbl), "Delete Slot %d", safeSlot + 1);
+            drawButton(kPressIdSave, saveActionSaveRect(oy), sLbl, {38, 60, 44, 255}, false, 2);
+        }
         drawButton(kPressIdLoad, saveActionLoadRect(oy), lLbl, {62, 48, 30, 255}, false, 2);
         drawButton(kPressIdDel, saveActionDelRect(oy), dLbl, delFill, delArmed, 2);
 
@@ -2079,7 +2393,7 @@ void HudBottom::render(SDL_Renderer* ren,
     }
 
     if (mode == BottomScreenMode::TitleDeck) {
-        renderTitleDeck(ren, oy, party, slotExists, graphicsScaleMode, languageId, scaleFilter);
+        renderTitleDeck(ren, oy, party, slotExists, graphicsScaleMode, languageId, scaleFilter, uiSnap.titleFocus, uiAssets);
         drawSwappedPill();
         return;
     }
@@ -2109,80 +2423,6 @@ void HudBottom::render(SDL_Renderer* ren,
         return;
     }
 
-    if (mode == BottomScreenMode::CutsceneDeck) {
-        SDL_Rect hdr{48, oy + 44, 928, 96};
-        drawBevelFrame(ren, hdr, kColSurface, false, false, true);
-        BitmapText::drawCenteredShadowed(ren, 512, oy + 62, 3, "Cutscene",
-                                         kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-        BitmapText::drawCenteredShadowed(ren, 512, oy + 106, 2,
-                                         uiSnap.awaitingChoice ? "Choose a response on the game screen." :
-                                         (uiSnap.cutsceneSkipAvailable ? "Watch the game screen, or tap below to skip." :
-                                                                          "This scene cannot be skipped."),
-                                         kColMuted.r, kColMuted.g, kColMuted.b);
-
-        if (uiSnap.awaitingChoice) {
-            BitmapText::drawCenteredShadowed(ren, 512, oy + 280, 3, "D-Pad: Select   A: Confirm",
-                                             kColText.r, kColText.g, kColText.b);
-            drawSwappedPill();
-            return;
-        }
-        // Next Dialog
-        {
-            SDL_Rect r{48, oy + 188, 444, 156};
-            bool pressed = (pressedId_ == kPressIdCutNext);
-            drawBevelFrame(ren, r, pressed ? kColPressed : (uiSnap.canAdvanceDialog ? kColHover : kColSurface), uiSnap.canAdvanceDialog, pressed, true);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 44, 3, !uiSnap.canAdvanceDialog ? "Waiting" :
-                                             (uiSnap.revealingDialog ? "Show full text" : "Next Dialog"),
-                                             kColText.r, kColText.g, kColText.b);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 92, 2, uiSnap.canAdvanceDialog ? "Continue (A)" : "Scene in progress",
-                                             kColMuted.r, kColMuted.g, kColMuted.b);
-        }
-
-        // Skip Cutscene (only touch-triggered skip; dimmed when scene is unskippable)
-        {
-            const bool canSkip = uiSnap.cutsceneSkipAvailable;
-            SDL_Rect r{532, oy + 188, 444, 156};
-            bool pressed = canSkip && (pressedId_ == kPressIdCutSkip);
-            drawBevelFrame(ren, r,
-                           !canSkip ? kColSurface : (pressed ? kColPressed : kColElevated),
-                           false, pressed, canSkip);
-            const RgbaColor titleCol = canSkip ? kColText : kColMuted;
-            const RgbaColor subCol = kColMuted;
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 44, 3, "Skip Cutscene",
-                                             titleCol.r, titleCol.g, titleCol.b);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 92, 2,
-                                             canSkip ? "Skip this scene" : "Locked for this scene",
-                                             subCol.r, subCol.g, subCol.b);
-        }
-
-        char spdLbl[24];
-        std::snprintf(spdLbl, sizeof(spdLbl), "Speed: %dx", std::clamp(ffSpeed, 1, 3));
-        drawButton(kPressIdCutSpeed, {48, oy + 392, 444, 108}, spdLbl,
-                   ffSpeed > 1 ? kColHover : kColElevated, ffSpeed > 1, 3);
-        for (int s = 0; s < 4; ++s) {
-            drawSlotPill(ren, cutsceneSlotRect(s, oy), s, s == safeSlot,
-                         slotExists[static_cast<size_t>(s)], pressedId_ == kPressIdSaveSlotBase + s);
-        }
-        drawButton(kPressIdCutSave, {520, oy + 444, 146, 56}, "Save", {38, 60, 44, 255}, false, 2);
-        drawButton(kPressIdCutLoad, {674, oy + 444, 146, 56}, "Load", {62, 48, 30, 255}, false, 2);
-        drawButton(kPressIdCutDel, {828, oy + 444, 148, 56}, delLabel, delFill, delArmed, 2);
-
-        SDL_Rect legend{48, oy + 548, 928, 70};
-        drawBevelFrame(ren, legend, kColHudHdr, false, false, false);
-        BitmapText::drawCenteredShadowed(ren, 512, legend.y + 26, 2,
-                                         "A: Next   SELECT+R1: Speed",
-                                         kColMuted.r, kColMuted.g, kColMuted.b);
-
-        if (!statusToast.empty()) {
-            SDL_Rect ribbon{292, oy + 650, 440, 36};
-            drawBevelFrame(ren, ribbon, kColHudHdr, true, false);
-            BitmapText::drawCenteredShadowed(ren, 512, ribbon.y + 10, 2, statusToast,
-                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-        }
-        drawSwappedPill();
-        return;
-    }
-
     if (mode == BottomScreenMode::MenuDeck) {
         if (inPauseMenu) {
             static constexpr const char* kTabNames[6] = {"Status", "Equip", "Skill", "Party", "Quest", "System"};
@@ -2201,14 +2441,13 @@ void HudBottom::render(SDL_Renderer* ren,
             } else if (activeTabIdx == 3) {
                 renderPausePartyTab(ren, party, oy, uiAssets);
             } else if (activeTabIdx == 4) {
-                renderQuestBody(ren, party, oy, 88, 580);
+                renderJournal(ren,party,oy,uiAssets);
+                drawSwappedPill();
+                return;
             } else if (activeTabIdx == 5) {
                 renderPauseSystemTab(ren, oy, ffSpeed, safeSlot, slotExists, graphicsScaleMode, languageId, &party,
-                                     screensSwapped, scaleFilter, showFps);
+                                     screensSwapped, scaleFilter, showFps, uiAssets);
             } else {
-                SDL_Rect leftPanel{24, oy + 88, 536, 580};
-                drawBevelFrame(ren, leftPanel, kColSurface, false, false, true);
-
                 // Party switcher bar on Skill page (does not change field leader)
                 for (int i = 0; i < 3; ++i) {
                     const LivePartyMember& m = party.members[static_cast<size_t>(i)];
@@ -2233,111 +2472,53 @@ void HudBottom::render(SDL_Renderer* ren,
                 }
 
                 const auto& skillArr = (skillPane_ == 0) ? party.learnedSkills : party.passiveSkills;
-                for (int i = 0; i < 8; ++i) {
-                    const LearnedSkillInfo& ls = skillArr[static_cast<size_t>(i)];
-                    SDL_Rect card = learnedSkillRect(i, oy);
-                    bool sel = i == focusedSkillIdx_ || i == selectedSkillIdx_;
-                    bool pressed = (pressedId_ == kPressIdLearnedBase + i);
-                    drawBevelFrame(ren, card, pressed ? kColPressed : (sel ? kMenuFocus : kColElevated),
-                                   sel, pressed, false);
-                    SDL_Rect iconWell{card.x + (card.w - 64) / 2, card.y + 16, 64, 64};
-                    SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
-                    SDL_RenderFillRect(ren, &iconWell);
-                    if (ls.actId > 0) {
-                        if (uiAssets && ls.iconAtlasIdx >= 0) {
-                            uiAssets->drawSkillIconByIndex(ren, ls.iconAtlasIdx, iconWell, !ls.learned);
-                        }
-                        const auto ink = ls.learned ? kColText : kColMuted;
-                        const auto split = ls.name.find(' ');
-                        if (BitmapText::measureWidth(ls.name, 2) <= card.w - 8) {
-                            BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 100,
-                                                             2, ls.name, ink.r, ink.g, ink.b);
-                        } else if (split != std::string::npos &&
-                                   BitmapText::measureWidth(ls.name.substr(0, split), 2) <= card.w - 8 &&
-                                   BitmapText::measureWidth(ls.name.substr(split + 1), 2) <= card.w - 8) {
-                            BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 88,
-                                                             2, ls.name.substr(0, split), ink.r, ink.g, ink.b);
-                            BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 110,
-                                                             2, ls.name.substr(split + 1), ink.r, ink.g, ink.b);
-                        } else {
-                            drawWrappedLabelCentered(ren, card.x + card.w / 2, card.y + 96, 15,
-                                                     ls.name, ink.r, ink.g, ink.b);
-                        }
-                        char lvBuf[24];
-                        std::snprintf(lvBuf, sizeof(lvBuf), "Lv.%u/%u",
-                                      static_cast<unsigned>(ls.level), static_cast<unsigned>(ls.maxLevel));
-                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 138, 2,
-                                                         lvBuf, ls.learned ? kColGold.r : kColDimText.r,
-                                                         ls.learned ? kColGold.g : kColDimText.g,
-                                                         ls.learned ? kColGold.b : kColDimText.b);
-                        if (ls.level < ls.maxLevel) {
-                            const auto button = skillUpgradeRect(i, oy);
-                            drawBevelFrame(ren, button, kColSocket, false, false, false);
-                            const auto color = ls.upgradeBlock.empty() ? kColGoldHi : kColDimText;
-                            const std::string action = ls.upgradeBlock.empty() ? (ls.learned ? "Upgrade 1 SP" : "Learn 1 SP") : ls.upgradeBlock;
-                            const int scale = BitmapText::measureWidth(action, 2) <= button.w - 6 ? 2 : 1;
-                            BitmapText::drawCenteredShadowed(ren, button.x + button.w / 2, button.y + 24, scale,
-                                                             action,
-                                                             color.r, color.g, color.b);
-                        }
-                    } else {
-                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 112, 1,
-                                                         "Empty", kColDimText.r, kColDimText.g, kColDimText.b);
-                    }
+                const deck::Paint p{ren,uiAssets,deckText_};
+                for(int pane=0;pane<2;++pane)
+                    drawButton(550+pane,skillGroupRect(pane,oy),pane?"Passive":"Active",kColElevated,pane==skillPane_,2);
+                drawButton(kPressIdMenuPage,skillPageRect(oy),party.shortcutPage>=6?"Page B":"Page A",kColElevated,false,2);
+                auto socket=[&](const LearnedSkillInfo& skill,SDL_Rect b) {
+                    p.sprite(skill.learned?Ornament::Light:Ornament::Dark,b);
+                    if(uiAssets && skill.iconAtlasIdx>=0)
+                        uiAssets->drawSkillIconByIndex(ren,skill.iconAtlasIdx,deck::inner(b,b.w/6),!skill.learned);
+                };
+                const auto& focus=skillArr[std::clamp(focusedSkillIdx_,0,7)];
+                p.folio({28,oy+146,968,96},18);
+                socket(focus,{54,oy+158,72,72});
+                p.label({142,oy+154,534,28},focus.name,3,deck::gold);
+                char info[64];
+                std::snprintf(info,sizeof(info),"MP %d  Lv.%d/%d",focus.mp,focus.level,focus.maxLevel);
+                p.seal({718,oy+154,246,26},info);
+                p.paragraph({142,oy+182,820,52},focus.description,2,kColText,false);
+                for(int i=0;i<8;++i) {
+                    auto b=learnedSkillRect(i,oy);
+                    const auto& skill=skillArr[i];
+                    p.iron(b,i==focusedSkillIdx_);
+                    if(!skill.actId) continue;
+                    socket(skill,{b.x+8,b.y+7,54,54});
+                    p.label({b.x+70,b.y+9,260,22},skill.name,2,kColText);
+                    std::snprintf(info,sizeof(info),"Lv.%d/%d  Need Lv.%d",skill.level,skill.maxLevel,skill.need);
+                    p.label({b.x+70,b.y+36,260,22},info,2,deck::gold);
+                    auto upgrade=skillUpgradeRect(i,oy);
+                    if(skill.level>=skill.maxLevel) p.label(upgrade,"Max",2,deck::muted,true);
+                    else if(skill.upgradeBlock.empty()) p.cta(upgrade,skill.learned?"Upgrade":"Learn",false,2);
+                    else p.label(upgrade,skill.upgradeBlock,2,deck::muted,true);
                 }
-
-                SDL_Rect rightPanel{576, oy + 88, 424, 580};
-                drawBevelFrame(ren, rightPanel, kColSurface, false, false, true);
-                BitmapText::drawShadowed(ren, 592, oy + 102, 2,
-                                         party.menuCharIndex != party.activeIndex ? "Leader slots only" :
-                                         selectedSkillIdx_ >= 0 ? "Tap a slot to assign" : "Skill Bar",
-                                         selectedSkillIdx_ >= 0 ? kColGoldHi.r : kColGold.r,
-                                         selectedSkillIdx_ >= 0 ? kColGoldHi.g : kColGold.g,
-                                         selectedSkillIdx_ >= 0 ? kColGoldHi.b : kColGold.b);
-                drawButton(kPressIdMenuPage, {872, oy + 96, 116, 36},
-                           party.shortcutPage >= 6 ? "Page B" : "Page A", kColElevated, false, 2);
-
-                for (int i = 0; i < 6; ++i) {
-                    const LiveShortcutSlot& sl = party.slots[static_cast<size_t>(i)];
-                    SDL_Rect card = menuSkillSlotRect(i, oy);
-                    bool pressed = (pressedId_ == kPressIdMenuSlotBase + i);
-                    bool highlight = (selectedSkillIdx_ >= 0);
-                    drawBevelFrame(ren, card, pressed ? kColPressed : (highlight ? kMenuFocus : kColElevated),
-                                   highlight, pressed, false);
-
-                    char numBuf[8];
-                    std::snprintf(numBuf, sizeof(numBuf), "S%d", i + 1);
-                    BitmapText::drawShadowed(ren, card.x + 8, card.y + 8, 2, numBuf,
-                                             kColMuted.r, kColMuted.g, kColMuted.b);
-
-                    SDL_Rect iconWell{card.x + (card.w - 64) / 2, card.y + 28, 64, 64};
-                    SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
-                    SDL_RenderFillRect(ren, &iconWell);
-                    if (sl.occupied) {
-                        const bool iconDimmed = (sl.kind == 2u && sl.itemCount == 0);
-                        if (uiAssets && sl.iconAtlasIdx >= 0) {
-                            if (sl.kind == 1u) uiAssets->drawSkillIconByIndex(ren, sl.iconAtlasIdx, iconWell, false);
-                            else uiAssets->drawItemIcon(ren, sl.iconAtlasIdx, iconWell, iconDimmed);
-                        }
-                        if (sl.kind == 2u && sl.itemCount >= 0) {
-                            drawItemCountBadge(ren, iconWell, sl.itemCount);
-                        }
-                        drawWrappedLabelCentered(ren, card.x + card.w / 2, card.y + 106, 9,
-                                                 sl.label, kColText.r, kColText.g, kColText.b, 2);
-                    } else {
-                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 114, 2,
-                                                         "Empty", kColDimText.r, kColDimText.g, kColDimText.b);
+                p.label({36,oy+534,946,20},party.menuCharIndex!=party.activeIndex?"Leader slots only":
+                    selectedSkillIdx_>=0?"Shortcut Bar   Tap a socket to bind":"Shortcut Bar",2,deck::gold);
+                for(int i=0;i<6;++i) {
+                    auto b=menuSkillSlotRect(i,oy);
+                    const auto& sl=party.slots[i];
+                    p.sprite(pressedId_==kPressIdMenuSlotBase+i?Ornament::BarFocus:Ornament::Bar,b);
+                    char key[]={'S',char('1'+i),0};
+                    p.key({b.x+57,b.y+5,40,24},bindings.slotForX==i?"X":bindings.slotForY==i?"Y":bindings.slotForR2==i?"L1":key);
+                    SDL_Rect icon{b.x+51,b.y+31,52,52};
+                    if(sl.occupied && uiAssets && sl.iconAtlasIdx>=0) {
+                        if(sl.kind==1) uiAssets->drawSkillIconByIndex(ren,sl.iconAtlasIdx,icon,false);
+                        else uiAssets->drawItemIcon(ren,sl.iconAtlasIdx,icon,sl.itemCount==0);
+                        if(sl.kind==2) drawItemCountBadge(ren,icon,sl.itemCount);
                     }
-                    const char* bindTag = (bindings.slotForX == i) ? "X" :
-                                          (bindings.slotForY == i) ? "Y" :
-                                          (bindings.slotForR2 == i) ? "L1" : "";
-                    if (bindTag[0] != '\0') {
-                        BitmapText::drawCenteredShadowed(ren, card.x + card.w / 2, card.y + 172, 2,
-                                                         bindTag, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-                    }
+                    p.label({b.x+6,b.y+86,b.w-12,20},sl.occupied?std::string_view(sl.label):"Empty",2,kColText,true);
                 }
-                drawButton(550, {592, oy + 616, 188, 38}, "Active", skillPane_ == 0 ? kMenuFocus : kColElevated, skillPane_ == 0, 2);
-                drawButton(551, {796, oy + 616, 188, 38}, "Passive", skillPane_ == 1 ? kMenuFocus : kColElevated, skillPane_ == 1, 2);
             }
 
             SDL_Rect sep{0, oy + 682, 1024, 2};
@@ -2348,20 +2529,66 @@ void HudBottom::render(SDL_Renderer* ren,
             SDL_SetRenderDrawColor(ren, kColHudHdr.r, kColHudHdr.g, kColHudHdr.b, 255);
             SDL_RenderFillRect(ren, &dock);
 
+            if (activeTabIdx==2) {
+                const deck::Paint p{ren,uiAssets,deckText_};
+                const auto& skillArr = (skillPane_ == 0) ? party.learnedSkills : party.passiveSkills;
+                const auto& focus = skillArr[std::clamp(focusedSkillIdx_, 0, 7)];
+                const bool canBind = (skillPane_ == 0 && focus.learned && party.menuCharIndex == party.activeIndex);
+                const bool canLearn = (focus.actId != 0 && focus.level < focus.maxLevel && focus.upgradeBlock.empty());
+                p.iron(gearAction(0,oy));
+                p.label(gearAction(0,oy),"Back (B)",2,kColText,true);
+                if (canBind) p.cta(gearAction(1,oy),"Bind to Slot (X)",false,2);
+                else {
+                    p.iron(gearAction(1,oy));
+                    p.label(gearAction(1,oy),"Bind to Slot (X)",2,kColDimText,true);
+                }
+                if (canLearn) p.cta(gearAction(2,oy),focus.learned?"Upgrade (A)":"Learn (A)",false,2);
+                else {
+                    p.iron(gearAction(2,oy));
+                    p.label(gearAction(2,oy),focus.level>=focus.maxLevel?"MAX":"Learn / Upgrade (A)",2,kColDimText,true);
+                }
+                drawSwappedPill();
+                return;
+            }
+            if (activeTabIdx==1 && !party.menuEquip.confirming) {
+                const deck::Paint p{ren,uiAssets,deckText_};
+                const auto& eq=party.menuEquip;
+                p.iron(gearAction(0,oy));
+                p.label(gearAction(0,oy),"Back (B)",2,kColText,true);
+                p.iron(gearAction(1,oy));
+                p.label(gearAction(1,oy),"Unequip (X)",2,!eq.selectedFromInventory && eq.equipped[std::clamp(eq.cursor,0,7)].present ? deck::gold : kColDimText,true);
+                if(eq.selectedFromInventory) p.cta(gearAction(2,oy),"Equip / Use (A)",false,2);
+                else {
+                    p.iron(gearAction(2,oy));
+                    p.label(gearAction(2,oy),"Equip / Use (A)",2,kColDimText,true);
+                }
+                drawSwappedPill();
+                return;
+            }
             drawButton(kPressIdMenuOk, {16, oy + 689, 118, 70}, "OK (A)", kMenuFocus, true);
             drawButton(kPressIdMenuBack, {142, oy + 689, 118, 70}, "Back", {56, 36, 34, 255});
             for (int s = 0; s < 4; ++s) {
                 drawSlotPill(ren, pauseDockSlotRect(s, oy), s, s == safeSlot,
                              slotExists[static_cast<size_t>(s)], pressedId_ == kPressIdSaveSlotBase + s);
             }
-            drawButton(kPressIdMenuSave, {532, oy + 689, 154, 70}, "Save", {38, 60, 44, 255});
+            if (safeSlot == 3) {
+                const deck::Paint disabled{ren, uiAssets, deckText_};
+                SDL_Rect saveBox{532, oy + 689, 154, 70};
+                disabled.iron(saveBox);
+                disabled.label(saveBox, "Save", 2, kColDimText, true);
+            } else {
+                drawButton(kPressIdMenuSave, {532, oy + 689, 154, 70}, "Save", {38, 60, 44, 255});
+            }
             if (slotExists[safeSlot]) {
                 drawButton(kPressIdMenuLoad, {694, oy + 689, 154, 70}, "Load", {62, 48, 30, 255});
                 drawButton(kPressIdMenuDel, {856, oy + 689, 152, 70}, delLabel, delFill, delArmed);
             } else {
-                drawBevelFrame(ren, {694, oy + 689, 314, 70}, kColSocket, false, false);
-                BitmapText::drawCenteredShadowed(ren, 851, oy + 716, 2, "Empty save slot",
-                                                 kColMuted.r, kColMuted.g, kColMuted.b);
+                const deck::Paint disabled{ren,uiAssets,deckText_};
+                for(int i=0;i<2;++i) {
+                    SDL_Rect box{694+162*i,oy+689,i?152:154,70};
+                    disabled.iron(box);
+                    disabled.label(box,i?"Del":"Load",2,kColDimText,true);
+                }
             }
         } else {
             SDL_Rect hdr{48, oy + 44, 928, 96};
@@ -2398,12 +2625,12 @@ void HudBottom::render(SDL_Renderer* ren,
             drawButton(kPressIdCutSpeed, {48, oy + 392, 444, 108}, spdLbl,
                        ffSpeed > 1 ? kColHover : kColElevated, ffSpeed > 1, 3);
             for (int s = 0; s < 4; ++s) {
-                drawSlotPill(ren, cutsceneSlotRect(s, oy), s, s == safeSlot,
+                drawSlotPill(ren, menuQuickSlotRect(s, oy), s, s == safeSlot,
                              slotExists[static_cast<size_t>(s)], pressedId_ == kPressIdSaveSlotBase + s);
             }
-            drawButton(kPressIdCutSave, {520, oy + 444, 146, 56}, "Save", {38, 60, 44, 255}, false, 2);
-            drawButton(kPressIdCutLoad, {674, oy + 444, 146, 56}, "Load", {62, 48, 30, 255}, false, 2);
-            drawButton(kPressIdCutDel, {828, oy + 444, 148, 56}, delLabel, delFill, delArmed, 2);
+            drawButton(kPressIdQuickSave, {520, oy + 444, 146, 56}, "Save", {38, 60, 44, 255}, false, 2);
+            drawButton(kPressIdQuickLoad, {674, oy + 444, 146, 56}, "Load", {62, 48, 30, 255}, false, 2);
+            drawButton(kPressIdQuickDel, {828, oy + 444, 148, 56}, delLabel, delFill, delArmed, 2);
 
             SDL_Rect legend{48, oy + 548, 928, 70};
             drawBevelFrame(ren, legend, kColHudHdr, false, false, false);
@@ -2553,7 +2780,8 @@ void HudBottom::render(SDL_Renderer* ren,
         SDL_Rect pWell{card.x + 12, card.y + 12, 66, 78};
         drawBevelFrame(ren, pWell, kColSocket, active, false, false);
         SDL_Rect pDst{pWell.x + 3, pWell.y + 3, 60, 72};
-        if (!(uiAssets && uiAssets->drawMiniPortrait(ren, m.portraitIdx, active, pDst))) {
+        if (!(uiAssets && (uiAssets->drawBust(ren, m.portraitIdx, deck::inner(pDst, 2)) ||
+                           uiAssets->drawMiniPortrait(ren, m.portraitIdx, active, pDst)))) {
             SDL_SetRenderDrawColor(ren, active ? 132 : 76, active ? 96 : 64, 48, 255);
             SDL_RenderFillRect(ren, &pDst);
             BitmapText::drawCenteredShadowed(ren, pDst.x + pDst.w / 2, pDst.y + 28, 3,
@@ -2852,6 +3080,9 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
     }
 
     const LiveMenuCharStats& st = party.menuStats;
+    deck::Paint{ren,nullptr,deckText_}.seal({554,oy+88,106,24},"Leader");
+    const auto& leader=party.members[std::clamp(party.activeIndex,0,2)];
+    deck::Paint{ren,nullptr,deckText_}.label({670,oy+88,300,24},leader.name,2,kColText);
     const LivePartyMember& curM = party.members[static_cast<size_t>(std::clamp(party.menuCharIndex, 0, 2))];
     char hdrBadge[48];
     std::snprintf(hdrBadge, sizeof(hdrBadge), "Lv.%d %s  PTS:%d  SP:%d",
@@ -2859,13 +3090,14 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
                   st.className.empty() ? "Hero" : st.className.c_str(),
                   st.statPoints, st.skillPoints);
     const int badgeScale = BitmapText::measureWidth(hdrBadge, 2) <= 438 ? 2 : 1;
-    BitmapText::drawShadowed(ren, 996 - BitmapText::measureWidth(hdrBadge, badgeScale), oy + 118 - 4 * badgeScale, badgeScale,
+    BitmapText::drawShadowed(ren, 996 - BitmapText::measureWidth(hdrBadge, badgeScale), oy + 130 - 4 * badgeScale, badgeScale,
                              hdrBadge, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 
     SDL_Rect leftCard{24, oy + 150, 480, 518};
     drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
     BitmapText::drawShadowed(ren, 44, oy + 164, 3, "Vitals & Attributes", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 
+    const deck::Paint paint{ren,nullptr,deckText_};
     auto drawVitalBar = [&](int y, const char* lbl, int cur, int maxV, uint8_t r, uint8_t g, uint8_t b) {
         BitmapText::drawShadowed(ren, 44, y, 2, lbl, kColMuted.r, kColMuted.g, kColMuted.b);
         SDL_Rect bg{104, y + 1, 250, 18};
@@ -2874,8 +3106,9 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
         int w = static_cast<int>(std::clamp<int64_t>((250LL * cur) / std::max(1, maxV), 0, 250));
         if (w > 0) {
             SDL_Rect f{104, y + 1, w, 18};
-            SDL_SetRenderDrawColor(ren, r, g, b, 255);
-            SDL_RenderFillRect(ren, &f);
+            const auto base=r==185 ? RgbaColor{127,29,29,255} : r==37 ? RgbaColor{30,58,138,255} : RgbaColor{122,76,11,255};
+            paint.gradient(f,{r,g,b,255},base);
+            paint.fill({f.x,f.y+1,w,1},deck::muted);
         }
         SDL_SetRenderDrawColor(ren, kColBrass.r, kColBrass.g, kColBrass.b, 255);
         SDL_RenderDrawRect(ren, &bg);
@@ -2883,8 +3116,8 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
         std::snprintf(vt, sizeof(vt), "%d/%d", cur, maxV);
         BitmapText::drawShadowed(ren, 364, y, BitmapText::measureWidth(vt, 2) <= 130 ? 2 : 1, vt, kColText.r, kColText.g, kColText.b);
     };
-    drawVitalBar(oy + 208, "HP", curM.hp, curM.maxHp, 196, 52, 48);
-    drawVitalBar(oy + 240, "MP", curM.mp, curM.maxMp, 58, 122, 212);
+    drawVitalBar(oy + 208, "HP", curM.hp, curM.maxHp, 185, 28, 28);
+    drawVitalBar(oy + 240, "MP", curM.mp, curM.maxMp, 37, 99, 235);
     drawVitalBar(oy + 272, "EXP", curM.exp, curM.nextExp, 217, 155, 38);
 
     SDL_Rect statHdr{44, oy + 320, 440, 24};
@@ -2904,9 +3137,7 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
                        selected, false, false);
         if (st.statPoints > 0) {
             const auto plus = statPlusRect(i, oy);
-            drawBevelFrame(ren, plus, kColElevated, true, false, false);
-            BitmapText::drawCenteredShadowed(ren, plus.x + 22, ry + 14, 2, "+",
-                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            paint.cta(plus,"+1",false,2);
         }
         BitmapText::drawShadowed(ren, 58, ry + 14, 2, kStatLabels[i], kColText.r, kColText.g, kColText.b);
         char totB[16], baseB[16], bonB[16];
@@ -2927,7 +3158,7 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
     BitmapText::drawShadowed(ren, 540, oy + 164, 3, "Combat Stats", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 
     auto drawCombatBox = [&](int col, int row, const char* lbl, const std::string& val) {
-        SDL_Rect cb{540 + col * 224, oy + 206 + row * 62, 212, 52};
+        SDL_Rect cb{540 + col * 224, oy + 200 + row * 51, 212, 48};
         drawBevelFrame(ren, cb, kColSocket, false, false, false);
         BitmapText::drawShadowed(ren, cb.x + 12, cb.y + 18, 2, lbl, kColMuted.r, kColMuted.g, kColMuted.b);
         const int scale = BitmapText::measureWidth(val, 2) <= 118 ? 2 : 1;
@@ -2935,6 +3166,8 @@ void HudBottom::renderPauseStatusTab(SDL_Renderer* ren, const LivePartyState& pa
         BitmapText::drawShadowed(ren, cb.x + cb.w - 12 - vw, cb.y + 18, scale, val, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
     };
     char b1[24], b2[24], b3[24], b4[24];
+    drawCombatBox(0,4,"ATK",std::to_string(st.physDmg));
+    drawCombatBox(1,4,"HIT",std::to_string(st.hitPercent)+"%");
     drawCombatBox(0, 0, "DMG", std::to_string(st.minPhysDmg) + "-" + std::to_string(st.physDmg));
     drawCombatBox(1, 0, "M.DMG", std::to_string(st.magDmg));
     drawCombatBox(0, 1, "DEF", std::to_string(st.physDef));
@@ -3009,17 +3242,20 @@ void HudBottom::renderPauseEquipTab(SDL_Renderer* ren, const LivePartyState& par
 
     SDL_Rect leftCard{24, oy + 148, 480, 520};
     drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
-    const int selSlot = std::clamp(selectedEquipSlot_, 0, 7);
+    const deck::Paint p{ren,uiAssets,deckText_};
+    const int selSlot=std::clamp(party.menuEquip.cursor,0,7);
     for (int s = 0; s < 8; ++s) {
         const auto& it = party.menuEquip.equipped[static_cast<size_t>(s)];
-        SDL_Rect r{36, oy + 156 + s * 62, 456, 56};
-        bool sel = (s == selSlot);
+        const auto r=gearRow(s,oy);
+        bool sel=!party.menuEquip.selectedFromInventory && s==selSlot;
         bool pressed = (pressedId_ == kPressIdEquipSlotBase + s);
         drawBevelFrame(ren, r, pressed ? kColPressed : (sel ? kMenuFocus : kColElevated), sel, pressed, false);
 
         SDL_Rect well{r.x + 8, r.y + 8, 40, 40};
         SDL_SetRenderDrawColor(ren, kColSocket.r, kColSocket.g, kColSocket.b, 255);
         SDL_RenderFillRect(ren, &well);
+        p.sprite(sel?Ornament::GearFocus:Ornament::GearSlot,well);
+        if (!it.present) p.sprite(static_cast<Ornament>(int(Ornament::Empty0)+s),deck::inner(well,4));
         if (it.present && uiAssets && it.iconAtlasIdx >= 0) {
             uiAssets->drawItemIcon(ren, it.iconAtlasIdx, well, false);
         }
@@ -3050,10 +3286,16 @@ void HudBottom::renderPauseEquipTab(SDL_Renderer* ren, const LivePartyState& par
                                       ? party.menuEquip.selectedItem
                                       : party.menuEquip.equipped[static_cast<size_t>(selSlot)];
 
-    BitmapText::drawShadowed(ren, 540, oy + 168, 2,
-                             showSelected ? "Selected Item" : "Equipped Details",
-                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-
+    p.folio({530,oy+156,460,130},20);
+    if(!showSelected && item.present) p.seal({616,oy+246,116,26},"Equipped");
+    for(int i=0;i<5;++i) {
+        auto tab=bagTab(i,oy);
+        bool active=i==party.menuEquip.page;
+        p.iron(tab,active);
+        p.sprite(i==4?Ornament::QuestBag:active?Ornament::BagActive:Ornament::Bag,{tab.x+6,tab.y+14,26,26});
+        static const char* names[]={"Bag 1","Bag 2","Bag 3","Bag 4","Quest"};
+        p.label({tab.x+34,tab.y,50,54},names[i],2,active?deck::gold:kColText,true);
+    }
     if (!item.present) {
         BitmapText::drawCenteredShadowed(ren, 760, oy + 380, 2, "Select an item to inspect",
                                          kColMuted.r, kColMuted.g, kColMuted.b);
@@ -3066,15 +3308,10 @@ void HudBottom::renderPauseEquipTab(SDL_Renderer* ren, const LivePartyState& par
         SDL_Rect idst{546, oy + 214, 52, 52};
         uiAssets->drawItemIcon(ren, item.iconAtlasIdx, idst, false);
     }
-    const size_t split = std::min<size_t>(30, item.name.size());
-    BitmapText::drawShadowed(ren, 620, oy + 206, 2, item.name.substr(0, split), kColText.r, kColText.g, kColText.b);
-    if (split < item.name.size())
-        BitmapText::drawShadowed(ren, 620, oy + 230, 2, item.name.substr(split, 30), kColText.r, kColText.g, kColText.b);
-    char meta[48];
-    std::snprintf(meta, sizeof(meta), "%s  Req Lv.%d",
-                  GameDatabase::equipSlotLabel(item.equipSlot >= 0 ? item.equipSlot : selSlot),
-                  std::max(1, item.equipLevel));
-    BitmapText::drawShadowed(ren, 620, oy + 258, 2, meta, kColMuted.r, kColMuted.g, kColMuted.b);
+    p.paragraph({616,oy+174,354,64},item.name,2,kColText,false);
+    char meta[64];
+    std::snprintf(meta,sizeof(meta),"%s  Lv.%d",item.equipSlot>=0 ? GameDatabase::equipSlotLabel(item.equipSlot) : "Item",std::max(1,item.equipLevel));
+    p.label({738,oy+245,234,28},meta,2,deck::gold);
 
     SDL_Rect statBox{540, oy + 294, 440, 128};
     drawBevelFrame(ren, statBox, kColSocket, false, false, false);
@@ -3087,7 +3324,7 @@ void HudBottom::renderPauseEquipTab(SDL_Renderer* ren, const LivePartyState& par
 
     if (party.menuEquip.selectedFromInventory && party.menuEquip.compareSlot >= 0 && party.menuEquip.compareSlot < 8) {
         const auto& eq = party.menuEquip.equipped[static_cast<size_t>(party.menuEquip.compareSlot)];
-        SDL_Rect cmpBox{540, oy + 444, 440, 198};
+        SDL_Rect cmpBox{540, oy + 430, 440, 166};
         drawBevelFrame(ren, cmpBox, kColElevated, true, false, false);
         std::string eqNm = eq.present ? eq.name : "None";
         if (eqNm.size() > 24) eqNm = eqNm.substr(0, 22) + "..";
@@ -3100,106 +3337,100 @@ void HudBottom::renderPauseEquipTab(SDL_Renderer* ren, const LivePartyState& par
             RgbaColor c = (diff > 0) ? RgbaColor{92, 230, 138, 255} : ((diff < 0) ? kColDanger : kColMuted);
             BitmapText::drawShadowed(ren, 558, y, 2, db, c.r, c.g, c.b);
         };
-        drawDelta(oy + 566, "DEF", item.def - (eq.present ? eq.def : 0));
-        drawDelta(oy + 600, "M.DEF", item.magDef - (eq.present ? eq.magDef : 0));
+        drawDelta(oy + 530, "DEF", item.def - (eq.present ? eq.def : 0));
+        drawDelta(oy + 562, "M.DEF", item.magDef - (eq.present ? eq.magDef : 0));
     }
 }
 
 void HudBottom::renderPausePartyTab(SDL_Renderer* ren, const LivePartyState& party,
                                     int oy, const UiAssets* uiAssets) const {
-    SDL_Rect leftCard{24, oy + 88, 520, 580};
-    drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
-    BitmapText::drawShadowed(ren, 44, oy + 106, 2,
-                             reserveFocus_ >= 0 ? "Active Party" : "Active Party (Tap to Set Leader)",
-                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-
+    const deck::Paint p{ren,uiAssets,deckText_};
     for (int i = 0; i < 3; ++i) {
         const auto& m = party.members[static_cast<size_t>(i)];
-        SDL_Rect r{40, oy + 146 + i * 168, 488, 154};
+        const auto r=partyCard(i,oy);
         bool active = m.present && (i == party.activeIndex);
         bool pressed = (pressedId_ == kPressIdPartyRowBase + i);
-        drawBevelFrame(ren, r, pressed ? kColPressed : (active ? kMenuFocus : kColElevated), active, pressed, false);
+        p.iron(r,active || pressed,true);
         if (!m.present) {
             BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 68, 2, "Empty Party Slot",
                                              kColDimText.r, kColDimText.g, kColDimText.b);
             continue;
         }
-        SDL_Rect pWell{r.x + 14, r.y + 20, 74, 88};
+        SDL_Rect pWell{r.x + 14, r.y + 17, 74, 88};
         drawBevelFrame(ren, pWell, kColSocket, active, false, false);
         SDL_Rect pDst{pWell.x + 4, pWell.y + 4, 66, 80};
-        if (!(uiAssets && uiAssets->drawMiniPortrait(ren, m.portraitIdx, active, pDst))) {
+        p.fill(pDst,{239,225,196,255});
+        if (!(uiAssets && (uiAssets->drawBust(ren, m.portraitIdx, deck::inner(pDst, 2)) ||
+                           uiAssets->drawMiniPortrait(ren, m.portraitIdx, active, pDst)))) {
             SDL_SetRenderDrawColor(ren, 76, 64, 48, 255);
             SDL_RenderFillRect(ren, &pDst);
         }
-        const int nameWidth = r.w - 104 - (active ? 108 : 16);
-        const int nameScale = BitmapText::measureWidth(m.name, 2) <= nameWidth ? 2 : 1;
-        BitmapText::drawShadowed(ren, r.x + 104, r.y + 18, nameScale,
-                                 m.name.substr(0, static_cast<size_t>(nameWidth / (6 * nameScale))),
-                                 active ? kColGoldHi.r : kColText.r,
-                                 active ? kColGoldHi.g : kColText.g,
-                                 active ? kColGoldHi.b : kColText.b);
-        char sub[48];
-        std::snprintf(sub, sizeof(sub), "Lv.%d %s", std::max(1, m.level),
-                      m.className.empty() ? "Hero" : m.className.c_str());
-        BitmapText::drawShadowed(ren, r.x + 104, r.y + 44, 2, sub, kColMuted.r, kColMuted.g, kColMuted.b);
-        if (active) {
-            SDL_Rect lp{r.x + r.w - 96, r.y + 16, 82, 22};
-            drawBevelFrame(ren, lp, kColHudHdr, true, false, false);
-            BitmapText::drawCenteredShadowed(ren, lp.x + lp.w / 2, lp.y + 4, 2, "Leader",
-                                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-        }
+        static constexpr const char* modes[]={"Attack","Assist","Heal","Hold"};
+        p.iron(partyAiBox(i,oy));
+        p.label(partyAiBox(i,oy),modes[party.partyAi[i]&3],2,deck::gold,true);
+        p.label({r.x+100,r.y+10,active?120:206,30},m.name,2,kColText);
+        char sub[72];
+        std::snprintf(sub,sizeof(sub),"Lv.%d %s",std::max(1,m.level),m.className.c_str());
+        p.label({r.x+100,r.y+42,204,24},sub,2,deck::muted);
+        if(active) p.seal({r.x+222,r.y+12,84,26},"Leader");
         char hpT[32], mpT[32];
         std::snprintf(hpT, sizeof(hpT), "HP %d/%d", m.hp, m.maxHp);
         std::snprintf(mpT, sizeof(mpT), "MP %d/%d", m.mp, m.maxMp);
-        BitmapText::drawShadowed(ren, r.x + 104, r.y + 78, 2, hpT, kColText.r, kColText.g, kColText.b);
-        BitmapText::drawShadowed(ren, r.x + 104, r.y + 106, 2, mpT, 188, 218, 250);
+        auto vial=[&](int y,int current,int cap,const char* value,bool hp) {
+            SDL_Rect bar{r.x+106,r.y+y,200,31};
+            p.fill(bar,kColSocket);
+            SDL_Rect fill{bar.x+2,bar.y+2,int(std::clamp(196LL*current/std::max(1,cap),0LL,196LL)),26};
+            if(fill.w) {
+                p.gradient(fill,hp?RgbaColor{185,28,28,255}:RgbaColor{37,99,235,255},
+                    hp?RgbaColor{127,29,29,255}:RgbaColor{30,58,138,255});
+                SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+                p.fill({fill.x,fill.y,fill.w,2},{248,226,176,110});
+                SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+            }
+            p.rim(bar,deck::brass);
+            p.label(bar,value,2,kColText,true);
+        };
+        vial(69,m.hp,m.maxHp,hpT,true);
+        vial(110,m.mp,m.maxMp,mpT,false);
     }
 
-    SDL_Rect rightCard{560, oy + 88, 440, 580};
-    drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
-    const int page = party.reserveMercs.size() > 8 ? reservePage_ : 0;
-    BitmapText::drawShadowed(ren, 580, oy + 106, 2, "Reserve", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-    if (party.reserveMercs.size() > 8)
-        drawGrimoireButton(ren, pressedId_, 553, {698, oy + 98, 116, 36},
-                           page ? "< 2/2" : "1/2 >", kMenuFocus, true, 2);
-    char tBuf[24];
-    std::snprintf(tBuf, sizeof(tBuf), "Swap: Slot %d", mercSwapTargetSlot_ + 1);
-    if (!party.reserveMercs.empty()) drawGrimoireButton(ren, pressedId_, 552, {824, oy + 98, 162, 36}, tBuf, kMenuFocus, true, 2);
-
-    if (party.reserveMercs.empty()) {
-        BitmapText::drawCenteredShadowed(ren, 780, oy + 340, 2, "No mercenaries found",
-                                         kColMuted.r, kColMuted.g, kColMuted.b);
-        BitmapText::drawCenteredShadowed(ren, 780, oy + 376, 2, "Use a seal or visit a guild",
-                                         kColDimText.r, kColDimText.g, kColDimText.b);
+    p.iron({24,oy+265,976,400},false,true);
+    const int page=party.reserveMercs.size()>8?reservePage_:0;
+    char vault[64];
+    std::snprintf(vault,sizeof(vault),"Mercenary Reserve Vault (%zu/15)",party.reserveMercs.size());
+    p.label({46,oy+279,550,46},vault,3,deck::gold);
+    if(party.reserveMercs.size()>8)
+        drawGrimoireButton(ren,pressedId_,553,reservePageBox(oy),page?"< 2/2":"1/2 >",kMenuFocus,true,2);
+    if(party.reserveMercs.empty()) {
+        p.iron(reserveTargetBox(oy));
+        p.label(reserveTargetBox(oy),"Swap",2,kColDimText,true);
+        for(int i=0;i<15;++i) {
+            SDL_Rect cell{46+i%5*188,oy+344+i/5*78,178,70};
+            p.iron(cell);
+            p.label(cell,std::to_string(i+1),2,kColDimText,true);
+        }
+        p.label({48,oy+593,928,46},"Use a seal or visit a guild to recruit mercenaries.",2,deck::muted,true);
         return;
     }
+    char target[32];
+    std::snprintf(target,sizeof(target),"Swap: Slot %d",mercSwapTargetSlot_+1);
+    drawGrimoireButton(ren,pressedId_,552,reserveTargetBox(oy),target,kMenuFocus,true,2);
     int row = 0;
     for (size_t index = page * 8; index < party.reserveMercs.size(); ++index) {
         const auto& mc = party.reserveMercs[index];
         if (row >= 8) break;
-        SDL_Rect mr{576, oy + 146 + row * 62, 408, 54};
-        const bool focused = static_cast<int>(index) == reserveFocus_;
-        drawBevelFrame(ren, mr, focused ? kMenuFocus : kColElevated, focused, false, false);
-        SDL_Rect mpDst{mr.x + 8, mr.y + 5, 38, 44};
-        if (!(uiAssets && uiAssets->drawMiniPortrait(ren, mc.portraitIdx, mc.inActiveParty, mpDst))) {
-            SDL_SetRenderDrawColor(ren, 76, 64, 48, 255);
-            SDL_RenderFillRect(ren, &mpDst);
-        }
-        std::string nm = mc.name.size() > 14 ? mc.name.substr(0, 12) + ".." : mc.name;
-        BitmapText::drawShadowed(ren, mr.x + 54, mr.y + 10, 2, nm, kColText.r, kColText.g, kColText.b);
-        char lvB[32];
-        if (mc.level > 0) {
-            std::snprintf(lvB, sizeof(lvB), "Lv.%d %s", mc.level, mc.className.c_str());
-        } else {
-            std::snprintf(lvB, sizeof(lvB), "%s", mc.className.c_str());
-        }
-        BitmapText::drawShadowed(ren, mr.x + 54, mr.y + 32, 1, lvB, kColMuted.r, kColMuted.g, kColMuted.b);
-        const char* st = focused ? "A: SWAP" : (mc.inActiveParty ? "ACTIVE" : "RESERVE");
-        int sw = BitmapText::measureWidth(st, 1);
-        BitmapText::drawShadowed(ren, mr.x + mr.w - 12 - sw, mr.y + 20, 1, st,
-                                 mc.inActiveParty ? 92 : kColGold.r,
-                                 mc.inActiveParty ? 230 : kColGold.g,
-                                 mc.inActiveParty ? 138 : kColGold.b);
+        auto mr=reserveCard(row,oy);
+        const bool focused=int(index)==reserveFocus_;
+        p.iron(mr,focused);
+        SDL_Rect bust{mr.x+10,mr.y+12,54,62};
+        p.fill(bust,deck::paper);
+        if (uiAssets && !uiAssets->drawBust(ren, mc.portraitIdx, deck::inner(bust, 2)))
+            uiAssets->drawMiniPortrait(ren, mc.portraitIdx, true, bust);
+        p.label({mr.x+71,mr.y+12,143,30},mc.name,2,kColText);
+        char level[64];
+        std::snprintf(level,sizeof(level),"Lv.%d %s",mc.level,mc.className.c_str());
+        p.label({mr.x+71,mr.y+44,143,30},level,2,deck::muted);
+        p.label({mr.x+8,mr.y+86,208,30},focused?"A: Swap":mc.inActiveParty?"In Party":"Reserve",2,deck::gold,true);
         ++row;
     }
 }
@@ -3207,9 +3438,10 @@ void HudBottom::renderPausePartyTab(SDL_Renderer* ren, const LivePartyState& par
 void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int activeSaveSlot,
                                      const std::array<bool, 4>& slotExists, int graphicsScaleMode,
                                      int languageId, const LivePartyState* party,
-                                     bool screensSwapped, int scaleFilter, bool showFps) const {
+                                     bool screensSwapped, int scaleFilter, bool showFps, const UiAssets* assets) const {
+    const deck::Paint p{ren,assets,deckText_};
     SDL_Rect leftCard{24, oy + 88, 480, 580};
-    drawBevelFrame(ren, leftCard, kColSurface, false, false, true);
+    p.iron(leftCard,false,true);
     BitmapText::drawShadowed(ren, 40, oy + 101, 3, "Display & System", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
 
     static constexpr const char* kVpTitles[3] = {"Native 1x", "Close Zoom", "Classic 3:2"};
@@ -3271,7 +3503,7 @@ void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int
     drawBevelFrame(ren, swpR, pressedId_ == kPressIdSysSwap ? kColPressed : (screensSwapped ? kMenuFocus : kColElevated),
                    screensSwapped, pressedId_ == kPressIdSysSwap, false);
     BitmapText::drawCenteredShadowed(ren, swpR.x + swpR.w / 2, swpR.y + 28, 2,
-                                     screensSwapped ? "Swapped (R2)" : "Swap (R2)",
+                                     screensSwapped ? "Swapped (R2)" : "Swap Screens (R2)",
                                      screensSwapped ? kColGoldHi.r : kColText.r,
                                      screensSwapped ? kColGoldHi.g : kColText.g,
                                      screensSwapped ? kColGoldHi.b : kColText.b);
@@ -3299,19 +3531,28 @@ void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int
                                      kColMuted.r, kColMuted.g, kColMuted.b);
 
     SDL_Rect rightCard{520, oy + 88, 480, 580};
-    drawBevelFrame(ren, rightCard, kColSurface, false, false, true);
-    BitmapText::drawShadowed(ren, 536, oy + 101, 3, "Quick Save Slots", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    p.iron(rightCard,false,true);
+    BitmapText::drawShadowed(ren, 536, oy + 101, 3, "Save Tomes", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
     for (int s = 0; s < 4; ++s) {
         SDL_Rect sr{536, oy + 140 + s * 116, 448, 104};
         bool sel = (s == activeSaveSlot);
         bool exists = slotExists[static_cast<size_t>(s)];
         bool pressed = (pressedId_ == kPressIdSysSaveSlotBase + s);
         drawBevelFrame(ren, sr, pressed ? kColPressed : (sel ? kMenuFocus : kColElevated), sel, pressed, false);
-        char lbl[24];
-        std::snprintf(lbl, sizeof(lbl), "Slot %d", s + 1);
+        p.fill({sr.x+6,sr.y+5,5,sr.h-10},deck::gold);
         const bool hasMeta = exists && party && party->saveSlots[static_cast<size_t>(s)].exists;
+        if(exists && assets) {
+            SDL_Rect bust{sr.x+17,sr.y+16,62,72};
+            p.fill(bust,{239,225,196,255});
+            const int bustIdx = (hasMeta && party->saveSlots[static_cast<size_t>(s)].heroName == "Lasiel") ? 6 : 0;
+            if (!assets->drawBust(ren, bustIdx, deck::inner(bust, 2)))
+                assets->drawMiniPortrait(ren, bustIdx, true, bust);
+        }
+        char lbl[24];
+        if (s == 3) std::snprintf(lbl, sizeof(lbl), "AUTO");
+        else std::snprintf(lbl, sizeof(lbl), "S%d", s + 1);
         const int labelY = sr.y + (hasMeta ? 22 : 42);
-        BitmapText::drawShadowed(ren, sr.x + 20, labelY, 2, lbl,
+        BitmapText::drawShadowed(ren, sr.x + (exists?90:20), labelY, 2, lbl,
                                  sel ? kColGoldHi.r : kColText.r,
                                  sel ? kColGoldHi.g : kColText.g,
                                  sel ? kColGoldHi.b : kColText.b);
@@ -3324,8 +3565,8 @@ void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int
             const auto& sm = party->saveSlots[static_cast<size_t>(s)];
             char meta[64];
             std::snprintf(meta, sizeof(meta), "Lv.%d %s  %dG", sm.level, sm.className.c_str(), sm.gold);
-            const int scale = BitmapText::measureWidth(meta, 2) <= sr.w - 40 ? 2 : 1;
-            BitmapText::drawShadowed(ren, sr.x + 20, sr.y + 60, scale, meta, kColMuted.r, kColMuted.g, kColMuted.b);
+            const int scale = BitmapText::measureWidth(meta, 2) <= sr.w - 105 ? 2 : 1;
+            BitmapText::drawShadowed(ren, sr.x + (exists?90:20), sr.y + 60, scale, meta, kColMuted.r, kColMuted.g, kColMuted.b);
         }
     }
     BitmapText::drawCenteredShadowed(ren, 760, oy + 618, 2, "Use Save / Load / Del below",
@@ -3333,145 +3574,226 @@ void HudBottom::renderPauseSystemTab(SDL_Renderer* ren, int oy, int ffSpeed, int
 }
 
 void HudBottom::renderTitleDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
-                                const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                                int languageId, int scaleFilter) const {
-    SDL_Rect hdr{36, oy + 28, 952, 126};
-    drawBevelFrame(ren, hdr, kColHudHdr, true, false, true);
-    BitmapText::drawCenteredShadowed(ren, 512, oy + 52, 4, "INOTIA 3", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-    BitmapText::drawCenteredShadowed(ren, 512, oy + 104, 2, "Children of Carnia", kColMuted.r, kColMuted.g, kColMuted.b);
+                                const std::array<bool,4>& slotExists, int graphicsScaleMode,
+                                int languageId, int scaleFilter, int focus, const UiAssets* assets) const {
+    const deck::Paint p{ren,assets,deckText_};
+    p.iron({30,oy+26,964,104},false,true);
+    p.label({58,oy+42,560,42},"INOTIA 3",4,deck::gold);
+    p.label({58,oy+86,560,26},"Carnia Grimoire",2,deck::muted);
+    p.key({700,oy+65,26,26},"A");
+    p.label({736,oy+65,148,26},"Start / Load",2,kColText);
+    p.key({894,oy+65,26,26},"B");
+    p.label({930,oy+65,50,26},"Back",2,kColText);
 
-    SDL_Rect ng{212, oy + 186, 600, 118};
-    drawBevelFrame(ren, ng, pressedId_ == 400 ? kColPressed : kColHover, true, pressedId_ == 400, true);
-    BitmapText::drawCenteredShadowed(ren, 512, oy + 220, 4, "NEW GAME", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-    BitmapText::drawCenteredShadowed(ren, 512, oy + 268, 2, "Start a new journey", kColText.r, kColText.g, kColText.b);
-
+    const SDL_Rect ng = newGameRect(oy);
+    p.iron(ng,focus == 0 || pressedId_ == 400);
+    p.label({60,ng.y+17,622,42},"NEW GAME",4,deck::gold);
+    p.label({60,ng.y+60,622,28},"Forge a hero and begin your journey across Carnia.",2,deck::muted);
+    p.cta({732,ng.y+24,232,56},"Select Class (A)",pressedId_ == 400,2);
+    p.label({30,oy+264,310,32},"CONTINUE FROM SAVE TOME",2,focus == 1 ? deck::focus : deck::gold);
+    p.divider(344,oy+280,650);
     for (int i = 0; i < 4; ++i) {
-        SDL_Rect r{36 + i * 242, oy + 344, 228, 178};
-        const auto& sm = party.saveSlots[static_cast<size_t>(i)];
-        const bool exists = sm.exists || slotExists[static_cast<size_t>(i)];
-        drawBevelFrame(ren, r, exists ? kColSurface : kColSocket, exists, pressedId_ == 410 + i, exists);
-        char sTitle[24];
-        std::snprintf(sTitle, sizeof(sTitle), "Slot %d", i + 1);
-        BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 20, 2, sTitle,
-                                         exists ? kColGoldHi.r : kColDimText.r,
-                                         exists ? kColGoldHi.g : kColDimText.g,
-                                         exists ? kColGoldHi.b : kColDimText.b);
-        if (sm.exists) {
-            std::string nm = sm.heroName.empty() ? sm.className : sm.heroName;
-            if (nm.size() > 14) nm = nm.substr(0, 14);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 62, 2, nm, kColText.r, kColText.g, kColText.b);
-            char lv[32];
-            std::snprintf(lv, sizeof(lv), "Lv.%d %s", sm.level, sm.className.substr(0, 8).c_str());
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 94, 1, lv, kColGold.r, kColGold.g, kColGold.b);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 118, 1, sm.mapName.substr(0, 18),
-                                             kColMuted.r, kColMuted.g, kColMuted.b);
-            char gp[24];
-            std::snprintf(gp, sizeof(gp), "%d G", sm.gold);
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 144, 1, gp, 130, 230, 148);
-        } else {
-            BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 88, 2, exists ? "Load" : "Empty",
-                                             exists ? 130 : kColDimText.r,
-                                             exists ? 230 : kColDimText.g,
-                                             exists ? 148 : kColDimText.b);
+        const SDL_Rect b = tomeRect(i,oy);
+        const auto& sm = party.saveSlots[i];
+        const bool present = sm.exists || slotExists[i];
+        const bool selected = focus == i+2 || pressedId_ == 410+i;
+        if (present) {
+            p.folio(b,18);
+            if (selected) p.rim(deck::inner(b,-2),deck::focus,2);
+        } else p.iron(b,selected);
+        char buf[48];
+        if (i == 3) std::snprintf(buf, sizeof(buf), "AUTO");
+        else std::snprintf(buf, sizeof(buf), "Slot %d", i + 1);
+        p.label({b.x+24,b.y+17,86,26},buf,2,present ? deck::gold : kColText);
+        p.fill({b.x+18,b.y+51,b.w-36,1},deck::brass);
+        if (!present) {
+            p.label({b.x+138,b.y+17,70,26},"Empty",2,deck::muted);
+            p.label({b.x,b.y+98,b.w,32},"Unwritten Tome",2,deck::muted,true);
+            p.label({b.x,b.y+184,b.w,28},"No save data",2,deck::muted,true);
+            continue;
         }
+        p.seal({b.x+124,b.y+17,82,26},i == 3 ? "AUTO" : "Saved");
+        if (!sm.exists) {
+            p.label({b.x,b.y+98,b.w,32},"Load",2,kColText,true);
+            continue;
+        }
+        // The summary has no portrait field. Use the prologue bust when explicitly named.
+        p.bust({b.x+18,b.y+66,58,62},sm.heroName == "Lasiel" ? 6 : 0);
+        p.label({b.x+86,b.y+65,132,26},sm.heroName.empty() ? sm.className : sm.heroName,2,kColText);
+        std::snprintf(buf,sizeof(buf),"Lv.%d",sm.level);
+        p.label({b.x+86,b.y+95,130,18},buf,2,deck::muted);
+        p.label({b.x+86,b.y+116,130,18},sm.className,2,deck::muted);
+        p.label({b.x+18,b.y+142,b.w-36,24},sm.mapName,2,kColText);
+        p.fill({b.x+18,b.y+176,b.w-36,32},deck::rail);
+        p.sprite(Ornament::Pile,{b.x+26,b.y+184,24,16});
+        std::snprintf(buf,sizeof(buf),"%d G",sm.gold);
+        p.label({b.x+56,b.y+176,b.w-76,32},buf,2,deck::gold);
     }
 
-    static constexpr const char* kScaleNames[3] = {"Native 1x", "Close Zoom", "Classic 3:2"};
-    const char* fName = (scaleFilter != 0) ? "Smooth" : "Crisp";
-    SDL_Rect disp{36, oy + 566, 468, 92};
-    drawBevelFrame(ren, disp, pressedId_ == 420 ? kColPressed : kColElevated, false, pressedId_ == 420, false);
-    BitmapText::drawCenteredShadowed(ren, disp.x + disp.w / 2, disp.y + 34, 2,
-                                     std::string("Display: ") + kScaleNames[std::clamp(graphicsScaleMode, 0, 2)] + " (" + fName + ")",
-                                     kColText.r, kColText.g, kColText.b);
-    SDL_Rect lang{520, oy + 566, 468, 92};
-    drawBevelFrame(ren, lang, pressedId_ == 421 ? kColPressed : kColElevated, false, pressedId_ == 421, false);
-    BitmapText::drawCenteredShadowed(ren, lang.x + lang.w / 2, lang.y + 34, 2,
-                                     (languageId == 1 || languageId == 3) ? "Language: French" : "Language: English",
-                                     kColText.r, kColText.g, kColText.b);
+    static constexpr const char* modes[] = {"Native 1x","Close Zoom","Classic 3:2"};
+    char mode[32];
+    std::snprintf(mode,sizeof(mode),"%s (%s)",modes[std::clamp(graphicsScaleMode,0,2)],scaleFilter ? "Smooth" : "Crisp");
+    const char* language = (languageId == 1 || languageId == 3) ? "French" : "English";
+    for (int i = 0; i < 2; ++i) {
+        const auto b = preferenceRect(i,oy);
+        p.iron(b,pressedId_ == 420+i);
+        p.sprite(Ornament::Gear,{b.x+21,b.y+18,28,28});
+        p.label({b.x+61,b.y,150,b.h},i ? "Language" : "Display Mode",2,kColText);
+        p.label({b.x+218,b.y,244,b.h},i ? language : mode,2,deck::gold,true);
+    }
 }
 
 void HudBottom::renderClassSelectDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
-                                      const UiAssets* uiAssets) const {
-    SDL_Rect hdr{36, oy + 16, 952, 62};
-    drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
-    BitmapText::drawCenteredShadowed(ren, 512, oy + 32, 3, "Choose Your Class", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-
+                                      const UiAssets* assets) const {
+    const deck::Paint p{ren,assets,deckText_};
+    p.iron({28,oy+24,968,66},false,true);
+    p.label({52,oy+24,462,66},"Choose Your Class",3,deck::gold);
+    p.label({536,oy+24,440,66},"Tap a crest or use D-Pad to preview",2,deck::muted);
     for (int i = 0; i < 6; ++i) {
-        int col = i % 3, row = i / 3;
-        SDL_Rect r{36 + col * 324, oy + 96 + row * 224, 306, 206};
-        const bool sel = (i == party.selectedClassId);
-        const auto& cp = party.classPreviews[static_cast<size_t>(i)];
-        drawBevelFrame(ren, r, sel ? kColHover : kColSurface, sel, pressedId_ == 430 + i, sel);
-        SDL_Rect pWell{r.x + 12, r.y + 18, 92, 108};
-        drawBevelFrame(ren, pWell, kColSocket, sel, false, false);
-        if (uiAssets && cp.starterIconIdx >= 0)
-            uiAssets->drawSkillIconByIndex(ren, cp.starterIconIdx, {pWell.x + 8, pWell.y + 16, 76, 76}, false);
-        const auto name = cp.name.substr(0, 28);
-        BitmapText::drawShadowed(ren, r.x + 116, r.y + 20, BitmapText::measureWidth(name, 2) <= 182 ? 2 : 1, name,
-                                 sel ? kColGoldHi.r : kColText.r, sel ? kColGoldHi.g : kColText.g, sel ? kColGoldHi.b : kColText.b);
-        char stats[3][32];
-        std::snprintf(stats[0], sizeof(stats[0]), "STR:%d DEX:%d", cp.str, cp.dex);
-        std::snprintf(stats[1], sizeof(stats[1]), "VIT:%d INT:%d", cp.vit, cp.intel);
-        std::snprintf(stats[2], sizeof(stats[2]), "MEN:%d", cp.men);
-        for (int j = 0; j < 3; ++j)
-            BitmapText::drawShadowed(ren, r.x + 116, r.y + 54 + j * 27, 2, stats[j], kColMuted.r, kColMuted.g, kColMuted.b);
-        const auto skill = cp.starterSkill.substr(0, 44);
-        BitmapText::drawCenteredShadowed(ren, r.x + r.w / 2, r.y + 156,
-                                         BitmapText::measureWidth(skill, 2) <= 284 ? 2 : 1, skill, 140, 220, 245);
+        const auto b = classCardRect(i,oy);
+        const auto& cp = party.classPreviews[i];
+        const bool selected = i == party.selectedClassId;
+        p.iron(b,selected || pressedId_ == 430+i);
+        p.sprite(selected ? Ornament::Light : Ornament::Dark,{b.x+18,b.y+46,84,84});
+        if (assets && cp.starterIconIdx >= 0)
+            assets->drawSkillIconByIndex(ren,cp.starterIconIdx,{b.x+33,b.y+61,54,54});
+        const int x = b.x+116;
+        p.label({x,b.y+26,selected ? 220 : 342,34},cp.name,3,selected ? deck::gold : kColText);
+        if (selected) p.seal({b.x+340,b.y+29,118,28},"Selected");
+        const int values[] = {cp.str,cp.dex,cp.vit,cp.intel,cp.men};
+        static constexpr const char* stats[] = {"STR","DEX","VIT","INT","MEN","LUK"};
+        for (int j = 0; j < 6; ++j) {
+            const int sx = x+114*(j%3), y = b.y+68+25*(j/3);
+            p.label({sx,y,44,20},stats[j],2,deck::muted);
+            char value[16] = "??";
+            if (j < 5) std::snprintf(value,sizeof(value),"%d",values[j]);
+            p.label({sx+48,y,50,20},value,2,kColText);
+        }
+        p.label({x,b.y+124,94,24},"Starter",2,deck::muted);
+        p.label({x+98,b.y+124,244,24},cp.starterSkill,2,deck::gold);
+    }
+    const auto back = classBackRect(oy);
+    p.iron(back,pressedId_ == 440);
+    p.label(back,"Back (B)",3,kColText,true);
+    char start[96];
+    const auto& name = party.classPreviews[std::clamp(party.selectedClassId,0,5)].name;
+    std::snprintf(start,sizeof(start),"Start Story as %s (A)",name.c_str());
+    p.cta(classStartRect(oy),start,pressedId_ == 441);
+}
+
+void HudBottom::renderChronicle(SDL_Renderer* ren, int oy, const GameUiSnapshot& ui,
+                                const UiAssets* assets, int speed, const std::string& toast) const {
+    const deck::Paint p{ren,assets,deckText_};
+    const bool choice = ui.awaitingChoice;
+    const bool ready = !choice && ui.canAdvanceDialog;
+    const bool canSkip = !choice && ui.cutsceneSkipAvailable;
+    const bool narration = ready && ui.narration;
+    const bool history = ready && !ui.previousPage.empty();
+    p.iron({30,oy+24,964,72},false,true);
+    p.sprite(Ornament::Speech,{54,oy+44,32,31});
+    p.label({104,oy+24,536,72},narration && ui.eventId == 0 ? "Prologue Chronicle" : "Cutscene Chronicle",3,deck::gold);
+    const std::string_view speaker = ui.speaker;
+    std::string_view tag = choice ? "Choice" : !ready ? "Scene" : narration ? "Narration" : "Dialogue";
+    if (ready && !narration && !speaker.empty()) tag = speaker;
+    const int sealW = std::clamp(26+int(tag.size())*12,116,300);
+    p.seal({964-sealW,oy+45,sealW,30},tag);
+
+    const SDL_Rect card{30,oy+(narration && !history ? 178 : 116),964,history ? 242 : narration ? 300 : 448};
+    p.folio(card);
+    if (!ready) {
+        p.label({card.x,card.y+162,card.w,48},choice ? "Choose a response" : "Scene in progress",3,deck::gold,true);
+        p.divider(340,card.y+224,344);
+        p.label({card.x,card.y+240,card.w,42},choice ? "Use D-Pad and A on the game screen" : "Watch the game screen",2,kColText,true);
+    } else if (narration) {
+        p.label({card.x,card.y+24,card.w,36},"NARRATION",2,deck::gold,true);
+        p.divider(372,card.y+66,280);
+        p.paragraph({78,card.y+80,868,card.h-108},ui.page,4,kColText,true,ui.shown);
+    } else {
+        const bool face = ui.portrait >= 0 && ui.portrait < 20 && assets;
+        if (face) p.bust({72,card.y+card.h/2-72,144,144},ui.portrait);
+        const int x = face ? 248 : 80;
+        const int top = card.y+(history ? 26 : 120);
+        p.label({x,top,942-x,40},speaker.empty() ? "Dialogue" : speaker,3,deck::gold);
+        p.divider(x,top+50,340);
+        p.paragraph({x,top+62,950-x,history ? 130 : 140},ui.page,3,kColText,false,ui.shown);
+    }
+    if (history) {
+        p.iron({30,oy+374,964,190},false,true);
+        p.label({58,oy+388,270,32},"DIALOGUE LOG",2,deck::gold);
+        p.divider(256,oy+405,708);
+        p.label({58,oy+432,880,24},ui.previousSpeaker.empty() ? "Narration" : std::string_view(ui.previousSpeaker),2,deck::gold);
+        p.paragraph({58,oy+458,906,88},ui.previousPage,2,kColText,false);
     }
 
-    SDL_Rect bk{36, oy + 568, 456, 108};
-    drawBevelFrame(ren, bk, pressedId_ == 440 ? kColPressed : kColElevated, false, pressedId_ == 440, false);
-    BitmapText::drawCenteredShadowed(ren, bk.x + bk.w / 2, bk.y + 40, 3, "Back (B)", kColText.r, kColText.g, kColText.b);
-    SDL_Rect go{532, oy + 568, 456, 108};
-    drawBevelFrame(ren, go, pressedId_ == 441 ? kColPressed : kColHover, true, pressedId_ == 441, true);
-    BitmapText::drawCenteredShadowed(ren, go.x + go.w / 2, go.y + 40, 3, "Start Story (A)", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    const auto next = nextRect(oy), skip = skipRect(oy);
+    if (ready) {
+        p.cta(next,ui.revealingDialog ? "Show Full Text (A)" : "Next Dialog (A)",pressedId_ == kPressIdCutNext);
+        p.rim(next,deck::focus,2);
+    } else {
+        p.iron(next);
+        p.label(next,choice ? "Choose on game screen" : "Waiting",3,deck::muted,true);
+    }
+    p.iron(skip,canSkip && pressedId_ == kPressIdCutSkip);
+    p.label(skip,canSkip ? "Skip Cutscene" : "Skip Locked",3,canSkip ? kColText : deck::muted,true);
+    p.iron({30,oy+684,964,56},false,true);
+    p.fill({50,oy+690,924,44},deck::rail);
+    p.key({54,oy+699,26,26},"A");
+    p.label({90,oy+684,104,56},choice ? "Confirm" : "Next",2,deck::muted);
+    const auto speedBox = speedRect(oy);
+    if (!choice && pressedId_ == kPressIdCutSpeed) p.rim(deck::inner(speedBox,4),deck::focus);
+    char factor[8];
+    std::snprintf(factor,sizeof(factor),"%dx",std::clamp(speed,1,3));
+    p.key({speedBox.x+10,oy+699,128,26},"SELECT+R1");
+    p.label({speedBox.x+150,oy+684,142,56},"Scene Speed",2,deck::muted);
+    p.seal({speedBox.x+298,oy+699,52,26},factor);
+    // Phase 8B reveal follows real UI time even when scene simulation is accelerated.
+    p.label({582,oy+684,180,56},toast,2,deck::gold,true);
+    p.label({770,oy+684,128,56},"Text Speed",2,deck::muted);
+    p.seal({910,oy+699,56,26},"1x");
 }
 
 void HudBottom::renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
                                const UiAssets* uiAssets) const {
     const auto& c = party.companion;
+    const deck::Paint p{ren,uiAssets,deckText_};
     SDL_Rect hdr{28, oy + 24, 968, 60};
-    drawBevelFrame(ren, hdr, kColHudHdr, false, false, true);
-    BitmapText::drawShadowed(ren, 48, oy + 40, 3, c.shopTitle.empty() ? "Shop" : c.shopTitle.substr(0, 22),
-                             kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+    p.iron(hdr,false,true);
+    if(uiAssets) uiAssets->drawOrnament(ren,Ornament::Signpost,{46,oy+34,39,39});
+    p.label({98,oy+30,610,48},c.shopTitle.empty()?"Shop":c.shopTitle,3,deck::gold);
     char gBuf[48];
     if (c.shopIsStorage) std::snprintf(gBuf, sizeof(gBuf), "Bag %d/80  Box %d/40", c.bagCount, c.storageCount);
     else std::snprintf(gBuf, sizeof(gBuf), "%d G", party.menuEquip.gold);
     BitmapText::drawShadowed(ren, 972 - BitmapText::measureWidth(gBuf, 2), oy + 44, 2, gBuf, kColGold.r, kColGold.g, kColGold.b);
     const int tabCount = c.shopIsStorage ? 2 : 3;
-    const int tabW = c.shopIsStorage ? 476 : 312;
+
     static constexpr const char* kShopTabs[3] = {"Buy", "Sell", "Investigate"};
     static constexpr const char* kStorTabs[2] = {"Deposit to Box", "Withdraw to Bag"};
     for (int t = 0; t < tabCount; ++t) {
-        SDL_Rect tr{28 + t * (tabW + 16), oy + 108, tabW, 64};
-        bool active = (c.shopTab == t);
-        drawBevelFrame(ren, tr, active ? kMenuFocus : kColElevated, active, pressedId_ == 460 + t, active);
-        BitmapText::drawCenteredShadowed(ren, tr.x + tr.w / 2, tr.y + 24, 2,
-                                         c.shopIsStorage ? kStorTabs[t] : kShopTabs[t],
-                                         active ? kColGoldHi.r : kColText.r,
-                                         active ? kColGoldHi.g : kColText.g,
-                                         active ? kColGoldHi.b : kColText.b);
+        auto tr=shopTabRect(t,oy,c.shopIsStorage);
+        const char* caption=c.shopIsStorage?kStorTabs[t]:kShopTabs[t];
+        if(c.shopTab==t) p.cta(tr,caption,pressedId_==460+t,2);
+        else { p.iron(tr); p.label(tr,caption,2,kColText,true); }
     }
 
     SDL_Rect left{28, oy + 196, 476, 424};
     SDL_Rect right{520, oy + 196, 476, 424};
-    drawBevelFrame(ren, left, kColSurface, false, false, true);
-    drawBevelFrame(ren, right, kColSurface, false, false, true);
+    p.folio(left);
+    p.iron(right,false,true);
     if (!c.shopSelectedItem.present) {
-        BitmapText::drawCenteredShadowed(ren, 266, oy + 398, 2, "No item selected", kColMuted.r, kColMuted.g, kColMuted.b);
+        p.label(left,"No item selected",2,deck::muted,true);
         BitmapText::drawCenteredShadowed(ren, 758, oy + 398, 2, "Pick an item on top screen", kColDimText.r, kColDimText.g, kColDimText.b);
     } else {
         const auto& it = c.shopSelectedItem;
         SDL_Rect well{48, oy + 224, 72, 72};
         drawBevelFrame(ren, well, kColSocket, true, false, false);
         if (uiAssets && it.iconAtlasIdx >= 0) uiAssets->drawItemIcon(ren, it.iconAtlasIdx, {well.x + 6, well.y + 6, 60, 60}, false);
-        BitmapText::drawShadowed(ren, 136, oy + 232, 2, it.name.substr(0, 22), kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+        p.paragraph({136,oy+218,338,46},it.name,2,kColText,false);
         char pBuf[48];
         if (!c.shopIsStorage && c.shopSelectedPrice > 0) std::snprintf(pBuf, sizeof(pBuf), "Price: %d G", c.shopSelectedPrice);
+        else if (!c.shopIsStorage && c.shopTab==2 && c.shopSellValue>0) std::snprintf(pBuf,sizeof(pBuf),"Sell value: %d G",c.shopSellValue);
         else if (c.shopCompareSlot >= 0) std::snprintf(pBuf, sizeof(pBuf), "Req Lv.%d", std::max(1, it.equipLevel));
         else std::snprintf(pBuf, sizeof(pBuf), "%s", "Inventory item");
-        BitmapText::drawShadowed(ren, 136, oy + 264, 2, pBuf, kColGold.r, kColGold.g, kColGold.b);
+        p.label({136,oy+266,338,28},pBuf,2,deck::gold);
         if (c.shopCompareSlot >= 0) {
             for (int row = 0; row < 3; ++row) {
                 for (int x : {44,536})
@@ -3498,29 +3820,24 @@ void HudBottom::renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& 
             drawD(oy + 408, "DEF", it.def - (eq.present ? eq.def : 0));
             drawD(oy + 476, "M.DEF", it.magDef - (eq.present ? eq.magDef : 0));
         } else {
-            drawBevelFrame(ren, {44, oy + 323, 444, 78}, kColSocket, false, false);
-            BitmapText::drawCenteredShadowed(ren, 266, oy + 354, 2,
-                c.shopUse.empty() ? "Consumable / Material" : c.shopUse, kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
+            p.fill({50,oy+320,430,176},deck::rail);
+            p.rim({50,oy+320,430,176},deck::brass);
+            p.paragraph({66,oy+342,398,138},c.shopUse.empty()?"Consumable / Material":c.shopUse,2,kColText,false);
+            p.label({540,oy+220,430,42},"Compare vs Equipped",2,deck::gold);
             BitmapText::drawCenteredShadowed(ren, 758, oy + 398, 2, "No equipment comparison",
                                              kColDimText.r, kColDimText.g, kColDimText.b);
         }
     }
 
-    if (!c.shopIsStorage && c.shopTab == 2) {
-        SDL_Rect b1{28, oy + 648, 308, 92};
-        SDL_Rect b2{352, oy + 648, 308, 92};
-        SDL_Rect b3{676, oy + 648, 320, 92};
-        drawBevelFrame(ren, b1, pressedId_ == 470 ? kColPressed : kMenuFocus, true, pressedId_ == 470, true);
-        BitmapText::drawCenteredShadowed(ren, b1.x + b1.w / 2, b1.y + 36, 2, "Inspect (A)", kColGoldHi.r, kColGoldHi.g, kColGoldHi.b);
-        if (c.shopCanEnchant) {
-            drawBevelFrame(ren, b2, pressedId_ == 471 ? kColPressed : RgbaColor{52, 42, 72, 255}, true, pressedId_ == 471, false);
-            BitmapText::drawCenteredShadowed(ren, b2.x + b2.w / 2, b2.y + 36, 2, "Enchant (X)", kColText.r, kColText.g, kColText.b);
-        }
-        drawBevelFrame(ren, b3, pressedId_ == 472 ? kColPressed : RgbaColor{56, 36, 34, 255}, false, pressedId_ == 472, false);
-        BitmapText::drawCenteredShadowed(ren, b3.x + b3.w / 2, b3.y + 36, 2, "Close (B)", kColText.r, kColText.g, kColText.b);
+    if (!c.shopIsStorage) {
+        p.cta(shopAction(0,oy),c.shopTab==2?"Investigate (A)":c.shopTab?"Sell (A)":"Buy (A)",pressedId_==470,2);
+        bool can=c.shopTab==2 && c.shopCanEnchant && c.shopCompareSlot>=0;
+        p.iron(shopAction(1,oy),can && pressedId_==471);
+        p.label(shopAction(1,oy),"Enchant (X)",2,can?deck::gold:kColDimText,true);
+        p.iron(shopAction(2,oy),pressedId_==472);
+        p.label(shopAction(2,oy),"Close (B)",2,kColText,true);
     } else {
-        const char* actLbl = c.shopIsStorage ? (c.shopTab == 0 ? "Deposit (A)" : "Withdraw (A)")
-                                             : (c.shopTab == 0 ? "Buy Item (A)" : "Sell Item (A)");
+        const char* actLbl = c.shopTab == 0 ? "Deposit (A)" : "Withdraw (A)";
         SDL_Rect b1{28, oy + 648, 476, 92};
         SDL_Rect b2{520, oy + 648, 476, 92};
         drawBevelFrame(ren, b1, pressedId_ == 470 ? kColPressed : kColHover, true, pressedId_ == 470, true);

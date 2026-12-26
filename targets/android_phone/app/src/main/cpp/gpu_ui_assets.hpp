@@ -1,6 +1,8 @@
 #pragma once
 
 #include "asset_formats.hpp"
+#include "sprite_pack.hpp"
+#include <array>
 #include "gpu_2d_renderer.hpp"
 
 #include <GLES2/gl2.h>
@@ -15,16 +17,22 @@ class GpuUiAssets {
 public:
     ~GpuUiAssets() { shutdown(); }
 
-    bool init(const std::string& resDir);
+    bool init(const std::string& resDir,const native::SpritePack& pack);
     void uploadToGpu();
     void shutdown();
     void onContextLost();
 
-    bool drawSkillIcon(Gpu2dRenderer& r, int iconIdx, float x, float y, float w, float h, bool dimmed = false) const;
-    bool drawItemIcon(Gpu2dRenderer& r, int itemIconId, float x, float y, float w, float h, bool dimmed = false) const;
+    bool drawSocket(Gpu2dRenderer&,bool light,float x,float y,float size,uint8_t alpha) const;
+    bool drawGear(Gpu2dRenderer&,float x,float y,float size,uint8_t alpha) const;
+    bool drawAttackButton(Gpu2dRenderer& r, float x, float y, float size, bool pressed, uint8_t alpha) const;
+    bool drawSkillIcon(Gpu2dRenderer& r, int iconIdx, float x, float y, float w, float h, bool dimmed = false, uint8_t opacity = 255) const;
+    bool drawItemIcon(Gpu2dRenderer& r, int itemIconId, float x, float y, float w, float h, bool dimmed = false, uint8_t opacity = 255) const;
     bool drawMiniPortrait(Gpu2dRenderer& r, int portraitIdx, bool activeColor,
-                          float x, float y, float w, float h) const;
-    void drawMinimapTerrain(Gpu2dRenderer& r, const MapData& map, float x, float y, float w, float h);
+                          float x, float y, float w, float h, uint8_t opacity = 255) const;
+    void prepareMinimap(const MapData& map,int mapId);
+    void computeMinimapFitRect(float x, float y, float w, float h,
+                               float& outX, float& outY, float& outW, float& outH) const;
+    void drawMinimapTerrain(Gpu2dRenderer& r,float x,float y,float w,float h,uint8_t opacity=255) const;
 
 private:
     struct Sheet {
@@ -34,11 +42,14 @@ private:
         GLuint tex = 0;
     };
 
+    Sheet ornaments_;
+    std::array<native::PngiRecord,25> cuts_{};
     Sheet skill_;
     Sheet item1_;
     Sheet item2_;
 
     GLuint minimapTex_ = 0;
+    int minimapId_=-1;
     int minimapW_ = 0;
     int minimapH_ = 0;
     const uint16_t* cachedTilesPtr_ = nullptr;

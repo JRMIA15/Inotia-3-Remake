@@ -10,6 +10,8 @@
 
 namespace inotia3 {
 
+namespace native { class GameApp; }
+
 struct GameUiSnapshot {
     int gameState = 0;
     int uiViewState = 0;
@@ -20,6 +22,14 @@ struct GameUiSnapshot {
     bool awaitingChoice = false;
     bool canAdvanceDialog = false;
     bool revealingDialog = false;
+    int titleFocus = 0; // New, Continue, then the four picker rows.
+    bool narration = false;
+    int eventId = -1;
+    int portrait = -1;
+    bool chronicleActive = false;
+    std::size_t shown = 0;
+    std::string speaker, page, previousSpeaker, previousPage;
+    void syncChronicle(const native::GameApp& app);
 };
 
 struct ButtonSkillBindings {
@@ -37,6 +47,8 @@ struct LearnedSkillInfo {
     bool isPassive = false;
     std::string name;
     std::string upgradeBlock;
+    std::string description;
+    int mp = 0, need = 0;
 };
 
 struct LiveShortcutSlot {
@@ -124,6 +136,7 @@ struct LiveMenuCharStats {
     int magDef = 0;
     int physCritTenths = 0;
     int magCritTenths = 0;
+    int hitPercent = 0;
     int physEvdTenths = 0;
     int magEvdTenths = 0;
 };
@@ -148,6 +161,9 @@ struct LiveEquipState {
     int32_t gold = 0;
     std::array<LiveItemSummary, 8> equipped{};
     LiveItemSummary selectedItem{};
+    int page = 0;
+    int cursor = 0;
+    bool confirming = false;
     bool selectedFromInventory = false;
     int compareSlot = -1;
 };
@@ -211,6 +227,7 @@ struct LiveCompanionState {
     std::string shopTitle;
     LiveItemSummary shopSelectedItem{};
     int shopSelectedPrice = 0;
+    int shopSellValue = 0;
     std::string shopUse;
     bool shopCanEnchant = false;
     int shopCompareSlot = -1;
@@ -266,6 +283,10 @@ struct LivePartyState {
     int selectedClassId = 0;
     LiveCompanionState companion{};
     std::vector<LiveQuestEntry> quests;
+    LiveQuestEntry completedEntry;
+    int journalIndex=0, completedCount=0;
+    bool journalCompleted=false, journalDetail=false;
+    std::array<int,3> partyAi{};
     uint64_t questStateHash = 0;
     std::vector<LiveMapMarker> mapMarkers;
     uint64_t mapMarkersHash = 0;

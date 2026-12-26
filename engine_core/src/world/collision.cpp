@@ -11,6 +11,22 @@ bool CollisionGrid::isTileBlocked(int tx, int ty) const {
     return map_->isBlocked(tx, ty);
 }
 
+bool CollisionGrid::isProjectileBlocked(int tx, int ty) const {
+    if (!map_ || map_->width == 0 || map_->height == 0) return false;
+    if (tx < 0 || ty < 0 || tx >= map_->width || ty >= map_->height) return true;
+    if (!map_->isBlocked(tx, ty)) return false;
+    // Verified across all 222 m*.dat maps: cliffs/mountains/rising ground/water/swamps
+    // allow ranged projectiles to pass over; solid walls outside these ranges block.
+    const uint16_t tid = map_->baseTileId(tx, ty);
+    if (tid <= 0x0BFu ||
+        (tid >= 0x340u && tid <= 0x35Fu) ||
+        (tid >= 0x3C0u && tid <= 0x3D4u) ||
+        (tid >= 0x410u && tid <= 0x43Fu)) {
+        return false;
+    }
+    return true;
+}
+
 bool CollisionGrid::isWalkable(float px, float py) const {
     if (!map_ || map_->width == 0 || map_->height == 0) return true;
     const float half = 6.0f;
@@ -52,6 +68,22 @@ bool CollisionGrid::isBlockedByMapFeature(Vec2 from, Vec2 to) const {
         }
     }
     return false;
+}
+
+bool CollisionGrid::hasLineOfSight(Vec2 from, Vec2 to) const {
+    if (!map_ || map_->width == 0 || map_->height == 0) return true;
+    const float dx = to.x - from.x;
+    const float dy = to.y - from.y;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1.0f) return true;
+    const int steps = std::max(1, static_cast<int>(std::ceil(len / 4.0f)));
+    for (int i = 1; i < steps; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        const int tx = static_cast<int>(std::floor((from.x + dx * t) / kTilePx));
+        const int ty = static_cast<int>(std::floor((from.y + dy * t) / kTilePx));
+        if (isProjectileBlocked(tx, ty)) return false;
+    }
+    return true;
 }
 
 Vec2 CollisionGrid::moveWithSlide(Vec2 pos, Vec2 delta) const {

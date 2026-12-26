@@ -1,4 +1,5 @@
 #include "ui_assets.hpp"
+#include "sprite_pack.hpp"
 #include "png_decoder.hpp"
 
 #include <algorithm>
@@ -62,6 +63,75 @@ bool UiAssets::init(const std::string& resDir, SDL_Renderer* botRen) {
     return hasSkillIcons() || hasItemIcons();
 }
 
+void UiAssets::cacheGrimoire(const native::SpritePack& pack) {
+    if (!botRen_) return;
+    // Copy only the requested subimages, using the original atlas row pitch.
+    auto cache = [&](SDL_Texture*& tex, const native::RgbaImage& image, native::PngiRecord src, Uint8 opacity) {
+        if (tex || !image.valid() || !src.w || !src.h ||
+            src.x + src.w > image.width || src.y + src.h > image.height ||
+            image.rgba.size() < size_t(image.width) * image.height * 4) return;
+        tex = SDL_CreateTexture(botRen_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, src.w, src.h);
+        if (!tex) return;
+        const auto* pixel = image.rgba.data() + (size_t(src.y) * image.width + src.x) * 4;
+        if (SDL_UpdateTexture(tex, nullptr, pixel, image.width * 4) != 0) {
+            SDL_DestroyTexture(tex);
+            tex = nullptr;
+            return;
+        }
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureAlphaMod(tex, opacity);
+    };
+    auto add = [&](Ornament id, const native::RgbaImage& sheet, native::PngiRecord src, Uint8 opacity = 255) {
+        cache(ornaments_[static_cast<size_t>(id)], sheet, src, opacity);
+    };
+    using namespace native::carnia;
+    add(Ornament::GearSlot,pack.ui1Sheet(),{101,2,37,34});
+    add(Ornament::GearFocus,pack.ui1Sheet(),{464,2,37,34});
+    add(Ornament::BagActive,pack.ui1Sheet(),{3,4,27,28});
+    add(Ornament::Bag,pack.ui1Sheet(),{37,5,27,26});
+    add(Ornament::QuestBag,pack.ui1Sheet(),{70,4,26,27});
+    add(Ornament::Bar,pack.ui2Sheet(),{102,2,39,36});
+    add(Ornament::BarFocus,pack.ui2Sheet(),{144,2,39,36});
+    for (int i=0;i<8;++i)
+        add(static_cast<Ornament>(int(Ornament::Empty0)+i),pack.ui1Sheet(),
+            {uint16_t(394+35*(i%2)),uint16_t(2+35*(i/2)),32,32},195);
+    add(Ornament::Wood, pack.titleSheet(), wood);
+    add(Ornament::Stone, pack.titleSheet(), stone);
+    add(Ornament::Light, pack.ui0Sheet(), light);
+    add(Ornament::Dark, pack.ui0Sheet(), dark);
+    add(Ornament::Pile, pack.ui1Sheet(), pile);
+    add(Ornament::Gear, pack.mainMenuSheet(), gear);
+    add(Ornament::Speech, pack.questSheet(), speech);
+    add(Ornament::Coin, pack.questSheet(), coin);
+    add(Ornament::Signpost,pack.questSheet(),{142,428,39,39});
+    add(Ornament::Question,pack.questSheet(),{376,389,12,15});
+    add(Ornament::Exclamation,pack.questSheet(),{356,389,10,15});
+    for (int i = 0; i < 4; ++i)
+        add(static_cast<Ornament>(int(Ornament::TL) + i), pack.ui2Sheet(), corners[i], 199);
+    for (int i = 0; i < int(busts_.size()); ++i) {
+        const native::RgbaImage* sheet = nullptr;
+        native::PngiRecord piece{};
+        if (pack.getMiniPortraitSlice(i, sheet, piece) && sheet)
+            cache(busts_[i], *sheet, piece, 255);
+    }
+}
+
+bool UiAssets::drawOrnament(SDL_Renderer* ren, Ornament id, const SDL_Rect& dst) const {
+    const auto i = static_cast<size_t>(id);
+    return ren && ren == botRen_ && i < ornaments_.size() && ornaments_[i] &&
+           SDL_RenderCopy(ren, ornaments_[i], nullptr, &dst) == 0;
+}
+
+bool UiAssets::drawBust(SDL_Renderer* ren, int index, const SDL_Rect& dst) const {
+    if (!ren || ren != botRen_ || index < 0 || index >= int(busts_.size()) || !busts_[index]) return false;
+    int w = 0, h = 0;
+    if (SDL_QueryTexture(busts_[index], nullptr, nullptr, &w, &h) != 0 || w <= 0 || h <= 0) return false;
+    const float scale = std::min(float(dst.w) / w, float(dst.h) / h);
+    const int width = int(w * scale), height = int(h * scale);
+    SDL_Rect fit{dst.x + (dst.w - width) / 2, dst.y + dst.h - height, width, height};
+    return SDL_RenderCopy(ren, busts_[index], nullptr, &fit) == 0;
+}
+
 void UiAssets::shutdown() {
     auto destroyTex = [](SDL_Texture*& t) {
         if (t) {
@@ -69,6 +139,8 @@ void UiAssets::shutdown() {
             t = nullptr;
         }
     };
+    for (auto& tex : ornaments_) destroyTex(tex);
+    for (auto& tex : busts_) destroyTex(tex);
     destroyTex(botSkill_);
     destroyTex(botItem1_);
     destroyTex(botItem2_);

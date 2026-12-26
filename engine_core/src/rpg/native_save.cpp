@@ -333,6 +333,16 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
             writeBar(static_cast<uint16_t>(3 + i), state.reserveMercenaries[i].entity);
     for (size_t i = 0; i < state.absentStoryMembers.size(); ++i)
         writeBar(static_cast<uint16_t>(3 + state.reserveMercenaries.size() + i), state.absentStoryMembers[i].character);
+    // Optional POS1 tail: persist non-default NPC action poses (4=Dead, 5=Knee) without breaking older I3NS v2 saves.
+    bool hasAnyPose = false;
+    for (const auto& rec : state.persistentNpcs) {
+        if (rec.actionPose >= 0) { hasAnyPose = true; break; }
+    }
+    if (hasAnyPose) {
+        writeVal<uint32_t>(payload, 0x31534f50u); // POS1
+        writeVal<uint16_t>(payload, static_cast<uint16_t>(state.persistentNpcs.size()));
+        for (const auto& rec : state.persistentNpcs) writeVal<int8_t>(payload, rec.actionPose);
+    }
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
@@ -650,6 +660,17 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
                         }
                         tag = 0;
                         if (po < len && !readVal(p, len, po, tag)) return false;
+                    }
+                    if (tag == 0x31534f50u) { // POS1
+                        uint16_t poseCount = 0;
+                        if (readVal(p, len, po, poseCount)) {
+                            const size_t n = std::min<size_t>(poseCount, out.persistentNpcs.size());
+                            for (size_t k = 0; k < poseCount; ++k) {
+                                int8_t ap = -1;
+                                if (!readVal(p, len, po, ap)) break;
+                                if (k < n) out.persistentNpcs[k].actionPose = ap;
+                            }
+                        }
                     }
                 } else {
                     po = savePo;

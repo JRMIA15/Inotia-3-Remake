@@ -23,6 +23,8 @@ jmethodID gMidSoundVolume = nullptr;
 jmethodID gMidSoundSetVolume = nullptr;
 jmethodID gMidSoundStreamVolume = nullptr;
 jmethodID gMidSoundStopAll = nullptr;
+jmethodID gMidAmbientPlay = nullptr;
+jmethodID gMidAmbientStop = nullptr;
 jmethodID gMidReimport = nullptr;
 
 JNIEnv* getEnv(bool& didAttach) {
@@ -82,6 +84,8 @@ Java_com_inotia3_engine_NativeEngine_nativeInit(JNIEnv* env, jobject thiz,
         gMidSoundSetVolume = env->GetMethodID(cls, "onSoundSetVolume", "(II)V");
         gMidSoundStreamVolume = env->GetMethodID(cls, "onSoundStreamVolume", "(IZ)V");
         gMidSoundStopAll = env->GetMethodID(cls, "onSoundStopAll", "(Z)V");
+        gMidAmbientPlay = env->GetMethodID(cls, "onAmbientPlay", "(Ljava/lang/String;)V");
+        gMidAmbientStop = env->GetMethodID(cls, "onAmbientStop", "()V");
         gMidReimport = env->GetMethodID(cls, "onReimportRequested", "()V");
         clearJniException(env);
 
@@ -164,6 +168,24 @@ Java_com_inotia3_engine_NativeEngine_nativeInit(JNIEnv* env, jobject thiz,
             bool a = false; JNIEnv* e = getEnv(a);
             if (e && gBridgeObj && gMidSoundStopAll) {
                 e->CallVoidMethod(gBridgeObj, gMidSoundStopAll, static_cast<jboolean>(isStreaming));
+                clearJniException(e);
+            }
+            releaseEnv(a);
+        };
+        cbs.onPlayAmbient = [](const std::string& name) {
+            bool a = false; JNIEnv* e = getEnv(a);
+            if (e && gBridgeObj && gMidAmbientPlay) {
+                jstring jn = e->NewStringUTF(name.c_str());
+                e->CallVoidMethod(gBridgeObj, gMidAmbientPlay, jn);
+                clearJniException(e);
+                e->DeleteLocalRef(jn);
+            }
+            releaseEnv(a);
+        };
+        cbs.onStopAmbient = []() {
+            bool a = false; JNIEnv* e = getEnv(a);
+            if (e && gBridgeObj && gMidAmbientStop) {
+                e->CallVoidMethod(gBridgeObj, gMidAmbientStop);
                 clearJniException(e);
             }
             releaseEnv(a);

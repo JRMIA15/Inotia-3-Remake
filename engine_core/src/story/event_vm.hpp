@@ -41,7 +41,7 @@ struct EventCallbacks {
     std::function<void(uint8_t actorType, uint16_t actorId, int tileX, int tileY, bool hostile, bool forceNew)> onSpawnActor;
     std::function<void(uint8_t actorType, uint16_t actorId, int tileX, int tileY)> onMoveActor;
     std::function<void(uint8_t actorType, uint16_t actorId)> onDespawnActor;
-    std::function<void(uint8_t actorType, uint16_t actorId, int mapId, int tileX, int tileY)> onRegisterMapNpc;
+    std::function<void(uint8_t actorType, uint16_t actorId, int mapId, int tileX, int tileY, int8_t actionPose)> onRegisterMapNpc;
     std::function<void(uint8_t actorType, uint16_t actorId)> onUnregisterMapNpc;
     std::function<void(uint8_t actorType, uint16_t actorId, int mapId)> onHideMapActor;
     std::function<void(uint8_t actorType, uint16_t actorId, int mapId)> onShowMapActor;

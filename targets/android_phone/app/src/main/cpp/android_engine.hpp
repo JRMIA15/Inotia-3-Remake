@@ -24,6 +24,8 @@ struct AudioCallbacks {
     std::function<void(int id, int vol)> onSetVolume;
     std::function<void(int vol, bool isStreaming)> onStreamVolume;
     std::function<void(bool isStreaming)> onStopAll;
+    std::function<void(const std::string& name)> onPlayAmbient;
+    std::function<void()> onStopAmbient;
     std::function<void()> onReimportRequest;
 };
 
@@ -37,6 +39,12 @@ public:
         bgmCreated_ = true;
     }
     void stopBgm() override { if (cbs_.onStop) cbs_.onStop(1); }
+    void playAmbient(const std::string& filename, bool /*loop*/) override {
+        if (cbs_.onPlayAmbient) cbs_.onPlayAmbient(filename);
+    }
+    void stopAmbient() override {
+        if (cbs_.onStopAmbient) cbs_.onStopAmbient();
+    }
     void playSfx(const std::string& filename) override {
         int id = nextSfx_++;
         if (nextSfx_ > 200) nextSfx_ = 10;
@@ -90,7 +98,6 @@ private:
     int screenW_ = 1280, screenH_ = 720;
     int safeL_ = 0, safeT_ = 0, safeR_ = 0, safeB_ = 0;
     float density_ = 2.0f;
-    int viewportMode_ = 0; // 0=Wide Fill, 1=Classic 3:2 Fit
     unsigned saveRevision_ = 0;
     double quickDeadlineMs_ = 0;
     int pendingQuickSlot_ = -1;
@@ -104,6 +111,8 @@ private:
     float analogX_ = 0.0f, analogY_ = 0.0f;
     bool atkQueued_ = false;
     bool backQueued_ = false;
+    bool pauseActionXQueued_ = false;
+    bool btnBHeld_ = false;
     bool menuQueued_ = false;
     bool prevTabQueued_ = false;
     bool autoBattleQueued_ = false;

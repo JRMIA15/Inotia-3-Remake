@@ -18,19 +18,23 @@ void AndroidEngine::showToast(const std::string& msg, float sec) {
 }
 
 void AndroidEngine::refreshSaveSlots() {
+    hud_.cancelDelete();
     saveRevision_ = app_.saveRevision();
     pendingQuickSlot_ = -1;
     for (int i = 0; i < 4; ++i) {
         slotExists_[static_cast<size_t>(i)] = app_.slotExists(i);
-        saveSummaries_[static_cast<size_t>(i)] = app_.saveSlotSummary(i);
+        auto& sm=saveSummaries_[i];
+        sm=app_.saveSlotSummary(i);
+        if(sm.exists) hud_.setTome(i,app_.database().className(sm.heroClassId),
+                                  app_.database().mapName(static_cast<uint16_t>(sm.mapId)));
     }
 }
 
 void AndroidEngine::syncViewportTransform() {
-    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, viewportMode_, density_);
+    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, density_);
     const int lw = hud_.logicalW();
     const int lh = hud_.logicalH();
-    app_.setViewport({lw, lh, false});
+    app_.setViewport({lw, lh, false, false, hud_.isPhysicalGamepadActive()});
     if (render2d_) {
         const auto& vp = hud_.gameViewport();
         const float logicalPerX = static_cast<float>(lw) / std::max(1, vp.w);
@@ -55,14 +59,16 @@ bool AndroidEngine::init(const std::string&, const std::string& resDir, const st
     audioCbs_ = audioCbs;
     audioSink_ = std::make_unique<AndroidAudioSink>(audioCbs_);
 
-    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_, viewportMode_);
+    hud_.setScreenMetrics(screenW_, screenH_, safeL_, safeT_, safeR_, safeB_);
+    // Consistent comfortable Android zoom (248px world height across all maps & interiors).
+    app_.setWorldViewHeight(248.0f);
     if (!app_.init(resDir_, saveDir_, {hud_.logicalW(), hud_.logicalH(), false}, audioSink_.get())) {
         if (err) *err = "Failed to initialize native GameApp from " + resDir_;
         return false;
     }
 
     render2d_ = std::make_unique<AndroidRender2D>(uiRenderer_);
-    uiAssets_.init(resDir_);
+    uiAssets_.init(resDir_,app_.sprites());
     refreshSaveSlots();
     syncViewportTransform();
     initialized_ = true;
@@ -127,6 +133,8 @@ void AndroidEngine::onDrawFrame() {
     }
     in.attack = atkQueued_; atkQueued_ = false;
     in.back = backQueued_; backQueued_ = false;
+    in.pauseActionX = pauseActionXQueued_; pauseActionXQueued_ = false;
+    in.sprint = hud_.isRunActive() || btnBHeld_;
     in.menu = menuQueued_; menuQueued_ = false;
     in.prevTab = prevTabQueued_; prevTabQueued_ = false;
     in.autoBattleToggle = autoBattleQueued_; autoBattleQueued_ = false;
@@ -141,9 +149,7 @@ void AndroidEngine::onDrawFrame() {
 
     if (saveRevision_ != app_.saveRevision()) refreshSaveSlots();
     if (app_.consumeDisplayCycleRequest()) {
-        viewportMode_ = (viewportMode_ == 0) ? 1 : 0;
-        syncViewportTransform();
-        showToast(viewportMode_ == 0 ? "View: Wide Fill" : "View: 3:2 Fit");
+        showToast("View: Widescreen");
     }
     if (app_.consumeHelpRequest()) {
         hud_.openHelp();
@@ -153,9 +159,12 @@ void AndroidEngine::onDrawFrame() {
     if (render2d_) app_.render(*render2d_);
 
     const auto snap = app_.exportHudSnapshot();
+    if (snap.mode == native::AppMode::Gameplay) {
+        uiAssets_.prepareMinimap(app_.worldMap().data(), snap.mapId);
+    }
     hud_.render(uiRenderer_, uiAssets_, app_.worldMap().data(), snap, saveSummaries_,
-                app_.gameSpeed(), viewportMode_, app_.selectedSaveSlot(), slotExists_,
-                toastTimer_ > 0.0f ? toastText_ : std::string{});
+                app_.gameSpeed(), app_.selectedSaveSlot(), slotExists_,
+                toastText_);
 
     uiRenderer_.endFrame();
 }
@@ -173,8 +182,15 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     const auto snap = app_.exportHudSnapshot();
     if (saveRevision_ != app_.saveRevision()) refreshSaveSlots();
     hud_.expireDelete(nowMs());
+    const auto previousModal=hud_.modal();
+    const bool wasGamepad = hud_.isPhysicalGamepadActive();
     const AndroidHudAction act = hud_.handleTouch(pointerId, action, x, y, snap, app_.selectedSaveSlot(), slotExists_);
+    if (wasGamepad != hud_.isPhysicalGamepadActive()) {
+        app_.setViewport({hud_.logicalW(), hud_.logicalH(), false, false, hud_.isPhysicalGamepadActive()});
+    }
 
+    if(previousModal!=AndroidModal::System && hud_.modal()==AndroidModal::System)
+        refreshSaveSlots();
     if (act.passTouchToGame) {
         app_.handleScreenTouch(act.gameLogicalX, act.gameLogicalY, act.gameTouchAction);
     }
@@ -199,7 +215,6 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     if (act.togglePage) pageQueued_ = true;
     if (act.switchParty >= 0 && !app_.switchPartyMember(act.switchParty)) showToast("Cannot lead: member fallen");
     if (act.castSlot >= 0 && act.castSlot < 6) slotQueued_[static_cast<size_t>(act.castSlot)] = true;
-    if (act.advanceDialog) app_.advanceCutsceneDialog();
     if (act.skipCutscene) app_.skipCutscene();
     if (act.selectSlot >= 0) app_.selectSaveSlot(act.selectSlot);
     if (action == 0) {
@@ -211,8 +226,8 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
             quickDeadlineMs_ = nowMs() + 3000.0;
             pendingQuickSlot_ = slot;
             pendingLoad_ = load;
-            showToast((load ? "Tap Load again: Slot " : "Tap Save again to overwrite: Slot ") +
-                      std::to_string(slot + 1), 3.0f);
+            showToast((load ? "Tap Load again: " : "Tap Save again to overwrite: ") +
+                      (slot == 3 ? std::string("AUTO") : ("Slot " + std::to_string(slot + 1))), 3.0f);
             return;
         }
     }
@@ -224,12 +239,14 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     if (act.loadSlot >= 0) {
         const bool ok = app_.loadSlot(act.loadSlot);
         if (ok) hud_.closeModal();
-        showToast(ok ? ("Loaded Slot " + std::to_string(act.loadSlot + 1)) : "Load failed");
+        const std::string slotName = act.loadSlot == 3 ? "AUTO" : ("Slot " + std::to_string(act.loadSlot + 1));
+        showToast(ok ? ("Loaded " + slotName) : "Load failed");
     }
     if (act.deleteSlot >= 0) {
         const bool ok = app_.deleteSlot(act.deleteSlot);
         refreshSaveSlots();
-        showToast(ok ? ("Deleted Slot " + std::to_string(act.deleteSlot + 1)) : "Delete failed");
+        const std::string slotName = act.deleteSlot == 3 ? "AUTO" : ("Slot " + std::to_string(act.deleteSlot + 1));
+        showToast(ok ? ("Deleted " + slotName) : "Delete failed");
     }
     if (act.cycleSpeed) {
         app_.setGameSpeed(app_.gameSpeed() % 3 + 1);
@@ -238,12 +255,8 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     if (act.cycleLanguage) {
         const int nextLang = (app_.languageId() + 1) % 2;
         app_.setLanguage(nextLang);
+        refreshSaveSlots();
         showToast(nextLang == 0 ? "Language: English" : "Language: Francais");
-    }
-    if (act.setViewportMode >= 0) {
-        viewportMode_ = (act.setViewportMode == 1) ? 1 : 0;
-        syncViewportTransform();
-        showToast(viewportMode_ == 0 ? "View: Wide Fill" : "View: 3:2 Fit");
     }
     if (act.reimportAssets && audioCbs_.onReimportRequest) {
         audioCbs_.onReimportRequest();
@@ -253,7 +266,11 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
 void AndroidEngine::onKey(int keyCode, bool down) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_) return;
-    hud_.setPhysicalGamepadActive(true);
+    const bool wasGamepad = hud_.isPhysicalGamepadActive();
+    if (keyCode != 4) hud_.setPhysicalGamepadActive(true);
+    if (wasGamepad != hud_.isPhysicalGamepadActive()) {
+        app_.setViewport({hud_.logicalW(), hud_.logicalH(), false, false, hud_.isPhysicalGamepadActive()});
+    }
 
     if (down) {
         pendingQuickSlot_ = -1;
@@ -266,15 +283,25 @@ void AndroidEngine::onKey(int keyCode, bool down) {
     if (keyCode == 21) { dpadX_ = down ? -1.0f : (dpadX_ < 0.0f ? 0.0f : dpadX_); return; }
     if (keyCode == 22) { dpadX_ = down ? 1.0f : (dpadX_ > 0.0f ? 0.0f : dpadX_); return; }
 
-    if (!down) return;
+    if (!down) {
+        if (keyCode == 97) btnBHeld_ = false;
+        return;
+    }
     switch (keyCode) {
         case 96: atkQueued_ = true; break;          // A
-        case 97:                                    // B
+        case 97:                                    // B (hold to sprint!)
+            btnBHeld_ = true;
+            if (hud_.modal() != AndroidModal::None) hud_.closeModal();
+            else backQueued_ = true;
+            break;
         case 4:                                     // Android BACK
             if (hud_.modal() != AndroidModal::None) hud_.closeModal();
             else backQueued_ = true;
             break;
-        case 99: slotQueued_[0] = true; break;      // X
+        case 99:                                    // X
+            if (app_.mode() == native::AppMode::PauseMenu) pauseActionXQueued_ = true;
+            else slotQueued_[0] = true;
+            break;
         case 100: slotQueued_[1] = true; break;     // Y
         case 102: prevTabQueued_ = true; break;     // L1
         case 103: pageQueued_ = true; break;        // R1
@@ -290,7 +317,11 @@ void AndroidEngine::onAnalog(float lx, float ly) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_) return;
     if (std::abs(lx) > 0.2f || std::abs(ly) > 0.2f) {
+        const bool wasGamepad = hud_.isPhysicalGamepadActive();
         hud_.setPhysicalGamepadActive(true);
+        if (wasGamepad != hud_.isPhysicalGamepadActive()) {
+            app_.setViewport({hud_.logicalW(), hud_.logicalH(), false, false, hud_.isPhysicalGamepadActive()});
+        }
         analogX_ = lx;
         analogY_ = ly;
     } else {
@@ -320,7 +351,7 @@ void AndroidEngine::shutdown() {
     uiRenderer_.onContextLost();
     if (render2d_) render2d_->onContextLost();
     app_.onRenderContextLost(nullptr);
-    uiAssets_.shutdown();
+    uiAssets_.onContextLost();
     initialized_ = false;
 }
 

@@ -294,8 +294,8 @@ int main(int argc, char** argv) {
     CHECK(qm.canTurnIn(1), "Quest 1 should be ready to turn in");
     inotia3::QuestRewardInfo rw;
     CHECK(qm.turnInQuest(1, app.database(), rw), "turnInQuest(1) failed");
-    CHECK(rw.items.size() == 1 && rw.items[0].first == 1 && rw.items[0].second == 1 &&
-          rw.gold == 11 && rw.exp == 75, "Quest 1 must not award other quests' gear");
+    CHECK(rw.items.empty() && rw.gold == 11 && rw.exp == 75,
+          "Quest 1 must filter out Handbag (id 1) while preserving gold & exp rewards");
     const auto melee = app.database().questRewards(2, 0);
     const auto caster = app.database().questRewards(2, 5);
     CHECK(melee.items.size() == 1 && melee.items[0].first == 386 &&
@@ -496,7 +496,7 @@ int main(int argc, char** argv) {
         probe.itemId = 34;
         for (int i = 0; i < 16; ++i) CHECK(fixedBag.addItemStack(probe), "Quest bag capacity");
         CHECK(!fixedBag.addItemStack(probe), "Quest overflow");
-        probe.itemId = 1;
+        probe.itemId = 5;
         for (int i = 0; i < 64; ++i) CHECK(fixedBag.addItemStack(probe), "Bag capacity");
         CHECK(!fixedBag.addItemStack(probe) && fixedBag.bagIndexForCell(64) == 0 &&
               fixedBag.bagIndexForCell(63) == 79, "Separate fixed pages");
@@ -511,7 +511,7 @@ int main(int argc, char** argv) {
           "Repair must deduct 50G and upgrade 34->35");
     CHECK(!repInv.depositToStorage(0), "Quest dagger must stay in quest bag");
     repInv.bag.clear();
-    repInv.addItem(1, 1);
+    repInv.addItem(5, 1);
     CHECK(repInv.depositToStorage(0) && repInv.bag.empty() && repInv.storage.size() == 1,
           "depositToStorage failed");
     CHECK(repInv.withdrawFromStorage(0) && repInv.storage.empty() && repInv.bag.size() == 1,
@@ -817,6 +817,98 @@ int main(int argc, char** argv) {
         CHECK(db.weaponHitSfxId(0, 5, true, false) == 43, "Mage crit hit SFX must be 43");
         CHECK(db.weaponHitSfxId(0, 0, false, false) == 45, "Unarmed hit SFX must be 45");
         CHECK(db.weaponHitSfxId(514, 0, false, false) > 0, "Weapon hit SFX must resolve from T13");
+    }
+
+    // Ranged cliff/mountain vs solid-wall parity assertions
+    {
+        inotia3::MapData testMap{};
+        testMap.width = 5;
+        testMap.height = 1;
+        testMap.baseLayer.assign(5, 0);
+        inotia3::native::CollisionGrid grid;
+        grid.bindMap(&testMap);
+        for (uint16_t cliffTid : {uint16_t(0x02d), uint16_t(0x04c), uint16_t(0x3cd), uint16_t(0x415)}) {
+            testMap.baseLayer[2] = static_cast<uint16_t>(cliffTid | 0x8000u);
+            CHECK(grid.isTileBlocked(2, 0), "Cliff tile must block walking");
+            CHECK(!grid.isProjectileBlocked(2, 0), "Cliff/mountain tile must NOT block projectiles");
+            CHECK(grid.hasLineOfSight({8.0f, 8.0f}, {72.0f, 8.0f}), "LOS must pass over cliff/mountain");
+        }
+        for (uint16_t wallTid : {uint16_t(0x16e), uint16_t(0x208), uint16_t(0x3fd), uint16_t(0x509)}) {
+            testMap.baseLayer[2] = static_cast<uint16_t>(wallTid | 0x8000u);
+            CHECK(grid.isTileBlocked(2, 0), "Wall tile must block walking");
+            CHECK(grid.isProjectileBlocked(2, 0), "Solid wall tile MUST block projectiles");
+            CHECK(!grid.hasLineOfSight({8.0f, 8.0f}, {72.0f, 8.0f}), "LOS must be blocked by solid wall");
+        }
+    }
+
+    // Auto-Save slot separation assertions
+    {
+        CHECK(app.canManualSaveSlot(0) && app.canManualSaveSlot(1) && app.canManualSaveSlot(2),
+              "Manual save slots 0..2 must be writable");
+        CHECK(!app.canManualSaveSlot(3), "Slot 3 (AUTO) must reject manual saves");
+    }
+
+    // Skill-to-Slot Binding end-to-end assertions
+    {
+        GameApp bindApp;
+        CHECK(bindApp.init(resDir, saveDir, {512, 384, true, true}, nullptr), "bindApp init failed");
+        bindApp.startNewGame(0);
+        const auto& actSkills = bindApp.database().activeSkillsForClass(0);
+        CHECK(!actSkills.empty(), "Knight must have active skills");
+        const uint16_t actId = actSkills[0].actId;
+        bindApp.setMode(AppMode::PauseMenu);
+        bindApp.setPauseTab(2);
+        bindApp.selectPauseSkill(0, 0);
+        CHECK(bindApp.pauseSkillAction() == -1, "pauseSkillAction must start at -1");
+        if (bindApp.bindingSkillIndex() >= 0) {
+            CHECK(bindApp.openSkillBindMode(), "openSkillBindMode must succeed on learned leader skill");
+            CHECK(bindApp.pauseSkillAction() == 0, "pauseSkillAction must start at slot 0");
+            InputSnapshot moveR{};
+            moveR.moveX = 1.0f;
+            bindApp.tick(0.2f, moveR, 0.2f);
+            CHECK(bindApp.pauseSkillAction() == 1, "Right in bind mode must advance to slot 1");
+            InputSnapshot confirm{};
+            confirm.attack = true;
+            bindApp.tick(0.05f, confirm, 0.05f);
+            CHECK(bindApp.inventory().shortcuts[1].kind == 1 && bindApp.inventory().shortcuts[1].id == actId,
+                  "Confirm in bind mode must bind skill to slot 1");
+            bindApp.selectPauseSkill(0, 3);
+            CHECK(bindApp.assignSkillToShortcut(actId, 2),
+                  "assignSkillToShortcut must succeed regardless of pauseCursor_");
+            CHECK(bindApp.inventory().shortcuts[2].kind == 1 && bindApp.inventory().shortcuts[2].id == actId,
+                  "Skill must be bound to slot 2");
+            CHECK(!(bindApp.inventory().shortcuts[1].kind == 1 && bindApp.inventory().shortcuts[1].id == actId),
+                  "Moving skill to slot 2 must clear duplicate from slot 1 on same page");
+        }
+    }
+
+    // 12-item polish regression assertions: all 96 skills 8+8, all 7 backpack IDs, consistent zoom
+    {
+        const auto& db = app.database();
+        for (uint8_t cls = 0; cls < 6; ++cls) {
+            CHECK(db.activeSkillsForClass(cls).size() == 8u, "Every class must have exactly 8 active skills");
+            CHECK(db.passiveSkillsForClass(cls).size() == 8u, "Every class must have exactly 8 passive skills");
+        }
+        bool hasSummonActive = false, hasGolemMasterPassive = false;
+        for (const auto& s : db.activeSkillsForClass(5)) if (s.actId == 95) hasSummonActive = true;
+        for (const auto& s : db.passiveSkillsForClass(5)) if (s.actId == 109) hasGolemMasterPassive = true;
+        CHECK(hasSummonActive, "Arch Mage Summon Golem (actId 95) must be Active");
+        CHECK(hasGolemMasterPassive, "Arch Mage Golem Master (actId 109) must be Passive");
+
+        for (uint16_t bid : {uint16_t(1), uint16_t(2), uint16_t(3), uint16_t(4),
+                             uint16_t(639), uint16_t(640), uint16_t(641)}) {
+            CHECK(inotia3::GameDatabase::isBackpackItem(bid), "Bag expansion item/recipe must be filtered");
+            inotia3::native::GroundLootSystem gl;
+            CHECK(!gl.spawnDrop(bid, 1, {32.0f, 32.0f}, true), "GroundLootSystem must never drop backpack items");
+        }
+        CHECK(!inotia3::GameDatabase::isBackpackItem(553), "Quest item Peddler's Bag (553) must NOT be filtered");
+
+        inotia3::native::WorldMap wm;
+        wm.setViewHeight(248.0f);
+        const auto wvEmpty = wm.computeWorldView({711, 320, false, false, false});
+        CHECK(std::abs(wvEmpty.viewH - 248.0f) < 0.01f, "WorldMap::computeWorldView must keep configured viewH when map dims are unset");
+        const auto wvTown = app.worldMap().computeWorldView({711, 320, false, false, false});
+        CHECK(wvTown.viewW <= app.worldMap().data().width * 16.0f + 0.5f, "Opsi A: viewW must not exceed mapW (zero black bars)");
     }
 
     std::cout << "ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!\n";

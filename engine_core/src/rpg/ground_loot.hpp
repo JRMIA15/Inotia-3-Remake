@@ -15,6 +15,8 @@ struct GroundDrop {
     uint16_t count = 1;
     Vec2 pos{};
     uint32_t seq = 0;
+    bool isGold = false;
+    int32_t goldAmount = 0;
 };
 
 struct DeadMercTombstone {
@@ -42,6 +44,7 @@ public:
     void clearMapDrops();
 
     bool spawnDrop(uint16_t itemId, uint16_t count, Vec2 pos, bool stackable = true);
+    bool spawnGoldDrop(int32_t amount, Vec2 pos);
     bool addDeadMercenary(int mapId, int8_t mercSlot, Vec2 pos);
     bool findDeadMercenary(int mapId, int8_t mercSlot, Vec2& outPos) const;
     bool removeDeadMercenary(int mapId, int8_t mercSlot);

@@ -1,4 +1,5 @@
 # Build outputs
+build_native_check/
 targets/rgds_plus/build_x86/
 targets/rgds_plus/build_aarch64/
 targets/android_phone/.gradle/
@@ -31,3 +32,7 @@ targets/rgds_plus_port_old_libary/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local QA artifacts & agent scratch
+artifacts/
+.superpowers/

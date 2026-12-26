@@ -217,9 +217,33 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
         mix(static_cast<uint64_t>(sm.gold));
     }
     for (unsigned char c : toast) mix(c);
+    if (appMode == inotia3::native::AppMode::Title) {
+        mix(ui.titleFocus);
+        for (const auto& slot : p.saveSlots) {
+            for (unsigned char c : slot.heroName) mix(c);
+            for (unsigned char c : slot.className) mix(c);
+            for (unsigned char c : slot.mapName) mix(c);
+        }
+    }
     if (appMode == inotia3::native::AppMode::Title || appMode == inotia3::native::AppMode::ClassSelect ||
         mode == inotia3::BottomScreenMode::ShopDeck || mode == inotia3::BottomScreenMode::MixtureDeck ||
         mode == inotia3::BottomScreenMode::WorldMapDeck || mode == inotia3::BottomScreenMode::GameOverDeck) {
+        return h;
+    }
+    if (mode == inotia3::BottomScreenMode::CutsceneDeck) {
+        mix(ui.eventId);
+        mix(ui.narration);
+        mix(ui.portrait);
+        for (const auto* label : {&ui.speaker, &ui.page, &ui.previousSpeaker, &ui.previousPage}) {
+            mix(label->size());
+            for (unsigned char c : *label) mix(c);
+        }
+        mix(ui.inStoryCutscene ? 1ULL : 0ULL);
+        mix(ui.cutsceneSkipAvailable ? 1ULL : 0ULL);
+        mix(ui.awaitingChoice ? 1ULL : 0ULL);
+        mix(ui.canAdvanceDialog ? 1ULL : 0ULL);
+        mix(ui.revealingDialog ? 1ULL : 0ULL);
+        mix(ui.shown);
         return h;
     }
     if (overlayView == static_cast<int>(inotia3::BottomOverlayView::QuestLogPanel)) {
@@ -292,12 +316,6 @@ uint64_t computeBottomHudHash(inotia3::native::AppMode appMode,
         mix(static_cast<uint64_t>(questScrollLine));
         mix(static_cast<uint64_t>(questListScroll));
         mix(static_cast<uint64_t>(selEquipSlot));
-    } else if (mode == inotia3::BottomScreenMode::CutsceneDeck) {
-        mix(ui.inStoryCutscene ? 1ULL : 0ULL);
-        mix(ui.cutsceneSkipAvailable ? 1ULL : 0ULL);
-        mix(ui.awaitingChoice ? 1ULL : 0ULL);
-        mix(ui.canAdvanceDialog ? 1ULL : 0ULL);
-        mix(ui.revealingDialog ? 1ULL : 0ULL);
     }
     return h;
 }
@@ -349,6 +367,7 @@ int main(int argc, char** argv) {
     if (!app.init(resDir, saveDir, {logicalW, logicalH, true}, &audioSink)) {
         return 2;
     }
+    uiAssets.cacheGrimoire(app.sprites());
     app.setWorldViewHeight(dispCfg.viewportPreset == 1 ? 192.0f : 240.0f);
     rgds::RgdsRender2D topFb(logicalW, logicalH);
 
@@ -368,7 +387,7 @@ int main(int argc, char** argv) {
     std::string statusToast;
     uint32_t toastUntilMs = 0;
     uint64_t lastBotHash = 0;
-    uint32_t lastBotDrawMs = 0;
+    uint32_t lastBotDrawMs = 0, lastGrimoireSnapshotMs = 0;
     bool firstBotDraw = true;
     bool botRenderPending = true;
     bool prevSelect = false;
@@ -466,10 +485,18 @@ int main(int argc, char** argv) {
         in.attack = st.btnA;
         in.back = st.btnB;
         in.menu = st.btnStartPressed;
+        if (app.mode()==native::AppMode::PauseMenu && app.pauseTab()==1 && !app.pauseDetailOpen() &&
+            !app.pauseConfirmation() && !st.btnSelect && st.btnXPressed &&
+            app.inventory().equipped[std::clamp(app.menuCharIdx(),0,2)][std::clamp(app.pauseCursor(),0,7)] != 0)
+            in.attack=true;
+        if(st.btnYPressed && !st.btnSelect && !app.pauseConfirmation() &&
+           app.mode()==native::AppMode::PauseMenu && app.pauseTab()==3)
+            app.openPartyReserve();
         in.pageToggle = (st.btnR1Pressed && !st.btnSelect && !speedComboTriggered);
         in.prevTab = st.btnL1JustPressed;
         in.autoBattleToggle = selectReleasedClean;
         in.cycleParty = st.btnL2Pressed;
+        in.pauseActionX = st.btnXPressed && !st.btnSelect && !app.pauseConfirmation();
         if (app.mode() == native::AppMode::Shop) {
             // Shop uses a fixed enchant command, independent of shortcut bindings.
             in.castSlot[0] = st.btnXPressed;
@@ -484,9 +511,14 @@ int main(int argc, char** argv) {
         const int mapIdBeforeTick = app.worldMap().mapId();
         const native::AppMode modeBeforeTick = app.mode();
         const int slotBeforeInput = app.selectedSaveSlot();
+        const bool completedBeforeInput=app.completedJournal();
+        const int shopIndexBefore=app.shop().cursor();
+        const int shopTabBefore=app.shop().tabMode();
+        const int partyAiBefore=app.pauseAiMode();
         const int tabBeforeInput = app.pauseTab();
         const int cursorBeforeInput = app.pauseCursor();
         const int paneBeforeInput = app.pauseSkillPane();
+        const int skillActionBeforeInput = app.pauseSkillAction();
         const bool detailBeforeInput = app.pauseDetailOpen();
         const bool anyTouchEvent = (st.touchJustPressed || st.touchDown || st.touchJustReleased);
         // Swapped-aware touch routing: send touch to HudBottom ONLY if from the panel currently displaying HUD
@@ -566,6 +598,8 @@ int main(int argc, char** argv) {
                 app.learnOrUpgradeSkill(app.menuCharIdx(), static_cast<uint16_t>(act.learnSkillActId));
                 hudMutated = true;
             }
+            if(act.cycleAi>=0) app.cyclePartyAi(act.cycleAi);
+            if(act.journalTab>=0) app.selectJournalEntry(act.journalTab==1,act.journalIndex);
             if (act.toggleReserveTarget) app.toggleReserveTarget();
             if (act.focusReserveRow >= 0) app.focusReserveRow(act.focusReserveRow);
             if (act.swapReserveSlot >= 0) {
@@ -578,6 +612,7 @@ int main(int argc, char** argv) {
                 if (!app.switchPartyMember(act.switchPartyIndex)) showToast("Cannot lead: member fallen");
                 hudMutated = true;
             }
+            if (act.selectBag >= 0) { app.selectPauseBag(act.selectBag); hudMutated = true; }
             if (act.selectEquipSlot >= 0) { app.selectEquipSlot(act.selectEquipSlot); hudMutated = true; }
             if (act.selectMenuChar >= 0 && act.switchPartyIndex < 0) { app.setMenuCharIdx(act.selectMenuChar); hudMutated = true; }
             if (act.castSlotIndex >= 0) { app.castShortcutSlot(act.castSlotIndex); hudMutated = true; }
@@ -594,12 +629,20 @@ int main(int argc, char** argv) {
                 app.setMode(native::AppMode::PauseMenu);
                 hudMutated = true;
             }
-            if (act.assignSkillSlot >= 0 && act.selectedLearnedSkill >= 0 &&
-                act.selectedLearnedSkill < 8 && partyState.learnedSkills[act.selectedLearnedSkill].learned) {
-                uint16_t actId = partyState.learnedSkills[act.selectedLearnedSkill].actId;
-                if (app.assignSkillToShortcut(actId, act.assignSkillSlot)) {
-                    showToast(std::string("Skill assigned to ") + (app.shortcutPageIndex() ? "B" : "A") +
-                              std::to_string(act.assignSkillSlot + 1));
+            if (act.openSkillBind) {
+                app.openSkillBindMode();
+                hudMutated = true;
+            }
+            if (act.assignSkillSlot >= 0) {
+                int skillIdx = act.selectedLearnedSkill;
+                if (skillIdx < 0 || skillIdx >= 8 || !partyState.learnedSkills[skillIdx].learned) {
+                    skillIdx = app.bindingSkillIndex();
+                }
+                if (skillIdx >= 0 && skillIdx < 8 && partyState.learnedSkills[skillIdx].learned) {
+                    uint16_t actId = partyState.learnedSkills[skillIdx].actId;
+                    app.assignSkillToShortcut(actId, act.assignSkillSlot);
+                } else {
+                    app.openSkillBindMode();
                 }
                 hudMutated = true;
             }
@@ -622,6 +665,12 @@ int main(int argc, char** argv) {
             if (act.selectSaveSlot >= 0) { app.selectSaveSlot(act.selectSaveSlot); hudMutated = true; }
             const int slot = app.selectedSaveSlot();
             if (act.quickSave || act.quickLoad) {
+                if (act.quickSave && !app.canManualSaveSlot(slot)) {
+                    pendingQuickSlot = -1;
+                    showToast("Slot 4 is reserved for Auto-Save");
+                    hudMutated = true;
+                    continue;
+                }
                 const bool exists = app.slotExists(slot);
                 const bool confirmed = pendingQuickSlot == slot && pendingLoad == act.quickLoad &&
                     static_cast<int32_t>(quickDeadline - frameStart) > 0;
@@ -685,22 +734,21 @@ int main(int argc, char** argv) {
         app.tick(simDt, in, dt);
         syncSaveSlots();
         const int activeSaveSlot = app.selectedSaveSlot();
-        if (app.mode() == native::AppMode::Cutscene) {
-            const auto& event = app.eventVm();
-            const bool revealing = event.canAdvanceDialog() && event.visibleDialogBytes() < event.dialogText.size();
-            if (uiSnap.awaitingChoice != !event.choices.empty() ||
-                uiSnap.cutsceneSkipAvailable != event.canSkipDialog() ||
-                uiSnap.canAdvanceDialog != event.canAdvanceDialog() || uiSnap.revealingDialog != revealing)
-                urgentBotDirty = true;
-        }
+        // Keep the dialog hash current without rebuilding the party on every word.
+        if (app.mode() == native::AppMode::Cutscene) uiSnap.syncChronicle(app);
+        if ((app.mode() == native::AppMode::Title && uiSnap.titleFocus != app.titleFocus()) ||
+            (app.mode() == native::AppMode::ClassSelect && partyState.selectedClassId != app.selectedClassId()))
+            urgentBotDirty = true;
         if (app.mode() != modeBeforeTick || activeSaveSlot != slotBeforeInput ||
             app.pauseTab() != tabBeforeInput || in.menu || in.back || in.attack || in.pageToggle || in.prevTab ||
             (st.touchJustPressed && !touchHitsHudPanel)) {
             pendingQuickSlot = -1;
             hudBottom.cancelDelete();
         }
-        if (inPause && (app.pauseCursor() != cursorBeforeInput || app.pauseTab() != tabBeforeInput ||
-                        app.pauseSkillPane() != paneBeforeInput || app.pauseDetailOpen() != detailBeforeInput ||
+        if(app.mode()==native::AppMode::Shop &&
+           (app.shop().cursor()!=shopIndexBefore || app.shop().tabMode()!=shopTabBefore)) urgentBotDirty=true;
+        if (inPause && (app.pauseAiMode()!=partyAiBefore || completedBeforeInput!=app.completedJournal() || app.pauseCursor() != cursorBeforeInput || app.pauseTab() != tabBeforeInput ||
+                        app.pauseSkillPane() != paneBeforeInput || app.pauseSkillAction() != skillActionBeforeInput || app.pauseDetailOpen() != detailBeforeInput ||
                         activeSaveSlot != slotBeforeInput)) urgentBotDirty = true;
         if (in.attack || in.back || in.menu || in.pageToggle || in.prevTab ||
             in.autoBattleToggle || in.cycleParty || st.btnXPressed || st.btnYPressed || st.btnL1JustPressed ||
@@ -722,6 +770,8 @@ int main(int argc, char** argv) {
         if (app.mode() != native::AppMode::Gameplay || app.worldMap().mapId() < 0) {
             topFb.clear({20, 17, 15, 255});
         }
+        if(app.mode()==native::AppMode::PauseMenu && app.pauseTab()==5)
+            app.syncSystemDisplay(dispCfg.viewportPreset,dispCfg.scaleFilter!=0,dispCfg.showFps,screen.isSwapped());
         app.render(topFb);
         if (dispCfg.showFps) {
             char fpsBuf[24];
@@ -735,9 +785,15 @@ int main(int argc, char** argv) {
         screen.presentTop(topFb.rgbaData(), fo.active ? &cursorOv : nullptr);
 
         // Immediate interactive + non-stalling passive 2nd-screen pipeline (500ms passive poll)
-        const uint32_t sinceBotDraw = frameStart - lastBotDrawMs;
-        const bool botThrottleReady = firstBotDraw || sinceBotDraw >= 500u;
-        if (hudMutated || urgentBotDirty || botThrottleReady) {
+        // These decks receive changes from input and the VM. Keep field/menu polling unchanged.
+        const bool staticDeck = app.mode() == native::AppMode::Cutscene ||
+            (hudBottom.overlayView() == BottomOverlayView::None &&
+             (app.mode() == native::AppMode::Title || app.mode() == native::AppMode::ClassSelect));
+        // A matching hash can suppress presentation for many seconds. Bound passive
+        // polling independently so idle decks never rebuild on every tick.
+        const bool passiveRefresh = !staticDeck && (frameStart - lastGrimoireSnapshotMs >= 500u);
+        if (firstBotDraw || hudMutated || urgentBotDirty || passiveRefresh) {
+            lastGrimoireSnapshotMs = frameStart;
             buildNativeHudState(app, partyState, uiSnap);
         }
         if (urgentBotDirty || hudMutated) {
@@ -770,7 +826,7 @@ int main(int argc, char** argv) {
             hudBottom.deleteConfirmSlot(), hudBottom.critBlinkOn(),
             static_cast<int>(hudBottom.overlayView()), dispCfg.viewportPreset,
             dispCfg.scaleFilter, dispCfg.showFps,
-            hudBottom.selectedQuestIdx(), hudBottom.questScrollLine(), hudBottom.questListScroll(),
+            hudBottom.selectedQuestIdx(), inPause && app.pauseTab()==4 ? hudBottom.journalScroll() : hudBottom.questScrollLine(), hudBottom.questListScroll(),
             hudBottom.selectedMapMarker(), hudBottom.mapListScroll(), app.pauseTab(),
             hudBottom.selectedEquipSlot(), app.languageId(),
             hudBottom.skillPane(), hudBottom.worldListScroll(), app.reserveTargetSlot()) ^

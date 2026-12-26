@@ -418,6 +418,20 @@ struct NpcDataInfo {
     NpcDataInfo() { costume.fill(-1); }
 };
 
+struct AreaBox {
+    int8_t left = 8;
+    int8_t right = 8;
+    int8_t top = 8;
+    int8_t bottom = 8;
+};
+
+struct MonsterDropRoll {
+    bool isGold = false;
+    uint16_t itemId = 0;
+    uint16_t count = 1;
+    int32_t goldAmount = 0;
+};
+
 class GameDatabase {
 public:
     bool load(const std::string& resDir);
@@ -445,7 +459,9 @@ public:
     uint8_t itemFlags(uint16_t itemId) const;
     uint8_t itemClassMask(uint16_t itemId) const;
     bool isItemStackable(uint16_t itemId) const;
-    static bool isBackpackItem(uint16_t id) { return id == 3 || id == 641; }
+    static bool isBackpackItem(uint16_t id) {
+        return (id >= 1 && id <= 4) || (id >= 639 && id <= 641);
+    }
     bool isQuestItem(uint16_t itemId) const;
     bool isTwoHandedWeapon(uint16_t itemId) const;
     bool isDualWieldWeapon(uint16_t itemId) const;
@@ -541,6 +557,15 @@ public:
     std::vector<MonsterDropEntry> monsterDropTable(uint16_t monId) const;
     std::vector<MonsterSkillEntry> monsterSkillsFor(uint16_t monId) const;
     std::string formulaText(uint16_t formulaIdx) const;
+    /// 1:1 CHAR_GetAreaRect @0x75948 (T38 ANIMATIONAREABASE for dt==0, T39 ANIMATIONTYPEBASE otherwise)
+    bool lookupAnimAreaBox(int displayType, int animType, AreaBox& out) const;
+    /// 1:1 PARTY_AddExperience @0x991ec (EXPRESSBASE[12] normal, EXPRESSBASE[11] elite/boss)
+    int monsterBaseExp(uint16_t monId) const;
+    /// 1:1 CHARSYSTEM_DropItem @0x84624 (T71 DROPINFOBASE + T74 DROPMISCBASE + T73 MONSTERDROPBASE)
+    void rollMonsterDrops(uint16_t monId, uint8_t monLevel, uint8_t monGrade, int itemChanceBonus,
+                          std::vector<MonsterDropRoll>& out) const;
+    /// 1:1 GAMEPLAY_GoMapLink @0x6350a (MAPINFOBASE flags bit 0x01 / boss arena 0x20)
+    bool mapHasBossWarning(uint16_t mapId) const;
     const std::string& engineTextString(uint16_t id) const { return textEng_.get(id); }
     int itemAbilityLevel(uint16_t itemId) const;
     int itemGradeScale(int baseVal, uint8_t grade) const;

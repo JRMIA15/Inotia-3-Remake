@@ -41,5 +41,9 @@ class NativeEngine(
     @Suppress("unused")
     fun onSoundStopAll(isStreaming: Boolean) = audio.onSoundStopAll(isStreaming)
     @Suppress("unused")
+    fun onAmbientPlay(name: String) = audio.playAmbient(name)
+    @Suppress("unused")
+    fun onAmbientStop() = audio.stopAmbient()
+    @Suppress("unused")
     fun onReimportRequested() = onReimport()
 }

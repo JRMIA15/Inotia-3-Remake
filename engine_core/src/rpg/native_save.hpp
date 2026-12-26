@@ -23,6 +23,7 @@ struct PersistentNpcRecord {
     int16_t mapId = 0;
     uint8_t tileX = 0;
     uint8_t tileY = 0;
+    int8_t actionPose = -1;
 };
 
 struct SaveSlotSummary {

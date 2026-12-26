@@ -25,6 +25,8 @@ class AndroidAudioEngine(private val resDir: File) {
 
     private var volBgm = 100
     private var volSfx = 100
+    private var ambientPlayer: MediaPlayer? = null
+    private var ambientName: String? = null
 
     private val soundPool: SoundPool = SoundPool.Builder()
         .setMaxStreams(16)
@@ -147,10 +149,46 @@ class AndroidAudioEngine(private val resDir: File) {
         }
     }
 
+    fun playAmbient(name: String) {
+        if (name == ambientName && ambientPlayer != null) {
+            try {
+                if (ambientPlayer?.isPlaying == false) ambientPlayer?.start()
+            } catch (_: Throwable) {}
+            return
+        }
+        stopAmbient()
+        val file = resolveAudio(name) ?: return
+        try {
+            val mp = MediaPlayer()
+            mp.setDataSource(file.absolutePath)
+            mp.isLooping = true
+            val v = (volSfx / 100f).coerceIn(0f, 1f)
+            mp.setVolume(v, v)
+            mp.prepare()
+            mp.start()
+            ambientPlayer = mp
+            ambientName = name
+        } catch (_: Throwable) {
+            ambientPlayer = null
+            ambientName = null
+        }
+    }
+
+    fun stopAmbient() {
+        try {
+            ambientPlayer?.stop()
+            ambientPlayer?.release()
+        } catch (_: Throwable) {}
+        ambientPlayer = null
+        ambientName = null
+    }
+
     fun onSoundVolume(vol: Int) {
         val c = vol.coerceIn(0, 100)
         volBgm = c
         volSfx = c
+        val v = (volSfx / 100f).coerceIn(0f, 1f)
+        try { ambientPlayer?.setVolume(v, v) } catch (_: Throwable) {}
         slots.values.forEach { applyVolume(it) }
     }
 
@@ -162,7 +200,13 @@ class AndroidAudioEngine(private val resDir: File) {
 
     fun onSoundStreamVolume(vol: Int, isStreaming: Boolean) {
         val c = vol.coerceIn(0, 100)
-        if (isStreaming) volBgm = c else volSfx = c
+        if (isStreaming) {
+            volBgm = c
+        } else {
+            volSfx = c
+            val av = (volSfx / 100f).coerceIn(0f, 1f)
+            try { ambientPlayer?.setVolume(av, av) } catch (_: Throwable) {}
+        }
         slots.values.filter { it.isStreaming == isStreaming }.forEach { applyVolume(it) }
     }
 
@@ -179,14 +223,17 @@ class AndroidAudioEngine(private val resDir: File) {
     fun pauseAll() {
         soundPool.autoPause()
         slots.values.forEach { if (it.isStreaming && it.player?.isPlaying == true) it.player?.pause() }
+        try { if (ambientPlayer?.isPlaying == true) ambientPlayer?.pause() } catch (_: Throwable) {}
     }
 
     fun resumeAll() {
         soundPool.autoResume()
         slots.values.forEach { if (it.isStreaming) try { it.player?.start() } catch (_: Throwable) {} }
+        try { ambientPlayer?.start() } catch (_: Throwable) {}
     }
 
     fun release() {
+        stopAmbient()
         slots.keys.toList().forEach { onSoundDestroy(it) }
         soundPool.release()
     }

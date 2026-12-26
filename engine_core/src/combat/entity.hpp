@@ -110,6 +110,11 @@ struct Entity {
     Vec2 knockbackVel{};
     uint8_t actorActionOverride = 0;
     float actorActionTimer = 0.0f;
+    int8_t persistentActionPose = -1; // 4=Dead, 5=Knee (persists until changed by op=23 act=0 or movement)
+    float respawnTimerSec = -1.0f;
+    bool canAutoRespawn = false;
+    float stuckTimer = 0.0f;
+    Vec2 lastProgressPos{};
     CharState state = CharState::Idle;
     uint16_t activeSkillActId = 0;
     float stateTimer = 0.0f;

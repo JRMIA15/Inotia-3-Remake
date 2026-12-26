@@ -328,7 +328,9 @@ void AudioManager::onSoundCreate(int id, const std::string& name, bool isStreami
             s.chunk = cit->second;
             touchChunkLru(s.resolvedPath);
         } else {
-            enqueuePreload(s.resolvedPath);
+            // Phase 13C #15: Skip async preload for ambient tracks to avoid concurrent Mix_LoadWAV race
+            // with main-thread playback on large ambients like Ambience_Cave.ogg.jpg (103 KB).
+            if (!s.isAmbience) enqueuePreload(s.resolvedPath);
         }
     }
     slots_[id] = std::move(s);

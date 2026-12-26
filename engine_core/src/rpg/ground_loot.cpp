@@ -1,4 +1,5 @@
 #include "ground_loot.hpp"
+#include "game_database.hpp"
 
 #include <limits>
 
@@ -33,18 +34,34 @@ size_t GroundLootSystem::allocateDropSlot() {
 }
 
 bool GroundLootSystem::spawnDrop(uint16_t itemId, uint16_t count, Vec2 pos, bool stackable) {
-    if (itemId == 0 || count == 0) return false;
+    if (itemId == 0 || count == 0 || GameDatabase::isBackpackItem(itemId)) return false;
     if (stackable) {
         const size_t idx = allocateDropSlot();
-        drops_[idx] = {true, itemId, count, pos, nextSeq_++};
+        drops_[idx] = {true, itemId, count, pos, nextSeq_++, false, 0};
         return true;
     }
     for (uint16_t k = 0; k < count; ++k) {
         const size_t idx = allocateDropSlot();
         const float ox = static_cast<float>((k % 3) - 1) * 4.0f;
         const float oy = static_cast<float>((k / 3) % 3) * 3.0f;
-        drops_[idx] = {true, itemId, 1, {pos.x + ox, pos.y + oy}, nextSeq_++};
+        drops_[idx] = {true, itemId, 1, {pos.x + ox, pos.y + oy}, nextSeq_++, false, 0};
     }
+    return true;
+}
+
+bool GroundLootSystem::spawnGoldDrop(int32_t amount, Vec2 pos) {
+    if (amount <= 0) return false;
+    for (auto& d : drops_) {
+        if (!d.active || !d.isGold) continue;
+        const float dx = d.pos.x - pos.x;
+        const float dy = d.pos.y - pos.y;
+        if (dx * dx + dy * dy <= 14.0f * 14.0f) {
+            d.goldAmount += amount;
+            return true;
+        }
+    }
+    const size_t idx = allocateDropSlot();
+    drops_[idx] = {true, 0, 1, pos, nextSeq_++, true, amount};
     return true;
 }
 

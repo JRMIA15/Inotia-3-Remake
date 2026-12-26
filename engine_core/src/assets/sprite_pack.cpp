@@ -562,6 +562,24 @@ bool SpritePack::loadAll(const std::string& resDir) {
     loadPngImage(resDir, "Option.png.jpg", optionSheet_);
     loadPngImage(resDir, "UI.png.jpg", ui0_);
     loadPngImage(resDir, "UI1.png.jpg", ui1_);
+    // Key out solid opaque white background inside the 8 equip silhouette tiles (394/429, 2/37/72/107, 32x32).
+    if (ui1_.valid() && ui1_.width >= 461 && ui1_.height >= 139 &&
+        ui1_.rgba.size() >= static_cast<size_t>(ui1_.width) * static_cast<size_t>(ui1_.height) * 4u) {
+        for (int i = 0; i < 8; ++i) {
+            const int bx = 394 + 35 * (i % 2);
+            const int by = 2 + 35 * (i / 2);
+            for (int dy = 0; dy < 32; ++dy) {
+                for (int dx = 0; dx < 32; ++dx) {
+                    uint8_t* p = ui1_.rgba.data() + (static_cast<size_t>(by + dy) * static_cast<size_t>(ui1_.width) + static_cast<size_t>(bx + dx)) * 4u;
+                    if (p[0] >= 240 && p[1] >= 240 && p[2] >= 240) {
+                        p[0] = p[1] = p[2] = p[3] = 0;
+                    } else if (p[3] > 0) {
+                        p[0] = p[1] = p[2] = 255;
+                    }
+                }
+            }
+        }
+    }
     loadPngImage(resDir, "UI2.png.jpg", ui2_);
     loadPngImage(resDir, "UI3.png.jpg", ui3_);
     loadPngImage(resDir, "Quest.png.jpg", questSheet_);
@@ -763,7 +781,8 @@ bool SpritePack::getMiniPortraitSlice(int portraitIdx, const RgbaImage*& outShee
     if (static_cast<size_t>(portraitIdx) >= ui3Rects_.size()) return false;
     outSheet = &ui3_;
     outRect = ui3Rects_[static_cast<size_t>(portraitIdx)];
-    return outRect.w > 0 && outRect.h > 0;
+    return outRect.w > 0 && outRect.h > 0 &&
+           outRect.x + outRect.w <= ui3_.width && outRect.y + outRect.h <= ui3_.height;
 }
 
 } // namespace inotia3::native

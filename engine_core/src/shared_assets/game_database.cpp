@@ -162,7 +162,6 @@ void GameDatabase::rebuildTextCaches() {
             }
             if (cls >= 6 || actId >= tAct->rowCount) continue;
             const uint8_t* ar = &tAct->data[static_cast<size_t>(actId) * tAct->rowSize];
-            uint8_t actType = ar[2];
             SkillInfo sk;
             sk.classId = cls;
             sk.actId = actId;
@@ -170,7 +169,7 @@ void GameDatabase::rebuildTextCaches() {
             sk.maxLevel = tr[5] > 0 ? tr[5] : 15;
             sk.stepLevel = tr[7] > 0 ? tr[7] : 3;
             sk.trainId = static_cast<int8_t>(r);
-            sk.isPassive = (trainCategory != 0 || actType == 0);
+            sk.isPassive = (trainCategory != 0);
             sk.iconId = (slotInClass < 16) ? static_cast<uint16_t>((cls << 4) | (slotInClass & 0x0Fu)) : 0u;
             const uint16_t nameId = readU16LE(ar);
             sk.name = foldLatin1Utf8ToAscii(textEn_.get(nameId));
@@ -1709,6 +1708,99 @@ std::string GameDatabase::formulaText(uint16_t formulaIdx) const {
     if (!t || formulaIdx >= t->rowCount || t->rowSize < 2) return "";
     uint16_t tid = readU16LE(t->data.data() + static_cast<size_t>(formulaIdx) * t->rowSize);
     return textEng_.get(tid);
+}
+
+bool GameDatabase::lookupAnimAreaBox(int displayType, int animType, AreaBox& out) const {
+    out = AreaBox{};
+    if (animType < 0) return false;
+    if (displayType == 0) {
+        const GameTable* t = table(TableId::ANIMATIONAREABASE);
+        if (!t || t->rowSize < 8) return false;
+        for (uint32_t i = 0; i < t->rowCount; ++i) {
+            const uint8_t* r = &t->data[static_cast<size_t>(i) * t->rowSize];
+            if (readU16LE(r) == static_cast<uint16_t>(animType)) {
+                out.left = static_cast<int8_t>(r[4]);
+                out.right = static_cast<int8_t>(r[5]);
+                out.top = static_cast<int8_t>(r[6]);
+                out.bottom = static_cast<int8_t>(r[7]);
+                return true;
+            }
+        }
+        return false;
+    }
+    const GameTable* t = table(TableId::ANIMATIONTYPEBASE);
+    if (!t || static_cast<uint32_t>(animType) >= t->rowCount || t->rowSize < 9) return false;
+    const uint8_t* r = &t->data[static_cast<size_t>(animType) * t->rowSize];
+    out.left = static_cast<int8_t>(r[5]);
+    out.right = static_cast<int8_t>(r[6]);
+    out.top = static_cast<int8_t>(r[7]);
+    out.bottom = static_cast<int8_t>(r[8]);
+    return true;
+}
+
+int GameDatabase::monsterBaseExp(uint16_t monId) const {
+    // 1:1 PARTY_AddExperience @0x991ec:
+    // grade == 0 -> EXPRESSBASE[12] = physDmg + maxHp / 40
+    // grade >= 1 -> EXPRESSBASE[11] = physDmg + maxHp / 10
+    const MonsterDataInfo ms = monsterStats(monId);
+    const int div = (ms.grade >= 1) ? 10 : 40;
+    return std::max(1, ms.physDmg + ms.maxHp / div);
+}
+
+void GameDatabase::rollMonsterDrops(uint16_t monId, uint8_t monLevel, uint8_t monGrade,
+                                    int itemChanceBonus, std::vector<MonsterDropRoll>& out) const {
+    // 1:1 CHARSYSTEM_DropItem @0x84624 using T71 DROPINFOBASE (5 independent 1-in-10000 rolls)
+    static uint32_t rng = 0x13579bdfu;
+    auto nextRoll = []() -> int {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<int>((rng >> 8) % 10000u);
+    };
+    const float bonusScale = static_cast<float>(std::max(100, 1000 + itemChanceBonus)) / 1000.0f;
+    const GameTable* tDropInfo = table(TableId::DROPINFOBASE);
+    uint32_t rowIdx = (monGrade == 0) ? 0u : ((monGrade == 1) ? 1u : 2u);
+    if (!tDropInfo || tDropInfo->rowSize < 10 || rowIdx >= tDropInfo->rowCount) return;
+    const uint8_t* dr = &tDropInfo->data[static_cast<size_t>(rowIdx) * tDropInfo->rowSize];
+    const int chanceMoney = static_cast<int>(readU16LE(dr + 0) * bonusScale);
+    const int chanceMisc  = static_cast<int>(readU16LE(dr + 4) * bonusScale);
+    const int chanceFixed = static_cast<int>(readU16LE(dr + 8) * bonusScale);
+
+    // 1) Money ground drop (MONSYSTEM_GetMoney)
+    if (chanceMoney > 0 && nextRoll() < chanceMoney) {
+        const int lv = std::max<int>(1, monLevel);
+        const int spread = std::max(1, lv * 3);
+        const int amt = std::max(1, lv * 4 + (nextRoll() % spread));
+        out.push_back({true, 0, 1, amt});
+    }
+    // 2) Misc drop (T74 DROPMISCBASE)
+    if (chanceMisc > 0 && nextRoll() < chanceMisc) {
+        const GameTable* tMisc = table(TableId::DROPMISCBASE);
+        if (tMisc && tMisc->rowCount > 0 && tMisc->rowSize >= 2) {
+            for (int tries = 0; tries < 4; ++tries) {
+                const uint32_t mi = static_cast<uint32_t>(nextRoll()) % tMisc->rowCount;
+                const uint16_t itemId = readU16LE(&tMisc->data[static_cast<size_t>(mi) * tMisc->rowSize]);
+                if (itemId != 0 && !isBackpackItem(itemId)) {
+                    out.push_back({false, itemId, 1, 0});
+                    break;
+                }
+            }
+        }
+    }
+    // 3) Fixed monster drop (T73 MONSTERDROPBASE)
+    if (chanceFixed > 0 && nextRoll() < chanceFixed) {
+        auto fixed = monsterDropTable(monId);
+        for (const auto& fd : fixed) {
+            if (fd.isQuestDrop) continue;
+            if (nextRoll() < static_cast<int>(fd.chancePct) * 100) {
+                out.push_back({false, fd.itemId, 1, 0});
+            }
+        }
+    }
+}
+
+bool GameDatabase::mapHasBossWarning(uint16_t mapId) const {
+    const MapInfo info = mapInfo(mapId);
+    // 1:1 GAMEPLAY_GoMapLink @0x6350a (bit 0x01) + boss arena flag 0x20
+    return (info.flags & 0x21u) != 0u;
 }
 
 int GameDatabase::itemAbilityLevel(uint16_t itemId) const {

@@ -34,6 +34,8 @@ struct ViewportConfig {
     int logicalW = 512; // RG DS Plus default: 512x384 integer 2x -> 1024x768
     int logicalH = 384;
     bool integerScale = true;
+    bool hasSecondScreen = true;
+    bool showControllerHints = true;
 };
 
 struct InputSnapshot {
@@ -41,6 +43,8 @@ struct InputSnapshot {
     float moveY = 0.0f; // [-1, 1]
     bool attack = false;
     bool back = false;
+    bool pauseActionX = false;
+    bool sprint = false;
     bool menu = false;
     bool mapToggle = false;
     bool pageToggle = false;

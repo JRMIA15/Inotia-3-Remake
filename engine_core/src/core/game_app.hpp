@@ -46,7 +46,13 @@ public:
     void render(IRender2D& r) const;
     void onRenderContextLost(IRender2D* r = nullptr);
 
+    // Phase 13D: Auto-Save slot separation (0..2 manual S1..S3, 3 dedicated AUTO)
+    static constexpr int kManualSaveSlotCount = 3;
+    static constexpr int kAutoSaveSlot = 3;
+
     bool saveSlot(int slot0to3);
+    bool canManualSaveSlot(int slot) const { return slot >= 0 && slot < kManualSaveSlotCount; }
+    void autoSave(bool force = false);
     bool legacyExportFailed() const { return legacyExportFailed_; }
     bool loadSlot(int slot0to3);
     bool deleteSlot(int slot0to3);
@@ -109,6 +115,17 @@ public:
             pauseMercPickerOpen_ = false;
         }
     }
+    static std::string formatItemDisplayName(const ItemStack& st, const GameDatabase& db);
+    int pauseBagPage() const {
+        return pauseTab_ == 1 && pauseDetailOpen_ ? pauseCursor_ / Inventory::kBagPageSize : pauseBagPage_;
+    }
+    void selectPauseBag(int page) {
+        if (pauseTab_ != 1 || page < 0 || page >= Inventory::kBagPages || pauseConfirmation()) return;
+        pauseBagPage_ = page;
+        pauseDetailOpen_ = true;
+        pauseCursor_ = page * Inventory::kBagPageSize;
+        playSfxById(0);
+    }
     void selectEquipSlot(int slot) {
         if (pauseTab_ != 1 || slot < 0 || slot >= 8) return;
         pauseDetailOpen_ = false;
@@ -117,6 +134,8 @@ public:
     void selectPauseStat(int row, bool spend);
     void selectPauseSkill(int pane, int index);
     int pauseSkillPane() const { return pauseSkillPane_; }
+    int pauseSkillAction() const { return pauseSkillAction_; }
+    bool openSkillBindMode();
     int bindingSkillIndex() const;
     int pauseCursor() const { return pauseCursor_; }
     int reserveTargetSlot() const { return 1 + (pauseSubCursor_ & 1); }
@@ -129,6 +148,20 @@ public:
                mercenaries_.occupiedCount() ? pauseMercCursor_ : -1;
     }
     void focusReserveRow(int row);
+    bool completedJournal() const { return pauseQuestShowCompleted_; }
+    const std::vector<uint16_t>& completedJournalIds() const;
+    void selectJournalEntry(bool completed,int index);
+    void cyclePartyAi(int index);
+    int pauseAiMode() const {
+        return mode_==AppMode::PauseMenu && pauseTab_==3 && pauseCursor_>=0 && pauseCursor_<3 &&
+               partyPresent_[pauseCursor_] ? int(party_[pauseCursor_].aiMode) : -1;
+    }
+    void openPartyReserve() {
+        if(mode_!=AppMode::PauseMenu || pauseTab_!=3 || pauseMercPickerOpen_) return;
+        pauseCursor_=3;
+        pauseMercCursor_=0;
+        pauseMercPickerOpen_=true;
+    }
     bool pauseDetailOpen() const { return pauseDetailOpen_; }
     int selectedSaveSlot() const { return pauseSaveSlot_; }
     void selectSaveSlot(int slot) { if (slot >= 0 && slot < 4 && !pauseConfirmation()) pauseSaveSlot_ = slot; }
@@ -137,10 +170,14 @@ public:
         return mode_ == AppMode::PauseMenu && (dropCount_ > 0 || (pauseTab_ == 5 && pauseDetailOpen_));
     }
     void executeSystemMenuAction(int idx);
+    void syncSystemDisplay(int preset,bool smooth,bool fps,bool swapped) {
+        systemDisplay_={preset,smooth,fps,swapped};
+    }
     void resetOutOfCombatTimer();
     void playSfxById(int16_t sfxId) const;
     bool isAudioMuted() const { return audioMuted_; }
     int titleCursor() const { return titleCursor_; }
+    int titleFocus() const { return titleSavePickerOpen_ ? titleSaveSlot_ + 2 : titleCursor_; }
     bool anySaveExists() const;
     bool autoBattleEnabled() const { return autoBattleEnabled_; }
     void setAutoBattleEnabled(bool en) { autoBattleEnabled_ = en; }
@@ -256,6 +293,10 @@ private:
     int activePartyIdx_ = 0;
     int menuCharIdx_ = 0;
     enum class SystemPage { Root, Slots, Settings };
+    struct SystemDisplay {
+        int preset=-1;
+        bool smooth=false, fps=false, swapped=false;
+    } systemDisplay_;
     SystemPage systemPage_ = SystemPage::Root;
     int systemRowCount() const { return systemPage_ == SystemPage::Slots ? 2 : 4; }
     void activateSystemRow();
@@ -263,10 +304,14 @@ private:
     int pauseTab_ = 0;
     int pauseSkillAction_ = -1; // -1 grid, 0..5 shortcut, 6 upgrade
     int pauseSkillPane_ = 0; // 0 = Active, 1 = Passive
+    bool prevPauseActionX_ = false;
     int pauseCursor_ = 0;
     int pauseSubCursor_ = 0;
     int pauseQuestScroll_ = 0;
     mutable int pauseQuestMaxScroll_ = 0; // Last rendered detail, shared by touch and D-pad.
+    mutable int tomeColumns_=0, detailColumns_=0;
+    mutable std::string tomeDescription_, detailBody_;
+    mutable std::vector<std::string> tomeLines_, detailLines_;
     int pauseBagPage_ = 0;
     int pauseSaveSlot_ = 0;
     bool legacyExportFailed_ = false;
@@ -291,10 +336,13 @@ private:
     std::array<ClassStarterInfo, 6> classPreviews_{};
     std::array<float, 6> classAdvance_{};
     float classDescElapsed_ = 0.0f;
-    mutable int classDescId_ = -1;
-    mutable int classDescColumns_ = 0;
-    mutable std::string classDescText_;
-    mutable std::vector<std::string> classDescLines_;
+    struct ClassLabels {
+        std::vector<std::string> lore;
+        std::array<std::string,2> name, starter;
+        std::array<std::string,5> stats;
+    };
+    std::array<ClassLabels,6> classLabels_{};
+    void prepareClassLabels();
     int shortcutPage_ = 0;
     bool prevAttack_ = false;
     bool prevBack_ = false;
@@ -358,6 +406,20 @@ private:
     std::vector<PersistentNpcRecord> persistentNpcs_;
     std::unordered_set<uint64_t> hiddenMapActors_;
     std::unordered_set<uint16_t> defeatedEventMonsters_;
+    // Phase 13A/13B/13D state
+    bool bossWarnOpen_ = false;
+    MapPortal bossWarnPortal_{};
+    int bossWarnCursor_ = 0;
+    float bossWarnCooldown_ = 0.0f;
+    std::unordered_set<uint16_t> saveNoticeShownMaps_;
+    float autoSaveCooldownSec_ = 0.0f;
+    bool pendingAutoSave_ = false;
+    bool isBlockedBySolidNpc(Vec2 from, Vec2 to, const Entity* ignoreSelf = nullptr) const;
+    Entity* findActivePartyByRefId(uint16_t npcRefId);
+    void dedupePartyNpcs();
+    void grantMonsterExpToParty(const Entity& mon);
+    std::string formatQuestCollectProgress(uint16_t itemId) const;
+    bool writeSlotInternal(int slot0to3);
     static constexpr size_t kMaxProjectiles = 32;
     struct ActiveProjectile {
         bool active = false;
@@ -378,6 +440,7 @@ private:
         float aoeRadiusPx = 64.0f;
         bool triggersShake = false;
         bool flipH = false;
+        float groundOffsetY = -10.0f;
         float age = 0.0f;
         float maxAge = 1.2f;
     };
@@ -414,17 +477,28 @@ private:
         uint16_t lootItemId = 0;
     };
     mutable std::array<SaveSlotSummary, 4> saveSlotSummaries_{};
-    mutable bool titleUploaded_ = false;
+    struct TomeLabel {
+        bool present = false;
+        std::string first, second, level;
+    };
+    std::array<TomeLabel, 4> tomeLabels_{};
     mutable bool pendingSpriteClear_ = false;
     mutable uint64_t frameCounter_ = 0;
     mutable std::vector<DrawableProp> renderProps_;
     mutable std::vector<YDrawable> drawList_;
-    mutable TextureHandle titleTex_ = 0;
-    mutable int titleW_ = 0, titleH_ = 0;
     mutable uint64_t cachedNpcBadgeStateHash_ = 0;
     mutable std::unordered_map<uint16_t, uint8_t> cachedNpcQuestBadge_;
     mutable std::unordered_map<uint16_t, MonsterDataInfo> monsterInfoCache_;
     mutable std::vector<uint16_t> completedQuestScratch_;
+    struct JournalLayout {
+        int id=-1, language=-1, columns=0;
+        bool completed=false;
+        size_t notesStart=0;
+        std::string title, reward;
+        bool main=false;
+        std::vector<std::string> lines;
+    };
+    mutable JournalLayout journalLayout_;
     mutable std::unordered_map<uint64_t, CachedSprite> spriteTexCache_;
     mutable std::unordered_map<const RgbaImage*, TextureHandle> sheetTexCache_;
     mutable std::array<CachedSprite, 30> imgFontDigitCache_{};
@@ -485,7 +559,6 @@ private:
     void drawItemIconScaled(IRender2D& r, uint16_t itemId, const Rect& dst, Color tint = {255, 255, 255, 255}) const;
     void drawSkillIconScaled(IRender2D& r, int atlasIdx, const Rect& dst, Color tint = {255, 255, 255, 255}) const;
     static Color itemGradeColor(uint8_t grade, bool onLightParchment = false);
-    static std::string formatItemDisplayName(const ItemStack& st, const GameDatabase& db);
     void refreshSaveSlotSummaries();
     void renderPauseMenu(IRender2D& r) const;
     bool findSpeakerWorldPos(uint8_t spkType, uint16_t spkId, Vec2& outPos) const;
@@ -493,7 +566,7 @@ private:
     struct SpeechLayout {
         struct Line { size_t begin, end; };
         std::vector<Line> lines;
-        std::string text, speaker, name;
+        std::string text, speaker, name, run;
         size_t columns = 0, longest = 0;
     };
     mutable SpeechLayout speechLayout_;
@@ -505,11 +578,7 @@ private:
     const ChoiceLayout& dialogChoiceLayout() const;
     static std::vector<std::string> wrapDialogLines(const std::string& text, int maxCols, int maxLines);
     void drawBubbleFrame(IRender2D& r, float bx, float by, float bw, float bh,
-                         bool showTail, float tailX) const;
-    void drawSpeechBubble(IRender2D& r, float anchorX, float anchorY, const std::string& speakerName,
-                          const std::vector<std::string>& lines, bool showNextIndicator,
-                          float maxBottomY, bool showTail = true, int miniPortraitIdx = -1) const;
-    void drawEventDialog(IRender2D& r, const WorldView& wv) const;
+                         bool showTail, float tailX, bool tailOnTop = false) const;
     void drawStoryDialog(IRender2D& r, const WorldView& wv) const;
     CachedSprite getPartySprite(IRender2D& r, int partyIdx, uint8_t actKind, int facing, uint32_t step) const;
     TextureHandle getSheetTex(IRender2D& r, const RgbaImage& img) const;

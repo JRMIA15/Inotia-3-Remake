@@ -59,20 +59,12 @@ WorldView WorldMap::computeWorldView(const ViewportConfig& vp) const {
     const float vpW = static_cast<float>(std::max(1, vp.logicalW));
     const float vpH = static_cast<float>(std::max(1, vp.logicalH));
     const float aspect = vpW / vpH;
-    // Match original Inotia 3 logical height (default 240px world view, configurable 160..320);
-    // uniformly zoom in if a map is narrower/shorter so there are zero black bars.
-    float viewH = viewHeight_;
+    // Opsi A: fit viewW <= mapW and viewH <= mapH so ALL maps/interiors have 0px black bars.
+    float viewH = std::clamp(viewHeight_, 144.0f, 320.0f);
+    if (mapW > 0.0f) viewH = std::min(viewH, mapW / aspect);
+    if (mapH > 0.0f) viewH = std::min(viewH, mapH);
+    viewH = std::max(96.0f, viewH);
     float viewW = viewH * aspect;
-    if (mapW > 0.0f && viewW > mapW) {
-        const float f = mapW / viewW;
-        viewW *= f;
-        viewH *= f;
-    }
-    if (mapH > 0.0f && viewH > mapH) {
-        const float f = mapH / viewH;
-        viewW *= f;
-        viewH *= f;
-    }
     const float scale = vpW / std::max(1.0f, viewW);
     return {renderCamera_.x, renderCamera_.y, viewW, viewH, scale};
 }
@@ -81,27 +73,31 @@ void WorldMap::snapCamera(Vec2 target, const ViewportConfig& vp) {
     const float mapW = static_cast<float>(map_.width * CollisionGrid::kTilePx);
     const float mapH = static_cast<float>(map_.height * CollisionGrid::kTilePx);
     const WorldView wv = computeWorldView(vp);
-    const float maxCamX = std::max(0.0f, mapW - wv.viewW);
-    const float maxCamY = std::max(0.0f, mapH - wv.viewH);
+    const float minCamX = (mapW < wv.viewW) ? (mapW - wv.viewW) * 0.5f : 0.0f;
+    const float maxCamX = (mapW < wv.viewW) ? minCamX : (mapW - wv.viewW);
+    const float minCamY = (mapH < wv.viewH) ? (mapH - wv.viewH) * 0.5f : 0.0f;
+    const float maxCamY = (mapH < wv.viewH) ? minCamY : (mapH - wv.viewH);
 
-    camera_.x = std::clamp(target.x - wv.viewW * 0.5f, 0.0f, maxCamX);
-    camera_.y = std::clamp(target.y - wv.viewH * 0.5f, 0.0f, maxCamY);
+    camera_.x = std::clamp(target.x - wv.viewW * 0.5f, minCamX, maxCamX);
+    camera_.y = std::clamp(target.y - wv.viewH * 0.5f, minCamY, maxCamY);
     shakeOffset_ = {0.0f, 0.0f};
     const float invScale = 1.0f / std::max(0.01f, wv.scale);
-    renderCamera_.x = std::clamp(std::round(camera_.x * wv.scale) * invScale, 0.0f, maxCamX);
-    renderCamera_.y = std::clamp(std::round(camera_.y * wv.scale) * invScale, 0.0f, maxCamY);
+    renderCamera_.x = std::clamp(std::round(camera_.x * wv.scale) * invScale, minCamX, maxCamX);
+    renderCamera_.y = std::clamp(std::round(camera_.y * wv.scale) * invScale, minCamY, maxCamY);
 }
 
 void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
     const float mapW = static_cast<float>(map_.width * CollisionGrid::kTilePx);
     const float mapH = static_cast<float>(map_.height * CollisionGrid::kTilePx);
     const WorldView wv = computeWorldView(vp);
-    const float maxCamX = std::max(0.0f, mapW - wv.viewW);
-    const float maxCamY = std::max(0.0f, mapH - wv.viewH);
+    const float minCamX = (mapW < wv.viewW) ? (mapW - wv.viewW) * 0.5f : 0.0f;
+    const float maxCamX = (mapW < wv.viewW) ? minCamX : (mapW - wv.viewW);
+    const float minCamY = (mapH < wv.viewH) ? (mapH - wv.viewH) * 0.5f : 0.0f;
+    const float maxCamY = (mapH < wv.viewH) ? minCamY : (mapH - wv.viewH);
 
-    // 1:1 with MAP_GetValidFocusX/Y @0x91fb8/@0x91fe0: direct focus snap, no lerp drift exposing edges.
-    camera_.x = std::clamp(target.x - wv.viewW * 0.5f, 0.0f, maxCamX);
-    camera_.y = std::clamp(target.y - wv.viewH * 0.5f, 0.0f, maxCamY);
+    // 1:1 with MAP_GetValidFocusX/Y @0x91fb8/@0x91fe0: direct focus snap, centered if smaller than viewport.
+    camera_.x = std::clamp(target.x - wv.viewW * 0.5f, minCamX, maxCamX);
+    camera_.y = std::clamp(target.y - wv.viewH * 0.5f, minCamY, maxCamY);
 
     if (shakeTimer_ > 0.0f) {
         shakeTimer_ = std::max(0.0f, shakeTimer_ - dt);
@@ -119,10 +115,10 @@ void WorldMap::updateCamera(Vec2 target, const ViewportConfig& vp, float dt) {
 
     // Snap camera to logical framebuffer pixels (prevents integer-world quantization beat judder)
     const float invScale = 1.0f / std::max(0.01f, wv.scale);
-    const float rawCamX = std::clamp(camera_.x + shakeOffset_.x, 0.0f, maxCamX);
-    const float rawCamY = std::clamp(camera_.y + shakeOffset_.y, 0.0f, maxCamY);
-    renderCamera_.x = std::clamp(std::round(rawCamX * wv.scale) * invScale, 0.0f, maxCamX);
-    renderCamera_.y = std::clamp(std::round(rawCamY * wv.scale) * invScale, 0.0f, maxCamY);
+    const float rawCamX = std::clamp(camera_.x + shakeOffset_.x, minCamX, maxCamX);
+    const float rawCamY = std::clamp(camera_.y + shakeOffset_.y, minCamY, maxCamY);
+    renderCamera_.x = std::clamp(std::round(rawCamX * wv.scale) * invScale, minCamX, maxCamX);
+    renderCamera_.y = std::clamp(std::round(rawCamY * wv.scale) * invScale, minCamY, maxCamY);
 }
 
 void WorldMap::triggerShake(float durationSec, float intensityPx) {
@@ -410,13 +406,25 @@ void WorldMap::renderGroundLayers(IRender2D& r, const SpritePack& sprites, const
     }
     if (staticGroundTex_) {
         const WorldView wv = computeWorldView(vp);
-        const float srcW = std::min(wv.viewW, static_cast<float>(staticGroundW_));
-        const float srcH = std::min(wv.viewH, static_cast<float>(staticGroundH_));
-        const float srcX = std::clamp(wv.camX, 0.0f, std::max(0.0f, static_cast<float>(staticGroundW_) - srcW));
-        const float srcY = std::clamp(wv.camY, 0.0f, std::max(0.0f, static_cast<float>(staticGroundH_) - srcH));
-        r.drawTexture(staticGroundTex_, {srcX, srcY, srcW, srcH},
-                      {0.0f, 0.0f, static_cast<float>(vp.logicalW), static_cast<float>(vp.logicalH)},
-                      false, {255, 255, 255, 255});
+        const float mapW = static_cast<float>(staticGroundW_);
+        const float mapH = static_cast<float>(staticGroundH_);
+        const float srcX = std::clamp(wv.camX, 0.0f, mapW);
+        const float srcY = std::clamp(wv.camY, 0.0f, mapH);
+        const float srcR = std::clamp(wv.camX + wv.viewW, 0.0f, mapW);
+        const float srcB = std::clamp(wv.camY + wv.viewH, 0.0f, mapH);
+        const float srcW = std::max(0.0f, srcR - srcX);
+        const float srcH = std::max(0.0f, srcB - srcY);
+        if (wv.camX < 0.0f || wv.camY < 0.0f || srcW < wv.viewW - 0.5f || srcH < wv.viewH - 0.5f) {
+            r.drawRect({0.0f, 0.0f, static_cast<float>(vp.logicalW), static_cast<float>(vp.logicalH)}, {10, 8, 7, 255});
+        }
+        if (srcW > 0.0f && srcH > 0.0f) {
+            r.drawTexture(staticGroundTex_, {srcX, srcY, srcW, srcH},
+                          {std::floor((srcX - wv.camX) * wv.scale),
+                           std::floor((srcY - wv.camY) * wv.scale),
+                           std::ceil(srcW * wv.scale),
+                           std::ceil(srcH * wv.scale)},
+                          false, {255, 255, 255, 255});
+        }
     }
 }
 
@@ -539,8 +547,10 @@ void WorldMap::renderWeather(IRender2D& r, const SpritePack& sprites, const View
                             px[0] = 0; px[1] = 0; px[2] = 0;
                             px[3] = static_cast<uint8_t>(std::clamp(255 - lum, 0, 255));
                         } else {
-                            px[0] = 0; px[1] = 0; px[2] = 0;
-                            px[3] = (lum < 128) ? static_cast<uint8_t>(std::clamp((128 - lum) * 2, 0, 140)) : 0u;
+                            // 1:1 WEATHER_Draw @0x9378c uses filter 0x0b (GRP_FilterOverlay @0x6bc55),
+                            // not a heavy black mask: soften frost cloud shadows significantly.
+                            px[0] = 18; px[1] = 24; px[2] = 36;
+                            px[3] = (lum < 128) ? static_cast<uint8_t>(std::clamp((128 - lum) / 4, 0, 32)) : 0u;
                         }
                     }
                 }

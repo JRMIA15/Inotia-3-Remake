@@ -1,6 +1,7 @@
 #include "gpu_2d_renderer.hpp"
 #include "bitmap_font_data.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -131,16 +132,17 @@ bool Gpu2dRenderer::init() {
         return false;
     }
     glGenBuffers(1, &vbo_);
+    glBindBuffer(GL_ARRAY_BUFFER,vbo_);
+    glBufferData(GL_ARRAY_BUFFER,sizeof(Vertex2D)*6*48,nullptr,GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER,0);
     ready_ = true;
     return true;
 }
 
 void Gpu2dRenderer::shutdown() {
-    if (ready_) {
-        if (vbo_) glDeleteBuffers(1, &vbo_);
-        if (fontTex_) glDeleteTextures(1, &fontTex_);
-        if (program_) glDeleteProgram(program_);
-    }
+    if (vbo_) glDeleteBuffers(1, &vbo_);
+    if (fontTex_) glDeleteTextures(1, &fontTex_);
+    if (program_) glDeleteProgram(program_);
     vbo_ = 0;
     fontTex_ = 0;
     program_ = 0;
@@ -193,7 +195,7 @@ void Gpu2dRenderer::drawPrimitives(GLenum mode, const Vertex2D* verts, int count
         glBindTexture(GL_TEXTURE_2D, tex);
     }
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(Vertex2D)), verts, GL_STREAM_DRAW);
+    glBufferSubData(GL_ARRAY_BUFFER,0,static_cast<GLsizeiptr>(count*sizeof(Vertex2D)),verts);
     glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
     glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
                           reinterpret_cast<const void*>(offsetof(Vertex2D, x)));
@@ -230,6 +232,104 @@ void Gpu2dRenderer::drawGameTexture(GLuint tex, int vx, int vy, int vw, int vh, 
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
+bool Gpu2dRenderer::drawGradientRectV(float x, float y, float w, float h, Color4 top, Color4 bot) {
+    if (w <= 0.0f || h <= 0.0f) return false;
+    float tr, tg, tb, ta, br, bg, bb, ba;
+    fillColor(tr, tg, tb, ta, top);
+    fillColor(br, bg, bb, ba, bot);
+    Vertex2D q[6] = {
+        {x,     y,     0, 0, tr, tg, tb, ta},
+        {x + w, y,     0, 0, tr, tg, tb, ta},
+        {x,     y + h, 0, 0, br, bg, bb, ba},
+        {x + w, y,     0, 0, tr, tg, tb, ta},
+        {x + w, y + h, 0, 0, br, bg, bb, ba},
+        {x,     y + h, 0, 0, br, bg, bb, ba},
+    };
+    drawPrimitives(GL_TRIANGLES, q, 6, 0, false);
+    return true;
+}
+
+void Gpu2dRenderer::drawRadialCircle(float cx, float cy, float radius, Color4 inner, Color4 outer, int segments) {
+    if (radius <= 0.0f || segments < 6) return;
+    segments = std::min(segments, 64);
+    float ir, ig, ib, ia, or_, og, ob, oa;
+    fillColor(ir, ig, ib, ia, inner);
+    fillColor(or_, og, ob, oa, outer);
+    Vertex2D v[66];
+    int count = 0;
+    v[count++] = {cx, cy, 0, 0, ir, ig, ib, ia};
+    constexpr float kTwoPi = 6.28318530718f;
+    for (int i = 0; i <= segments; ++i) {
+        const float ang = kTwoPi * (static_cast<float>(i) / static_cast<float>(segments));
+        v[count++] = {cx + std::cos(ang) * radius, cy + std::sin(ang) * radius, 0, 0, or_, og, ob, oa};
+    }
+    drawPrimitives(GL_TRIANGLE_FAN, v, count, 0, false);
+}
+
+void Gpu2dRenderer::drawDashedRing(float cx, float cy, float innerR, float outerR, Color4 c, int dashes) {
+    if (outerR <= innerR || dashes < 4) return;
+    float r, g, b, a;
+    fillColor(r, g, b, a, c);
+    constexpr float kTwoPi = 6.28318530718f;
+    const float step = kTwoPi / static_cast<float>(dashes);
+    for (int i = 0; i < dashes; ++i) {
+        const float a0 = step * static_cast<float>(i);
+        const float a1 = a0 + step * 0.52f;
+        const float c0 = std::cos(a0), s0 = std::sin(a0);
+        const float c1 = std::cos(a1), s1 = std::sin(a1);
+        Vertex2D q[6] = {
+            {cx + c0 * outerR, cy + s0 * outerR, 0, 0, r, g, b, a},
+            {cx + c1 * outerR, cy + s1 * outerR, 0, 0, r, g, b, a},
+            {cx + c0 * innerR, cy + s0 * innerR, 0, 0, r, g, b, a},
+            {cx + c1 * outerR, cy + s1 * outerR, 0, 0, r, g, b, a},
+            {cx + c1 * innerR, cy + s1 * innerR, 0, 0, r, g, b, a},
+            {cx + c0 * innerR, cy + s0 * innerR, 0, 0, r, g, b, a},
+        };
+        drawPrimitives(GL_TRIANGLES, q, 6, 0, false);
+    }
+}
+
+void Gpu2dRenderer::drawCooldownSweep(float cx, float cy, float radius, float ratio01, Color4 c, int segments) {
+    if (radius <= 0.0f || ratio01 <= 0.01f) return;
+    const float frac = std::clamp(ratio01, 0.0f, 1.0f);
+    segments = std::clamp(segments, 8, 64);
+    const int activeSegs = std::max(1, static_cast<int>(std::ceil(frac * static_cast<float>(segments))));
+    float r, g, b, a;
+    fillColor(r, g, b, a, c);
+    Vertex2D v[66];
+    int count = 0;
+    v[count++] = {cx, cy, 0, 0, r, g, b, a};
+    constexpr float kTwoPi = 6.28318530718f;
+    const float startAng = -1.57079632679f; // 12 o'clock
+    for (int i = 0; i <= activeSegs; ++i) {
+        const float t = (i == activeSegs) ? frac : (static_cast<float>(i) / static_cast<float>(segments));
+        const float ang = startAng + kTwoPi * t;
+        v[count++] = {cx + std::cos(ang) * radius, cy + std::sin(ang) * radius, 0, 0, r, g, b, a};
+    }
+    drawPrimitives(GL_TRIANGLE_FAN, v, count, 0, false);
+}
+
+void Gpu2dRenderer::drawBrassDivider(float x, float y, float w, uint8_t alpha) {
+    if (w < 12.0f) return;
+    const float mid = x + w * 0.5f;
+    drawRect(x, y, w * 0.5f - 4.0f, 1.0f, {148, 125, 91, alpha});
+    drawRect(mid + 4.0f, y, w * 0.5f - 4.0f, 1.0f, {148, 125, 91, alpha});
+    drawDiamond(mid, y + 0.5f, 3.5f, {242, 194, 88, alpha});
+}
+
+void Gpu2dRenderer::drawRivets(float x, float y, float w, float h, float inset, uint8_t alpha) {
+    const Color4 outer{94, 67, 30, alpha};
+    const Color4 inner{242, 194, 88, alpha};
+    const float xs[2] = {x + inset, x + w - inset};
+    const float ys[2] = {y + inset, y + h - inset};
+    for (float ry : ys) {
+        for (float rx : xs) {
+            drawCircle(rx, ry, 2.6f, outer, 8);
+            drawCircle(rx, ry, 1.5f, inner, 8);
+        }
+    }
+}
+
 void Gpu2dRenderer::drawRect(float x, float y, float w, float h, Color4 c) {
     if (w <= 0.0f || h <= 0.0f) return;
     float r, g, b, a;
@@ -257,35 +357,69 @@ void Gpu2dRenderer::drawBevelPanel(float x, float y, float w, float h, Color4 fi
     drawBorder(x, y, w, h, borderPx, border);
 }
 
+void Gpu2dRenderer::drawDiamond(float x,float y,float s,Color4 c) {
+    float a,b,g,r;
+    fillColor(r,g,b,a,c);
+    Vertex2D v[]={{x,y-s,0,0,r,g,b,a},{x+s,y,0,0,r,g,b,a},
+                  {x,y+s,0,0,r,g,b,a},{x-s,y,0,0,r,g,b,a}};
+    drawPrimitives(GL_TRIANGLE_FAN,v,4,0,false);
+}
+
+void Gpu2dRenderer::drawSword(float x,float y,float size,uint8_t alpha) {
+    Vertex2D v[30];
+    int n=0;
+    auto point=[&](float u,float w,Color4 c) {
+        float r,g,b,a;
+        c.a=alpha;
+        fillColor(r,g,b,a,c);
+        v[n++]={x+size*(u-w),y+size*(u+w),0,0,r,g,b,a};
+    };
+    auto bar=[&](float u,float end,float w,Color4 c) {
+        point(u,-w,c);point(end,-w,c);point(u,w,c);
+        point(u,w,c);point(end,-w,c);point(end,w,c);
+    };
+    const Color4 steel{251,247,229},edge{139,164,186},gold{242,194,88};
+    bar(.17f,.48f,.052f,{82,39,22});
+    point(-.5f,0,steel);point(-.32f,-.1f,steel);point(.2f,-.1f,steel);
+    point(-.5f,0,steel);point(.2f,-.1f,steel);point(.2f,0,steel);
+    point(-.5f,0,edge);point(.2f,0,edge);point(.2f,.1f,edge);
+    point(-.5f,0,edge);point(.2f,.1f,edge);point(-.32f,.1f,edge);
+    bar(.16f,.23f,.24f,gold);
+    bar(.41f,.49f,.09f,gold);
+    drawPrimitives(GL_TRIANGLES,v,n,0,false);
+}
+
 void Gpu2dRenderer::drawCircle(float cx, float cy, float radius, Color4 c, int segments) {
     if (radius <= 0.0f || segments < 6) return;
     float r, g, b, a;
     fillColor(r, g, b, a, c);
-    std::vector<Vertex2D> v;
-    v.reserve(static_cast<size_t>(segments) + 2u);
-    v.push_back({cx, cy, 0, 0, r, g, b, a});
+    segments=std::min(segments,64);
+    Vertex2D v[66];
+    int count=0;
+    v[count++]={cx, cy, 0, 0, r, g, b, a};
     constexpr float kTwoPi = 6.28318530718f;
     for (int i = 0; i <= segments; ++i) {
         float ang = kTwoPi * (static_cast<float>(i) / static_cast<float>(segments));
-        v.push_back({cx + std::cos(ang) * radius, cy + std::sin(ang) * radius, 0, 0, r, g, b, a});
+        v[count++]={cx + std::cos(ang) * radius, cy + std::sin(ang) * radius, 0, 0, r, g, b, a};
     }
-    drawPrimitives(GL_TRIANGLE_FAN, v.data(), static_cast<int>(v.size()), 0, false);
+    drawPrimitives(GL_TRIANGLE_FAN, v,count, 0, false);
 }
 
 void Gpu2dRenderer::drawRing(float cx, float cy, float innerR, float outerR, Color4 c, int segments) {
     if (outerR <= innerR || segments < 6) return;
     float r, g, b, a;
     fillColor(r, g, b, a, c);
-    std::vector<Vertex2D> v;
-    v.reserve(static_cast<size_t>(segments + 1) * 2u);
+    segments=std::min(segments,64);
+    Vertex2D v[130];
+    int count=0;
     constexpr float kTwoPi = 6.28318530718f;
     for (int i = 0; i <= segments; ++i) {
         float ang = kTwoPi * (static_cast<float>(i) / static_cast<float>(segments));
         float cs = std::cos(ang), sn = std::sin(ang);
-        v.push_back({cx + cs * outerR, cy + sn * outerR, 0, 0, r, g, b, a});
-        v.push_back({cx + cs * innerR, cy + sn * innerR, 0, 0, r, g, b, a});
+        v[count++]={cx + cs * outerR, cy + sn * outerR, 0, 0, r, g, b, a};
+        v[count++]={cx + cs * innerR, cy + sn * innerR, 0, 0, r, g, b, a};
     }
-    drawPrimitives(GL_TRIANGLE_STRIP, v.data(), static_cast<int>(v.size()), 0, false);
+    drawPrimitives(GL_TRIANGLE_STRIP, v,count, 0, false);
 }
 
 void Gpu2dRenderer::drawTextureRegion(GLuint tex, int texW, int texH,
@@ -338,22 +472,32 @@ void Gpu2dRenderer::drawTextureRegionRotated(GLuint tex, int texW, int texH,
     drawPrimitives(GL_TRIANGLES, q, 6, tex, true);
 }
 
-int Gpu2dRenderer::measureText(const std::string& text, int scale) const {
-    return measureTextWidth5x8(text, scale);
+int Gpu2dRenderer::measureText(std::string_view text, int scale) const {
+    return static_cast<int>(text.size())*6*scale;
 }
 
-void Gpu2dRenderer::drawText(float x, float y, int scale, const std::string& text, Color4 c) {
-    if (!ready_ || !fontTex_ || text.empty() || scale <= 0) return;
-    std::vector<Vertex2D> verts;
-    verts.reserve(text.size() * 6u);
+void Gpu2dRenderer::drawText(float x, float y, int scale, std::string_view text, Color4 c) {
+    if (scale <= 0) return;
+    const float sf = static_cast<float>(scale);
+    drawTextScaled(x, y, sf, sf, text, c);
+}
+
+void Gpu2dRenderer::drawTextScaled(float x, float y, float scaleX, float scaleY, std::string_view text, Color4 c) {
+    if (!ready_ || !fontTex_ || text.empty() || scaleX <= 0.0f || scaleY <= 0.0f) return;
+    Vertex2D verts[6*48];
+    int count=0;
     float r, g, b, a;
     fillColor(r, g, b, a, c);
     float cx = x;
-    const float cw = 5.0f * static_cast<float>(scale);
-    const float ch = 8.0f * static_cast<float>(scale);
+    const float cw = 5.0f * scaleX;
+    const float ch = 8.0f * scaleY;
     constexpr float kInvW = 1.0f / 128.0f;
     constexpr float kInvH = 1.0f / 64.0f;
     for (char chRaw : text) {
+        if(count==6*48) {
+            drawPrimitives(GL_TRIANGLES,verts,count,fontTex_,true);
+            count=0;
+        }
         int code = static_cast<unsigned char>(chRaw) & 0x7f;
         float sx = static_cast<float>((code % 16) * 8);
         float sy = static_cast<float>((code / 16) * 8);
@@ -361,29 +505,29 @@ void Gpu2dRenderer::drawText(float x, float y, int scale, const std::string& tex
         float v0 = sy * kInvH;
         float u1 = (sx + 5.0f) * kInvW;
         float v1 = (sy + 8.0f) * kInvH;
-        verts.push_back({cx,      y,      u0, v0, r, g, b, a});
-        verts.push_back({cx + cw, y,      u1, v0, r, g, b, a});
-        verts.push_back({cx,      y + ch, u0, v1, r, g, b, a});
-        verts.push_back({cx + cw, y,      u1, v0, r, g, b, a});
-        verts.push_back({cx + cw, y + ch, u1, v1, r, g, b, a});
-        verts.push_back({cx,      y + ch, u0, v1, r, g, b, a});
-        cx += 6.0f * static_cast<float>(scale);
+        verts[count++]={cx,      y,      u0, v0, r, g, b, a};
+        verts[count++]={cx + cw, y,      u1, v0, r, g, b, a};
+        verts[count++]={cx,      y + ch, u0, v1, r, g, b, a};
+        verts[count++]={cx + cw, y,      u1, v0, r, g, b, a};
+        verts[count++]={cx + cw, y + ch, u1, v1, r, g, b, a};
+        verts[count++]={cx,      y + ch, u0, v1, r, g, b, a};
+        cx += 6.0f * scaleX;
     }
-    drawPrimitives(GL_TRIANGLES, verts.data(), static_cast<int>(verts.size()), fontTex_, true);
+    drawPrimitives(GL_TRIANGLES, verts,count, fontTex_, true);
 }
 
-void Gpu2dRenderer::drawTextCentered(float cx, float y, int scale, const std::string& text, Color4 c) {
+void Gpu2dRenderer::drawTextCentered(float cx, float y, int scale, std::string_view text, Color4 c) {
     float w = static_cast<float>(measureText(text, scale));
     drawText(cx - w * 0.5f, y, scale, text, c);
 }
 
-void Gpu2dRenderer::drawTextShadowed(float x, float y, int scale, const std::string& text, Color4 c) {
+void Gpu2dRenderer::drawTextShadowed(float x, float y, int scale, std::string_view text, Color4 c) {
     float off = (scale >= 3) ? 2.0f : 1.0f;
     drawText(x + off, y + off, scale, text, {10, 7, 5, c.a});
     drawText(x, y, scale, text, c);
 }
 
-void Gpu2dRenderer::drawTextCenteredShadowed(float cx, float y, int scale, const std::string& text, Color4 c) {
+void Gpu2dRenderer::drawTextCenteredShadowed(float cx, float y, int scale, std::string_view text, Color4 c) {
     float w = static_cast<float>(measureText(text, scale));
     drawTextShadowed(cx - w * 0.5f, y, scale, text, c);
 }

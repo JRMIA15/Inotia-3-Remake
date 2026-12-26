@@ -3,6 +3,7 @@
 #include <GLES2/gl2.h>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace inotia3::android {
 
@@ -30,9 +31,17 @@ public:
 
     void drawGameTexture(GLuint tex, int vx, int vy, int vw, int vh, bool linearFilter);
 
+    bool drawGradientRectV(float x, float y, float w, float h, Color4 top, Color4 bot);
+    void drawRadialCircle(float cx, float cy, float radius, Color4 inner, Color4 outer, int segments = 32);
+    void drawDashedRing(float cx, float cy, float innerR, float outerR, Color4 c, int dashes = 24);
+    void drawCooldownSweep(float cx, float cy, float radius, float ratio01, Color4 c, int segments = 32);
+    void drawBrassDivider(float x, float y, float w, uint8_t alpha = 255);
+    void drawRivets(float x, float y, float w, float h, float inset, uint8_t alpha = 255);
     void drawRect(float x, float y, float w, float h, Color4 c);
     void drawBorder(float x, float y, float w, float h, float thickness, Color4 c);
     void drawBevelPanel(float x, float y, float w, float h, Color4 fill, Color4 border, float borderPx = 2.0f);
+    void drawDiamond(float cx,float cy,float radius,Color4 c);
+    void drawSword(float cx,float cy,float size,uint8_t alpha);
     void drawCircle(float cx, float cy, float radius, Color4 c, int segments = 28);
     void drawRing(float cx, float cy, float innerR, float outerR, Color4 c, int segments = 28);
 
@@ -45,11 +54,12 @@ public:
                                   float cx, float cy, float dw, float dh,
                                   float angleRad, Color4 tint = {255, 255, 255, 255});
 
-    void drawText(float x, float y, int scale, const std::string& text, Color4 c);
-    void drawTextCentered(float cx, float y, int scale, const std::string& text, Color4 c);
-    void drawTextShadowed(float x, float y, int scale, const std::string& text, Color4 c);
-    void drawTextCenteredShadowed(float cx, float y, int scale, const std::string& text, Color4 c);
-    int measureText(const std::string& text, int scale) const;
+    void drawText(float x, float y, int scale, std::string_view text, Color4 c);
+    void drawTextScaled(float x, float y, float scaleX, float scaleY, std::string_view text, Color4 c);
+    void drawTextCentered(float cx, float y, int scale, std::string_view text, Color4 c);
+    void drawTextShadowed(float x, float y, int scale, std::string_view text, Color4 c);
+    void drawTextCenteredShadowed(float cx, float y, int scale, std::string_view text, Color4 c);
+    int measureText(std::string_view text, int scale) const;
 
     int screenWidth() const { return screenW_; }
     int screenHeight() const { return screenH_; }

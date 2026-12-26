@@ -497,7 +497,8 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             hasPendingReg_ = true;
         } else if (op == 34) {
             if (hasPendingReg_ && cb.onRegisterMapNpc) {
-                cb.onRegisterMapNpc(pendingRegType_, pendingRegId_, static_cast<int>(a), tx, ty);
+                const int8_t pose = (opHi > 0) ? static_cast<int8_t>(opHi) : int8_t{-1};
+                cb.onRegisterMapNpc(pendingRegType_, pendingRegId_, static_cast<int>(a), tx, ty, pose);
             }
             hasPendingReg_ = false;
         } else if (op == 35) {

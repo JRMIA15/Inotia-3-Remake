@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace inotia3 {
 
@@ -36,13 +37,16 @@ enum class BottomOverlayView {
 
 struct BottomHudAction {
     int switchPartyIndex = -1;
+    int selectBag = -1;
     int selectEquipSlot = -1;
     int selectMenuChar = -1;   // 0..2 Skill page party switcher (does not change field leader)
     int castSlotIndex = -1;
     int assignBindTarget = -1; // 0=X, 1=Y, 2=R2
     int assignBindSlot = -1;   // 0..5
+    int journalTab=-1, journalIndex=0, cycleAi=-1;
     int selectMenuTab = -1;    // 0=Status, 1=Equip, 2=Skill, 3=Party, 4=Quest, 5=System
     int assignSkillSlot = -1;  // 0..5 direct skill bind target
+    bool openSkillBind = false;
     int selectedLearnedSkill = -1; // 0..7 index into LivePartyState::learnedSkills
     bool openFullMap = false;
     bool openMenu = false;
@@ -134,6 +138,7 @@ public:
     int selectedSkillIdx() const { return selectedSkillIdx_; }
     int selectedQuestIdx() const { return selectedQuestIdx_; }
     int questScrollLine() const { return questScrollLine_; }
+    int journalScroll() const { return journalScroll_; }
     int questListScroll() const { return questListScroll_; }
     int selectedMapMarker() const { return selectedMapMarker_; }
     int mapListScroll() const { return mapListScroll_; }
@@ -169,6 +174,7 @@ public:
     }
 
 private:
+    mutable std::string deckText_ = std::string(160, ' '); // reusable BitmapText buffer
     bool bindMode_ = false;
     BottomOverlayView overlayView_ = BottomOverlayView::None;
     int bindTarget_ = 0; // 0=X, 1=Y, 2=R2
@@ -185,6 +191,9 @@ private:
     int reservePage_ = 0;
     int reserveFocus_ = -1;
     int mercSwapTargetSlot_ = 1; // 1=Slot 2, 2=Slot 3
+    mutable int journalScroll_=0, journalMax_=0, journalKey_=-1;
+    mutable std::string journalNotes_;
+    mutable std::vector<std::string> journalLines_;
     mutable int cachedQuestMaxScroll_ = 0;
     int deleteConfirmSlot_ = -1;
     uint32_t deleteConfirmUntilMs_ = 0;
@@ -197,6 +206,7 @@ private:
 
     void renderStaticChrome(SDL_Renderer* ren, int oy) const;
     bool ensureStaticChromeCache(SDL_Renderer* ren) const;
+    void renderJournal(SDL_Renderer*,const LivePartyState&,int,const UiAssets*) const;
     void renderQuestBody(SDL_Renderer* ren, const LivePartyState& party, int oy, int topY, int bodyH) const;
     bool handleQuestBodyTouch(int tx, int ty, int topY, int bodyH, const LivePartyState* party, uint32_t nowMs);
     void renderActiveEffectsBox(SDL_Renderer* ren, const LivePartyState& party, int oy) const;
@@ -207,10 +217,12 @@ private:
                               const std::array<bool, 4>& slotExists, int graphicsScaleMode,
                               int languageId = 0, const LivePartyState* party = nullptr,
                               bool screensSwapped = false, int scaleFilter = 0,
-                              bool showFps = false) const;
+                              bool showFps = false, const UiAssets* assets = nullptr) const;
     void renderTitleDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
                          const std::array<bool, 4>& slotExists, int graphicsScaleMode,
-                         int languageId, int scaleFilter = 0) const;
+                         int languageId, int scaleFilter, int focus, const UiAssets* assets) const;
+    void renderChronicle(SDL_Renderer* ren, int oy, const GameUiSnapshot& ui, const UiAssets* assets,
+                         int speed, const std::string& toast) const;
     void renderClassSelectDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,
                                const UiAssets* uiAssets) const;
     void renderShopDeck(SDL_Renderer* ren, int oy, const LivePartyState& party,

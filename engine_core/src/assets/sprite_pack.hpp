@@ -25,6 +25,16 @@ struct PngiRecord {
     int16_t anchorY = 0;
 };
 
+// Shared verified source rectangles. UI3 busts are indexed through PNGI.
+namespace carnia {
+inline constexpr PngiRecord tree{0,0,480,320}, gear{243,331,45,45};
+inline constexpr PngiRecord wood{4,312,283,77}, stone{4,395,283,77};
+inline constexpr PngiRecord light{455,389,50,51}, dark{455,453,51,51};
+inline constexpr PngiRecord paper{6,158,376,228}, pile{3,36,17,11};
+inline constexpr PngiRecord speech{188,429,32,31}, coin{303,429,12,12};
+inline constexpr PngiRecord corners[] = {{2,245,38,38}, {2,288,38,38}, {3,329,38,38}, {3,372,38,38}};
+}
+
 struct RgbaImage {
     int width = 0;
     int height = 0;

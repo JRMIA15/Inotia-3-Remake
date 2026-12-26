@@ -6,6 +6,8 @@
 
 namespace inotia3::native {
 
+static constexpr int bagColumns = 8;
+
 namespace {
 
 void configureMonsterAwareness(Entity& m, const MonsterDataInfo& ms, bool scriptedCombat) {
@@ -67,6 +69,21 @@ void GameApp::refreshSaveSlotSummaries() {
         std::string legacy = saveDir_ + "/save" + std::to_string(i) + ".dat";
         SaveSlotSummary s;
         NativeSave::readSlotSummary(slotPath(i), legacy, s);
+        // Resolve file presence and format the picker on save revision, never per frame.
+        auto& label = tomeLabels_[i];
+        label.present = slotExists(i);
+        label.first = (i == kAutoSaveSlot) ? "AUTO " : ("S" + std::to_string(i + 1) + " ");
+        label.second.clear();
+        label.level.clear();
+        if (s.exists) {
+            const auto role = db_.className(s.heroClassId);
+            label.level = "Lv." + std::to_string(s.heroLevel);
+            label.first += (s.heroName.empty() ? role : s.heroName).substr(0, 10) + " " + label.level + " " + role;
+            label.second = db_.mapName(static_cast<uint16_t>(s.mapId)).substr(0, 20) +
+                           "  " + std::to_string(s.gold) + " G";
+        } else {
+            label.first += label.present ? "[SAVED]" : "- Empty";
+        }
         saveSlotSummaries_[static_cast<size_t>(i)] = std::move(s);
     }
 }
@@ -228,6 +245,7 @@ void GameApp::spawnProjectile(Vec2 start, uint32_t targetId, int attackerIdx,
     pr.aoeRadiusPx = 64.0f;
     pr.triggersShake = sk.triggersShake;
     pr.flipH = (dx < 0.0f);
+    pr.groundOffsetY = offY;
     pr.age = 0.0f;
     pr.maxAge = 1.2f;
 }
@@ -260,6 +278,12 @@ void GameApp::updateProjectiles(float dt) {
             float dy = (tgt->pos.y - 10.0f) - pr.pos.y;
             float d = std::sqrt(dx * dx + dy * dy);
             if (d <= 20.0f) {
+                const Vec2 footPos = {pr.pos.x, pr.pos.y - pr.groundOffsetY};
+                if (!map_.collision().hasLineOfSight(footPos, tgt->pos)) {
+                    if (pr.impactEffectId >= 0) spawnEffectById(pr.pos, pr.impactEffectId, pr.flipH, -1, 0, 0.6f);
+                    pr.active = false;
+                    continue;
+                }
                 Entity& atk = party_[std::clamp(pr.attackerPartyIdx, 0, 2)];
                 ActSkillData sk = db_.actSkillMeta(pr.actId, pr.skillLv);
                 Vec2 hitPos = tgt->pos;
@@ -298,8 +322,19 @@ void GameApp::updateProjectiles(float dt) {
             pr.vel = {(dx / d) * speed, (dy / d) * speed};
             pr.flipH = (dx < 0.0f);
         }
+        const Vec2 prevFoot = {pr.pos.x, pr.pos.y - pr.groundOffsetY};
         pr.pos.x += pr.vel.x * dt;
         pr.pos.y += pr.vel.y * dt;
+        // Stop projectiles on solid walls while allowing shots over cliffs/mountains/elevated ground
+        const Vec2 nextFoot = {pr.pos.x, pr.pos.y - pr.groundOffsetY};
+        const int ptx = static_cast<int>(std::floor(nextFoot.x / CollisionGrid::kTilePx));
+        const int pty = static_cast<int>(std::floor(nextFoot.y / CollisionGrid::kTilePx));
+        if (map_.collision().isProjectileBlocked(ptx, pty) ||
+            !map_.collision().hasLineOfSight(prevFoot, nextFoot)) {
+            if (pr.impactEffectId >= 0) spawnEffectById(pr.pos, pr.impactEffectId, pr.flipH, -1, 0, 0.6f);
+            pr.active = false;
+            continue;
+        }
     }
 }
 
@@ -427,7 +462,9 @@ GameApp::CachedSprite GameApp::getCombatDigitSprite(IRender2D& r, int digit0to9,
 
 void GameApp::setViewport(ViewportConfig vp) {
     const auto before = map_.computeWorldView(vp_);
+    const bool resized = vp_.logicalW != vp.logicalW || vp_.logicalH != vp.logicalH;
     vp_ = vp;
+    if (resized && !classPreviews_[0].name.empty()) prepareClassLabels();
     if (map_.mapId() >= 0) restoreViewCenter(before);
 }
 
@@ -580,6 +617,7 @@ bool GameApp::init(const std::string& resDir, const std::string& saveDir,
     map_.loadMap(resDir_, 10, db_, nullptr);
     classSelectMap_.loadMap(resDir_, 134, db_, nullptr);
     for (int i = 0; i < 6; ++i) classPreviews_[i] = db_.classStarterInfo(i);
+    prepareClassLabels();
 
     mode_ = AppMode::Title;
     startNewGame(1); // Pre-populate starter hero so demo/title looks alive
@@ -789,6 +827,15 @@ EventCallbacks GameApp::makeEventCallbacks() {
             monsters_.push_back(std::move(e));
             eventCombatActive_ = true;
         } else {
+            // Phase 13A #14: If actorId is an active party member (e.g. Ameli), move her directly instead of spawning a duplicate NPC
+            for (int i = 1; i < 3; ++i) {
+                if (partyPresent_[i] && party_[i].refId == actorId) {
+                    party_[i].pos = pos;
+                    party_[i].prevPos = pos;
+                    party_[i].hasCutsceneMove = false;
+                    return;
+                }
+            }
             if (!forceNew) {
                 for (auto& existing : npcs_) {
                     if (existing.refId == actorId) {
@@ -892,23 +939,45 @@ EventCallbacks GameApp::makeEventCallbacks() {
             return;
         }
         if (actorType == 1) for (auto& m : monsters_) if (m.refId == actorId) { m.facing = d; return; }
-        if (actorType == 2) for (auto& n : npcs_) if (n.refId == actorId) { n.facing = d; return; }
+        if (actorType == 2) {
+            for (int i = 1; i < 3; ++i) {
+                if (partyPresent_[i] && party_[i].refId == actorId) { party_[i].facing = d; return; }
+            }
+            for (auto& n : npcs_) if (n.refId == actorId) { n.facing = d; return; }
+        }
     };
     cb.onActorAction = [this](uint8_t actorType, uint16_t actorId, uint8_t actionKind) {
+        auto applyPose = [](Entity& e, uint8_t ak) {
+            e.actorActionOverride = ak;
+            e.animTimer = 0.0f;
+            // Phase 13A #2: Dead (4) and Knee (5) poses persist until explicitly cleared by op=23 act=0 or movement
+            if (ak == 4u || ak == 5u) {
+                e.persistentActionPose = static_cast<int8_t>(ak);
+                e.actorActionTimer = 0.0f;
+            } else {
+                if (ak == 0u) e.persistentActionPose = -1;
+                e.actorActionTimer = 0.85f;
+            }
+        };
         if (actorType == 0 || (actorType == 2 && actorId == 283 && prologueBlockActive_)) {
-            party_[activePartyIdx_].actorActionOverride = actionKind;
-            AnimTypeInfo ai{};
-            uint8_t act = actionKind;
-            resolvePartyAnimParams(activePartyIdx_, actionKind, ai, act);
-            const int dir = party_[activePartyIdx_].facing == 3 ? 1 : (party_[activePartyIdx_].facing & 3);
-            party_[activePartyIdx_].actorActionTimer = ai.valid && act == actionKind
-                ? sprites_.characters().animationFrameCount(ai.animBaseChunk + dir, true) / 14.0f
-                : 0.85f;
-            party_[activePartyIdx_].animTimer = 0.0f;
+            Entity& hero = party_[activePartyIdx_];
+            applyPose(hero, actionKind);
+            if (actionKind != 4u && actionKind != 5u) {
+                AnimTypeInfo ai{};
+                uint8_t act = actionKind;
+                resolvePartyAnimParams(activePartyIdx_, actionKind, ai, act);
+                const int dir = hero.facing == 3 ? 1 : (hero.facing & 3);
+                hero.actorActionTimer = ai.valid && act == actionKind
+                    ? sprites_.characters().animationFrameCount(ai.animBaseChunk + dir, true) / 14.0f
+                    : 0.85f;
+            }
             return;
         }
-        for (auto& m : monsters_) if (m.refId == actorId) { m.actorActionOverride = actionKind; m.actorActionTimer = 0.85f; m.animTimer = 0.0f; return; }
-        for (auto& n : npcs_) if (n.refId == actorId) { n.actorActionOverride = actionKind; n.actorActionTimer = 0.85f; n.animTimer = 0.0f; return; }
+        for (int i = 1; i < 3; ++i) {
+            if (partyPresent_[i] && party_[i].refId == actorId) { applyPose(party_[i], actionKind); return; }
+        }
+        for (auto& m : monsters_) if (m.refId == actorId) { applyPose(m, actionKind); return; }
+        for (auto& n : npcs_) if (n.refId == actorId) { applyPose(n, actionKind); return; }
     };
     cb.onMapEffect = [this](int effectType) {
         mapEffectMode_ = effectType;
@@ -951,14 +1020,14 @@ EventCallbacks GameApp::makeEventCallbacks() {
                                        [actorId](const Entity& n) { return n.refId == actorId; }), npcs_.end());
         }
     };
-    cb.onRegisterMapNpc = [this](uint8_t actorType, uint16_t actorId, int mapId, int tileX, int tileY) {
+    cb.onRegisterMapNpc = [this](uint8_t actorType, uint16_t actorId, int mapId, int tileX, int tileY, int8_t actionPose) {
         auto rec = std::find_if(persistentNpcs_.begin(), persistentNpcs_.end(),
             [actorType, actorId](const PersistentNpcRecord& r) {
                 return r.actorType == actorType && r.actorId == actorId;
             });
         const bool leaving = rec != persistentNpcs_.end() && rec->mapId == map_.mapId() && mapId != map_.mapId();
         const PersistentNpcRecord updated{actorType, actorId, static_cast<int16_t>(mapId),
-            static_cast<uint8_t>(std::clamp(tileX, 0, 255)), static_cast<uint8_t>(std::clamp(tileY, 0, 255))};
+            static_cast<uint8_t>(std::clamp(tileX, 0, 255)), static_cast<uint8_t>(std::clamp(tileY, 0, 255)), actionPose};
         if (rec == persistentNpcs_.end()) persistentNpcs_.push_back(updated);
         else *rec = updated;
         if (actorType != 2) return;
@@ -977,6 +1046,10 @@ EventCallbacks GameApp::makeEventCallbacks() {
             npc->name = db_.npcName(actorId);
         }
         npc->prevPos = npc->pos = {updated.tileX * 16.0f + 8.0f, updated.tileY * 16.0f + 8.0f};
+        if (actionPose == 4 || actionPose == 5) {
+            npc->persistentActionPose = actionPose;
+            npc->actorActionOverride = static_cast<uint8_t>(actionPose);
+        }
     };
     cb.onUnregisterMapNpc = [this](uint8_t actorType, uint16_t actorId) {
         persistentNpcs_.erase(std::remove_if(persistentNpcs_.begin(), persistentNpcs_.end(),
@@ -1336,11 +1409,16 @@ void GameApp::populateMapEntities(int mapId) {
         const float px = rec.tileX * 16.0f + 8.0f;
         const float py = rec.tileY * 16.0f + 8.0f;
         bool moved = false;
+        const int8_t pose = (rec.actionPose > 0) ? rec.actionPose : ((rec.actorId == 93 && mapId == 15) ? int8_t{4} : int8_t{-1});
         for (auto& n : npcs_) {
             if (n.refId == rec.actorId) {
                 n.pos = {px, py};
                 n.prevPos = n.pos;
                 n.facing = 0;
+                if (pose == 4 || pose == 5) {
+                    n.persistentActionPose = pose;
+                    n.actorActionOverride = static_cast<uint8_t>(pose);
+                }
                 moved = true;
                 break;
             }
@@ -1355,8 +1433,13 @@ void GameApp::populateMapEntities(int mapId) {
         n.pos = {px, py};
         n.prevPos = n.pos;
         n.facing = 0;
+        if (pose == 4 || pose == 5) {
+            n.persistentActionPose = pose;
+            n.actorActionOverride = static_cast<uint8_t>(pose);
+        }
         npcs_.push_back(std::move(n));
     }
+    dedupePartyNpcs();
 
     // Stable IDs keep cutscene refreshes from duplicating or reviving map actors.
     auto spawnMonster = [&](uint16_t monsterId, int x, int y, uint32_t entityId) {
@@ -1935,6 +2018,110 @@ void GameApp::grantExpToParty(uint32_t expGain) {
     }
 }
 
+void GameApp::grantMonsterExpToParty(const Entity& mon) {
+    // 1:1 PARTY_AddExperience @0x991ec + PARTY_AddExp @0x99140
+    const int baseExp = db_.monsterBaseExp(mon.refId);
+    int aliveCount = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (partyPresent_[i] && party_[i].alive && party_[i].hp > 0) ++aliveCount;
+    }
+    if (aliveCount <= 0) return;
+    const int sharedExp = (baseExp * (120 - 20 * aliveCount)) / 100;
+    const int maxLv = db_.maxCharacterLevel();
+    std::array<bool, 3> leveledMember{};
+    bool anyLeveled = false;
+    int latestLv = 1;
+    for (int i = 0; i < 3; ++i) {
+        if (!partyPresent_[i] || !party_[i].alive || party_[i].hp <= 0) continue;
+        Entity& p = party_[i];
+        if (p.level >= maxLv) { p.level = maxLv; p.exp = 0; continue; }
+        const int diffFactor = 10 + mon.level - p.level;
+        if (diffFactor <= 0) continue;
+        int gain = (sharedExp * diffFactor) / 10;
+        const int expBonusPct = p.getAttr(86);
+        if (expBonusPct > 0) gain = (gain * (100 + expBonusPct)) / 100;
+        if (gain <= 0) continue;
+        p.exp += static_cast<uint32_t>(gain);
+        while (p.level < maxLv) {
+            const uint32_t req = nextExpForLevel(p.level, &db_);
+            if (p.exp < req) break;
+            p.exp -= req;
+            p.level += 1;
+            p.statPoints += (i == 0) ? 3 : 2;
+            p.skillPoints += 1;
+            leveledMember[static_cast<size_t>(i)] = true;
+            anyLeveled = true;
+            latestLv = p.level;
+        }
+        if (p.level >= maxLv) { p.level = maxLv; p.exp = 0; }
+    }
+    if (anyLeveled) {
+        recomputePartyStats();
+        for (int i = 0; i < 3; ++i) {
+            if (!leveledMember[static_cast<size_t>(i)] || !partyPresent_[i] || !party_[i].alive) continue;
+            party_[i].hp = party_[i].stats.maxHp;
+            party_[i].mp = party_[i].stats.maxMp;
+        }
+        playSfxById(62);
+        eventTipToast_ = "Level Up! Lv." + std::to_string(latestLv);
+        eventTipTimer_ = 2.5f;
+    }
+}
+
+Entity* GameApp::findActivePartyByRefId(uint16_t npcRefId) {
+    for (int i = 1; i < 3; ++i) {
+        if (partyPresent_[i] && party_[i].refId == npcRefId) return &party_[i];
+    }
+    return nullptr;
+}
+
+void GameApp::dedupePartyNpcs() {
+    npcs_.erase(std::remove_if(npcs_.begin(), npcs_.end(), [this](const Entity& n) {
+        return findActivePartyByRefId(n.refId) != nullptr;
+    }), npcs_.end());
+}
+
+bool GameApp::isBlockedBySolidNpc(Vec2 from, Vec2 to, const Entity* ignoreSelf) const {
+    // 1:1 CHARSYSTEM_GetCharacterBlock @0x76234 (anti-entrapment: block only if overlap grows)
+    auto interArea = [](float l1, float t1, float r1, float b1,
+                        float l2, float t2, float r2, float b2) -> float {
+        const float ox = std::max(0.0f, std::min(r1, r2) - std::max(l1, l2));
+        const float oy = std::max(0.0f, std::min(b1, b2) - std::max(t1, t2));
+        return ox * oy;
+    };
+    constexpr float kHalf = 6.0f;
+    for (const auto& n : npcs_) {
+        if (!n.alive || &n == ignoreSelf) continue;
+        const NpcDataInfo ni = db_.npcInfo(n.refId);
+        // Only solid map objects (displayType == 0: Frost Wind barriers, Dungeon/Forest Blocks, chests, altars)
+        if (ni.displayType != 0) continue;
+        AreaBox ab{};
+        db_.lookupAnimAreaBox(ni.displayType, ni.animTypeId, ab);
+        const float nl = n.pos.x - static_cast<float>(ab.left);
+        const float nr = n.pos.x + static_cast<float>(ab.right);
+        const float nt = n.pos.y - static_cast<float>(ab.top);
+        const float nb = n.pos.y + static_cast<float>(ab.bottom);
+        const float before = interArea(from.x - kHalf, from.y - kHalf, from.x + kHalf, from.y + kHalf, nl, nt, nr, nb);
+        const float after  = interArea(to.x - kHalf, to.y - kHalf, to.x + kHalf, to.y + kHalf, nl, nt, nr, nb);
+        if (after > before) return true;
+    }
+    return false;
+}
+
+std::string GameApp::formatQuestCollectProgress(uint16_t itemId) const {
+    for (const auto& aq : quests_.active) {
+        QuestMetaInfo qm = db_.questMeta(aq.questId);
+        if (qm.completeType != 1 && qm.completeType != 2) continue;
+        for (const auto& obj : qm.objectives) {
+            if (obj.targetId == itemId && obj.requiredCount > 0) {
+                const int cnt = std::min<int>(inventory_.itemCount(itemId), static_cast<int>(obj.requiredCount));
+                return " (" + std::to_string(cnt) + "/" + std::to_string(obj.requiredCount) + ")";
+            }
+        }
+    }
+    return {};
+}
+
 void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
     (void)attacker;
     if (!m.alive && m.state == CharState::Dead) return;
@@ -1950,9 +2137,13 @@ void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
                 if (!sfx.empty()) audio_->playSfx(sfx);
             }
         }
-        uint32_t expGain = (m.exp > 0) ? m.exp : 30u;
-        grantExpToParty(expGain);
-        inventory_.gold += 10 + m.level * 5;
+        // Phase 13B #8: 1:1 PARTY_AddExperience / PARTY_AddExp (replaces buggy EXPRESSBASE[22])
+        grantMonsterExpToParty(m);
+        // Phase 13B #9: Schedule auto-respawn for normal area mobs
+        if (!m.eventCombatant && !m.isBoss) {
+            m.canAutoRespawn = true;
+            m.respawnTimerSec = 20.0f;
+        }
         bool qReady = quests_.onMonsterKilled(m.refId, db_);
         if (const auto* change = quests_.objectChange(m.refId, true, db_)) {
             const uint16_t npc = change[4] | (change[5] << 8);
@@ -1964,29 +2155,54 @@ void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
             target.name = db_.npcName(npc);
             target.pos = target.prevPos = m.pos;
             target.alive = true;
+            target.persistentActionPose = 5; // wounded/kneeling visual cue
             auto existing = std::find_if(npcs_.begin(), npcs_.end(),
                 [&](const Entity& e) { return e.id == target.id; });
             if (existing == npcs_.end()) npcs_.push_back(std::move(target));
             else *existing = std::move(target);
+            // Phase 13C #12: Show QUESTOBJECTCHANGEBASE msg1 (+7..+8) & refresh overhead badge
+            const uint16_t msg1Id = static_cast<uint16_t>(change[7] | (change[8] << 8));
+            if (msg1Id != 0) {
+                std::string m1 = db_.textString(msg1Id);
+                if (!m1.empty()) groundLoot_.pushPickupMsg(m1);
+            }
+            cachedNpcBadgeStateHash_ = 0;
+        }
+        // Phase 13B #17: 1:1 CHARSYSTEM_DropItem via T71 DROPINFOBASE (gold drops on ground!)
+        if ((m.monFlags & 0x10u) == 0u) {
+            int itemChanceBonus = 0;
+            for (int i = 0; i < 3; ++i) {
+                if (partyPresent_[i] && party_[i].alive) itemChanceBonus += party_[i].getAttr(27);
+            }
+            std::vector<MonsterDropRoll> rolls;
+            const MonsterDataInfo ms = db_.monsterStats(m.refId);
+            db_.rollMonsterDrops(m.refId, static_cast<uint8_t>(m.level), ms.grade, itemChanceBonus, rolls);
+            for (const auto& rl : rolls) {
+                rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
+                const float ox = static_cast<float>(static_cast<int>(rngSeed_ & 15u) - 8);
+                const float oy = static_cast<float>(static_cast<int>((rngSeed_ >> 4) & 7u) - 4);
+                const Vec2 dropPos = map_.collision().findNearestWalkable({m.pos.x + ox, m.pos.y + oy});
+                if (rl.isGold) groundLoot_.spawnGoldDrop(rl.goldAmount, dropPos);
+                else groundLoot_.spawnDrop(rl.itemId, rl.count, dropPos, true);
+            }
         }
         auto dropTbl = db_.monsterDropTable(m.refId);
         for (const auto& dr : dropTbl) {
-            if (dr.isQuestDrop) {
-                bool needed = false;
-                for (const auto& aq : quests_.active) {
-                    if (aq.complete) continue;
-                    QuestMetaInfo qm = db_.questMeta(aq.questId);
-                    for (const auto& obj : qm.objectives) {
-                        if ((qm.completeType == 1 || qm.completeType == 2) &&
-                            obj.targetId == dr.itemId && inventory_.itemCount(dr.itemId) < obj.requiredCount) {
-                            needed = true;
-                            break;
-                        }
+            if (!dr.isQuestDrop) continue;
+            bool needed = false;
+            for (const auto& aq : quests_.active) {
+                if (aq.complete) continue;
+                QuestMetaInfo qm = db_.questMeta(aq.questId);
+                for (const auto& obj : qm.objectives) {
+                    if ((qm.completeType == 1 || qm.completeType == 2) &&
+                        obj.targetId == dr.itemId && inventory_.itemCount(dr.itemId) < obj.requiredCount) {
+                        needed = true;
+                        break;
                     }
-                    if (needed) break;
                 }
-                if (!needed) continue;
+                if (needed) break;
             }
+            if (!needed) continue;
             rngSeed_ = rngSeed_ * 1664525u + 1013904223u;
             if ((rngSeed_ % 100u) < dr.chancePct) {
                 const float ox = static_cast<float>(static_cast<int>(rngSeed_ & 15u) - 8);
@@ -2032,7 +2248,8 @@ bool GameApp::triggerAttack() {
     uint8_t atkAct = db_.basicAttackActId(hero.classId, inventory_.equipped[activePartyIdx_][6]);
     ActSkillData basicMeta = db_.actSkillMeta(atkAct, 1);
     const bool isRanged = basicMeta.isProjectile || hero.classId == 3 || hero.classId == 4 || hero.classId == 5;
-    const float atkRange = isRanged ? 155.0f : 48.0f;
+    // Phase 13B #11: Range from ACTDATABASE + LOS wall check
+    const float atkRange = isRanged ? 96.0f : 48.0f;
 
     Entity* best = nullptr;
     if (lockedTargetMonsterId_ != 0) {
@@ -2040,7 +2257,8 @@ bool GameApp::triggerAttack() {
             if (!m.alive || m.id != lockedTargetMonsterId_) continue;
             float dx = m.pos.x - hero.pos.x;
             float dy = m.pos.y - hero.pos.y;
-            if (dx * dx + dy * dy <= 165.0f * 165.0f) { best = &m; break; }
+            if (dx * dx + dy * dy <= 165.0f * 165.0f &&
+                map_.collision().hasLineOfSight(hero.pos, m.pos)) { best = &m; break; }
         }
     }
     if (!best) {
@@ -2051,6 +2269,7 @@ bool GameApp::triggerAttack() {
             float dy = m.pos.y - hero.pos.y;
             float dSq = dx * dx + dy * dy;
             if (dSq > 165.0f * 165.0f) continue;
+            if (!map_.collision().hasLineOfSight(hero.pos, m.pos)) continue;
             bool inFront = (hero.facing == 0 && dy >= -6.0f) || (hero.facing == 2 && dy <= 6.0f) ||
                            (hero.facing == 1 && dx <= 6.0f) || (hero.facing == 3 && dx >= -6.0f);
             float score = dSq - (inFront ? 225.0f : 0.0f);
@@ -2555,6 +2774,11 @@ void GameApp::drinkSpring(Entity& npc) {
             spawnEffectById(hero.pos, 59, false, activePartyIdx_);
             eventTipToast_ = type == 0 ? "HP and MP restored" : (type == 1 ? "HP restored" : "MP restored");
         } else if (type == 3) {
+            if (GameDatabase::isBackpackItem(value)) {
+                eventTipToast_ = "Bag already maxed";
+                eventTipTimer_ = 1.5f;
+                return;
+            }
             if (!inventory_.addItem(value, 1, &db_)) {
                 if (!groundLoot_.spawnDrop(value, 1, map_.collision().findNearestWalkable(hero.pos), true)) return;
             } else {
@@ -2663,7 +2887,9 @@ void GameApp::openTreasureChest(Entity& npc) {
                 chosen = true;
                 if (ticket < 0) {
                     const auto id = static_cast<uint16_t>(word(entry));
-                    groundLoot_.spawnDrop(id, 1, map_.collision().findNearestWalkable(npc.pos), true);
+                    if (!GameDatabase::isBackpackItem(id)) {
+                        groundLoot_.spawnDrop(id, 1, map_.collision().findNearestWalkable(npc.pos), true);
+                    }
                     break;
                 }
             }
@@ -3566,8 +3792,10 @@ void GameApp::selectPauseStat(int row, bool spend) {
 }
 
 int GameApp::bindingSkillIndex() const {
-    if (pauseSkillAction_ < 0 || pauseSkillPane_ != 0 || menuCharIdx_ != activePartyIdx_ ||
-        menuCharIdx_ < 0 || menuCharIdx_ >= 3 || pauseCursor_ < 0) return -1;
+    // Phase 13D #5 (BP1): Decouple binding from the blocking modal. Any learned Active skill
+    // focused on the leader's Skill tab is immediately bindable via 2nd screen or X button.
+    if (mode_ != AppMode::PauseMenu || pauseTab_ != 2 || pauseSkillPane_ != 0 ||
+        menuCharIdx_ != activePartyIdx_ || menuCharIdx_ < 0 || menuCharIdx_ >= 3 || pauseCursor_ < 0) return -1;
     const auto& member = party_[menuCharIdx_];
     const auto& list = db_.activeSkillsForClass(static_cast<uint8_t>(member.classId));
     if (pauseCursor_ >= static_cast<int>(list.size())) return -1;
@@ -3580,35 +3808,81 @@ void GameApp::selectPauseSkill(int pane, int index) {
     pauseSkillAction_ = -1;
     pauseSkillPane_ = pane;
     pauseCursor_ = std::clamp(index, 0, 7);
-    if (index < 0 || index >= 8 || menuCharIdx_ < 0 || menuCharIdx_ >= 3 || !partyPresent_[menuCharIdx_]) return;
-    const auto cls = static_cast<uint8_t>(party_[menuCharIdx_].classId);
-    const auto& list = pane == 0 ? db_.activeSkillsForClass(cls) : db_.passiveSkillsForClass(cls);
-    if (index >= static_cast<int>(list.size())) return;
-    // Open details first. Learning or binding requires a separate action.
-    pauseSkillAction_ = 6;
-    if (bindingSkillIndex() >= 0) pauseSkillAction_ = 0;
+}
+
+bool GameApp::openSkillBindMode() {
+    if (mode_ != AppMode::PauseMenu || pauseTab_ != 2) return false;
+    if (bindingSkillIndex() >= 0) {
+        pauseSkillAction_ = 0;
+        playSfxById(0);
+        return true;
+    }
+    if (menuCharIdx_ != activePartyIdx_) {
+        eventTipToast_ = "Switch leader to bind skill";
+    } else if (pauseSkillPane_ != 0) {
+        eventTipToast_ = "Passive skills cannot be bound";
+    } else {
+        eventTipToast_ = "Learn skill first (1 SP)";
+    }
+    eventTipTimer_ = 1.8f;
+    playSfxById(2);
+    return false;
 }
 
 bool GameApp::assignSkillToShortcut(uint16_t actId, int slot0to5) {
-    if (menuCharIdx_ != activePartyIdx_ || mode_ != AppMode::PauseMenu || pauseTab_ != 2 || pauseSkillPane_ != 0 ||
-        pauseSkillAction_ < 0 || slot0to5 < 0 || slot0to5 >= 6) return false;
+    if (menuCharIdx_ != activePartyIdx_) {
+        eventTipToast_ = "Switch leader to bind skill";
+        eventTipTimer_ = 1.8f;
+        playSfxById(2);
+        return false;
+    }
+    if (mode_ != AppMode::PauseMenu || pauseTab_ != 2 || slot0to5 < 0 || slot0to5 >= 6) {
+        return false;
+    }
     if (menuCharIdx_ < 0 || menuCharIdx_ >= 3 || !partyPresent_[menuCharIdx_]) return false;
     const auto& member = party_[menuCharIdx_];
     const auto& skills = db_.activeSkillsForClass(static_cast<uint8_t>(member.classId));
-    if (pauseCursor_ < 0 || pauseCursor_ >= static_cast<int>(skills.size()) || skills[pauseCursor_].actId != actId ||
-        skills[pauseCursor_].isPassive || member.skillLevel(actId) <= 0) return false;
+    int matchedIdx = -1;
+    for (size_t i = 0; i < skills.size(); ++i) {
+        if (skills[i].actId == actId) {
+            matchedIdx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (matchedIdx < 0 || skills[matchedIdx].isPassive || member.skillLevel(actId) <= 0) {
+        eventTipToast_ = "Learn an active skill first";
+        eventTipTimer_ = 1.8f;
+        playSfxById(2);
+        return false;
+    }
+    pauseSkillPane_ = 0;
+    pauseCursor_ = matchedIdx;
     const int target = shortcutPage_ + slot0to5;
     auto& old = inventory_.shortcuts[target];
     if (old.kind != 1 || old.id != actId) {
-        if (old.cooldownSec > 0.0f) return false;
+        if (old.cooldownSec > 0.0f) {
+            eventTipToast_ = "Slot is on cooldown";
+            eventTipTimer_ = 1.8f;
+            playSfxById(2);
+            return false;
+        }
         ShortcutEntry replacement{1, actId};
-        for (const auto& binding : inventory_.shortcuts) {
-            if (binding.kind == 1 && binding.id == actId &&
-                binding.cooldownSec > replacement.cooldownSec) replacement = binding;
+        for (int s = 0; s < 6; ++s) {
+            auto& binding = inventory_.shortcuts[shortcutPage_ + s];
+            if (binding.kind == 1 && binding.id == actId) {
+                if (binding.cooldownSec > replacement.cooldownSec) replacement = binding;
+                if (shortcutPage_ + s != target && binding.cooldownSec <= 0.0f) {
+                    binding = ShortcutEntry{};
+                }
+            }
         }
         old = replacement;
     }
     pauseSkillAction_ = -1;
+    const char pageCh = (shortcutPage_ == 0) ? 'A' : 'B';
+    eventTipToast_ = "Bound " + skills[matchedIdx].name + " to " + pageCh + std::to_string(slot0to5 + 1);
+    eventTipTimer_ = 2.0f;
+    playSfxById(1);
     return true;
 }
 
@@ -3793,6 +4067,30 @@ struct ReserveRows {
 };
 } // namespace
 
+const std::vector<uint16_t>& GameApp::completedJournalIds() const {
+    if(completedQuestScratch_.size()!=quests_.completed.size()) {
+        completedQuestScratch_.assign(quests_.completed.begin(),quests_.completed.end());
+        std::sort(completedQuestScratch_.begin(),completedQuestScratch_.end());
+    }
+    return completedQuestScratch_;
+}
+
+void GameApp::selectJournalEntry(bool completed,int index) {
+    if(mode_!=AppMode::PauseMenu || pauseTab_!=4 || pauseDetailOpen_) return;
+    pauseQuestShowCompleted_=completed;
+    int count=int(completed?quests_.completed.size():quests_.active.size());
+    pauseCursor_=std::clamp(index,0,std::max(0,count-1));
+    pauseQuestScroll_=0;
+}
+
+void GameApp::cyclePartyAi(int index) {
+    if(mode_!=AppMode::PauseMenu || pauseTab_!=3 || pauseMercPickerOpen_ ||
+       index<0 || index>=3 || !partyPresent_[index]) return;
+    setMenuCharIdx(index);
+    party_[index].aiMode=static_cast<PartyAiMode>((int(party_[index].aiMode)+1)%4);
+    playSfxById(0);
+}
+
 void GameApp::focusReserveRow(int row) {
     if (mode_ != AppMode::PauseMenu || pauseTab_ != 3 || !pauseMercPickerOpen_) return;
     const int count = static_cast<int>(mercenaries_.occupiedCount());
@@ -3812,6 +4110,10 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     }
     fadeAlpha_ += (fadeTarget_ - fadeAlpha_) * std::clamp(dt * 4.0f, 0.0f, 1.0f);
     if (portalCooldownSec_ > 0.0f) portalCooldownSec_ = std::max(0.0f, portalCooldownSec_ - dt);
+    if (autoSaveCooldownSec_ > 0.0f) autoSaveCooldownSec_ = std::max(0.0f, autoSaveCooldownSec_ - dt);
+    if (pendingAutoSave_ && autoSaveCooldownSec_ <= 0.0f && mode_ == AppMode::Gameplay && !eventCombatActive_) {
+        autoSave(true);
+    }
     inventory_.tickCooldowns(dt);
     for (int i = 0; i < 3; ++i) {
         if (!partyPresent_[i] || i == activePartyIdx_) continue;
@@ -3830,6 +4132,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
 
     const bool attackJust = input.attack && !prevAttack_;
     const bool backJust = input.back && !prevBack_;
+    const bool pauseActionXJust = input.pauseActionX && !prevPauseActionX_;
     const bool menuJust = input.menu && !prevMenu_;
     const bool pageJust = input.pageToggle && !prevPageToggle_;
     const bool prevTabJust = input.prevTab && !prevTab_;
@@ -3837,6 +4140,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     const bool cycleJust = input.cycleParty && !prevCycleParty_;
     prevAttack_ = input.attack;
     prevBack_ = input.back;
+    prevPauseActionX_ = input.pauseActionX;
     prevMenu_ = input.menu;
     prevPageToggle_ = input.pageToggle;
     prevTab_ = input.prevTab;
@@ -3910,6 +4214,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
         return;
     }
     if (mode_ != AppMode::PauseMenu || pauseTab_ != 4) completedQuestScratch_.clear();
+    if (mode_!=AppMode::PauseMenu || pauseTab_!=4 || !pauseDetailOpen_) journalLayout_.id=-1;
     if (lastNotice_ != eventTipToast_) {
         lastNotice_ = eventTipToast_;
         noticeElapsed_ = 0.0f;
@@ -3961,14 +4266,19 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             }
         }
         if (pauseSkillAction_ >= 0) {
+            if (pauseActionXJust) {
+                pauseSkillAction_ = -1;
+                return;
+            }
             const bool canBind = bindingSkillIndex() >= 0;
             if (!canBind) {
-                // Locked skills, passive skills and companions only expose the upgrade action.
-                pauseSkillAction_ = 6;
-            } else if (pageJust || prevTabJust) toggleShortcutPage();
-            if (canBind && pauseNavCooldown_ <= 0.0f && std::abs(input.moveX) > 0.5f) {
-                pauseSkillAction_ = (pauseSkillAction_ + (input.moveX > 0 ? 1 : 6)) % 7;
-                pauseNavCooldown_ = 0.16f;
+                pauseSkillAction_ = -1;
+                return;
+            }
+            if (pageJust || prevTabJust) toggleShortcutPage();
+            if (pauseNavCooldown_ <= 0.0f && std::abs(input.moveX) > 0.5f) {
+                pauseSkillAction_ = (pauseSkillAction_ + (input.moveX > 0 ? 1 : 5)) % 6;
+                pauseNavCooldown_ = 0.14f;
             }
             if (menuCharIdx_ < 0 || menuCharIdx_ >= 3 || !partyPresent_[menuCharIdx_]) {
                 pauseSkillAction_ = -1;
@@ -3976,87 +4286,104 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             }
             if (attackJust) {
                 const auto cls = static_cast<uint8_t>(party_[menuCharIdx_].classId);
-                const auto& list = pauseSkillPane_ ? db_.passiveSkillsForClass(cls) : db_.activeSkillsForClass(cls);
+                const auto& list = db_.activeSkillsForClass(cls);
                 if (pauseCursor_ < static_cast<int>(list.size())) {
-                    const auto id = list[pauseCursor_].actId;
-                    if (pauseSkillAction_ == 6) {
-                        playSfxById(learnOrUpgradeSkill(menuCharIdx_, id) ? 16 : 2);
-                    } else {
-                        playSfxById(assignSkillToShortcut(id, pauseSkillAction_) ? 1 : 2);
-                    }
+                    assignSkillToShortcut(list[pauseCursor_].actId, pauseSkillAction_);
                 }
             }
+            return;
+        }
+        if (pauseTab_ == 2 && pauseActionXJust) {
+            openSkillBindMode();
             return;
         }
         if (pageJust || prevTabJust) setPauseTab((pauseTab_ + (pageJust ? 1 : 5)) % 6);
         const int ci = (menuCharIdx_ >= 0 && menuCharIdx_ < 3 && partyPresent_[menuCharIdx_]) ? menuCharIdx_ : activePartyIdx_;
         if (pauseNavCooldown_ <= 0.0f) {
             if (pauseTab_ == 1) {
-                // Equip (2x4) and paged bag (five 4x4 pages)
+                // Equip 4-zone D-Pad navigation matching 07-pause-equip.html columns
+                static constexpr int kEquipLeftSlots[4]  = {0, 4, 1, 5}; // Head, Body, Gloves, Boots
+                static constexpr int kEquipRightSlots[4] = {6, 7, 2, 3}; // Weapon, Off-Hand, Neck, Ring
                 if (!pauseDetailOpen_) {
-                    if (input.moveX < -0.5f) {
-                        if (pauseCursor_ % 2 == 1) pauseCursor_ -= 1;
-                        else setPauseTab(0);
-                        pauseNavCooldown_ = 0.16f;
-                    } else if (input.moveX > 0.5f) {
-                        if (pauseCursor_ % 2 == 0) pauseCursor_ += 1;
-                        else { pauseDetailOpen_ = true; pauseCursor_ = pauseBagPage_ * Inventory::kBagPageSize; }
+                    int col = 0, row = 0;
+                    for (int r = 0; r < 4; ++r) {
+                        if (kEquipLeftSlots[r] == pauseCursor_) { col = 0; row = r; break; }
+                        if (kEquipRightSlots[r] == pauseCursor_) { col = 1; row = r; break; }
+                    }
+                    if (input.moveX < -0.5f || input.moveX > 0.5f) {
+                        pauseCursor_ = (col == 0) ? kEquipRightSlots[row] : kEquipLeftSlots[row];
                         pauseNavCooldown_ = 0.16f;
                     } else if (input.moveY < -0.5f) {
-                        if (pauseCursor_ >= 2) pauseCursor_ -= 2;
+                        if (row > 0) pauseCursor_ = (col == 0) ? kEquipLeftSlots[row - 1] : kEquipRightSlots[row - 1];
                         pauseNavCooldown_ = 0.15f;
                     } else if (input.moveY > 0.5f) {
-                        if (pauseCursor_ + 2 < 8) pauseCursor_ += 2;
+                        if (row < 3) pauseCursor_ = (col == 0) ? kEquipLeftSlots[row + 1] : kEquipRightSlots[row + 1];
+                        else {
+                            pauseDetailOpen_ = true;
+                            pauseCursor_ = pauseBagPage_ * Inventory::kBagPageSize + (col == 0 ? 0 : 7);
+                        }
                         pauseNavCooldown_ = 0.15f;
                     }
                 } else {
-                    constexpr int bagN = Inventory::kMaxBagSlots;
+                    const int bagPage = pauseCursor_ / Inventory::kBagPageSize;
+                    const int localIdx = pauseCursor_ % Inventory::kBagPageSize;
                     if (input.moveX < -0.5f) {
-                        if (pauseCursor_ % 4 == 0) { pauseDetailOpen_ = false; pauseCursor_ = 0; }
-                        else pauseCursor_ -= 1;
+                        if (localIdx % bagColumns > 0) pauseCursor_ -= 1;
+                        else {
+                            const int prevPage = bagPage > 0 ? bagPage - 1 : Inventory::kBagPages - 1;
+                            pauseCursor_ = prevPage * Inventory::kBagPageSize + (localIdx >= bagColumns ? bagColumns : 0) + (bagColumns - 1);
+                        }
+                        pauseBagPage_ = pauseCursor_ / Inventory::kBagPageSize;
                         pauseNavCooldown_ = 0.15f;
                     } else if (input.moveX > 0.5f) {
-                        if (pauseCursor_ + 1 < bagN) pauseCursor_ += 1;
+                        if (localIdx % bagColumns < bagColumns - 1) pauseCursor_ += 1;
+                        else {
+                            const int nextPage = (bagPage + 1) % Inventory::kBagPages;
+                            pauseCursor_ = nextPage * Inventory::kBagPageSize + (localIdx >= bagColumns ? bagColumns : 0);
+                        }
+                        pauseBagPage_ = pauseCursor_ / Inventory::kBagPageSize;
                         pauseNavCooldown_ = 0.15f;
                     } else if (input.moveY < -0.5f) {
-                        if (pauseCursor_ >= 4) pauseCursor_ -= 4;
+                        if (localIdx >= bagColumns) pauseCursor_ -= bagColumns;
+                        else {
+                            pauseDetailOpen_ = false;
+                            pauseCursor_ = (localIdx < 4) ? 5 : 3; // Boots or Ring
+                        }
                         pauseNavCooldown_ = 0.15f;
                     } else if (input.moveY > 0.5f) {
-                        if (pauseCursor_ + 4 < bagN) pauseCursor_ += 4;
+                        if (localIdx < bagColumns) pauseCursor_ += bagColumns;
                         pauseNavCooldown_ = 0.15f;
                     }
                 }
             } else if (pauseTab_ == 2) {
-                // 2-pane Active (left 2x4) <-> Passive (right 2x4) skill grid (1:1 SKILLUI_Draw @0xb0208)
-                const int nActive = std::min(8, static_cast<int>(db_.activeSkillsForClass(static_cast<uint8_t>(party_[ci].classId)).size()));
-                const int nPassive = std::min(8, static_cast<int>(db_.passiveSkillsForClass(static_cast<uint8_t>(party_[ci].classId)).size()));
-                const int nCur = (pauseSkillPane_ == 0) ? nActive : nPassive;
-                if (input.moveX < -0.5f) {
-                    if (pauseCursor_ % 2 == 1) {
-                        pauseCursor_ -= 1;
-                    } else if (pauseSkillPane_ == 1) {
+                if (pauseSkillAction_ >= 0) {
+                    if (input.moveX < -0.5f) {
+                        pauseSkillAction_ = (pauseSkillAction_ + 5) % 6;
+                        pauseNavCooldown_ = 0.14f;
+                    } else if (input.moveX > 0.5f) {
+                        pauseSkillAction_ = (pauseSkillAction_ + 1) % 6;
+                        pauseNavCooldown_ = 0.14f;
+                    }
+                } else {
+                    // 8x1 Active (top row) <-> 8x1 Passive (bottom row) matching 08-pause-skill.html
+                    const int nActive = std::min(8, static_cast<int>(db_.activeSkillsForClass(static_cast<uint8_t>(party_[ci].classId)).size()));
+                    const int nPassive = std::min(8, static_cast<int>(db_.passiveSkillsForClass(static_cast<uint8_t>(party_[ci].classId)).size()));
+                    const int nCur = (pauseSkillPane_ == 0) ? nActive : nPassive;
+                    if (input.moveX < -0.5f) {
+                        if (pauseCursor_ > 0) pauseCursor_ -= 1;
+                        pauseNavCooldown_ = 0.14f;
+                    } else if (input.moveX > 0.5f) {
+                        if (pauseCursor_ + 1 < nCur) pauseCursor_ += 1;
+                        pauseNavCooldown_ = 0.14f;
+                    } else if (input.moveY < -0.5f && pauseSkillPane_ == 1 && nActive > 0) {
                         pauseSkillPane_ = 0;
-                        pauseCursor_ = std::min(pauseCursor_ + 1, std::max(0, nActive - 1));
-                    } else {
-                        setPauseTab(1);
-                    }
-                    pauseNavCooldown_ = 0.16f;
-                } else if (input.moveX > 0.5f) {
-                    if (pauseCursor_ % 2 == 0 && pauseCursor_ + 1 < nCur) {
-                        pauseCursor_ += 1;
-                    } else if (pauseSkillPane_ == 0 && nPassive > 0) {
+                        pauseCursor_ = std::min(pauseCursor_, nActive - 1);
+                        pauseNavCooldown_ = 0.15f;
+                    } else if (input.moveY > 0.5f && pauseSkillPane_ == 0 && nPassive > 0) {
                         pauseSkillPane_ = 1;
-                        pauseCursor_ = std::min(pauseCursor_ - (pauseCursor_ % 2), nPassive - 1);
-                    } else {
-                        setPauseTab(3);
+                        pauseCursor_ = std::min(pauseCursor_, nPassive - 1);
+                        pauseNavCooldown_ = 0.15f;
                     }
-                    pauseNavCooldown_ = 0.16f;
-                } else if (input.moveY < -0.5f) {
-                    if (pauseCursor_ >= 2) pauseCursor_ -= 2;
-                    pauseNavCooldown_ = 0.15f;
-                } else if (input.moveY > 0.5f) {
-                    if (pauseCursor_ + 2 < nCur) pauseCursor_ += 2;
-                    pauseNavCooldown_ = 0.15f;
                 }
             } else if (pauseTab_ == 4 && pauseDetailOpen_) {
                 if (input.moveY < -0.5f) {
@@ -4155,8 +4482,28 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 const auto& skills = (pauseSkillPane_ == 0)
                     ? db_.activeSkillsForClass(static_cast<uint8_t>(party_[ci].classId))
                     : db_.passiveSkillsForClass(static_cast<uint8_t>(party_[ci].classId));
-                if (pauseCursor_ < static_cast<int>(skills.size())) {
-                    selectPauseSkill(pauseSkillPane_, pauseCursor_);
+                if (pauseSkillAction_ >= 0) {
+                    if (pauseCursor_ < static_cast<int>(skills.size())) {
+                        assignSkillToShortcut(skills[pauseCursor_].actId, pauseSkillAction_);
+                    } else {
+                        pauseSkillAction_ = -1;
+                    }
+                } else if (pauseCursor_ < static_cast<int>(skills.size())) {
+                    const auto& sk = skills[pauseCursor_];
+                    const std::string block = skillUpgradeBlock(ci, sk.actId, sk.maxLevel);
+                    if (block.empty()) {
+                        if (learnOrUpgradeSkill(ci, sk.actId)) {
+                            eventTipToast_ = sk.name + " Lv." + std::to_string(party_[ci].skillLevel(sk.actId));
+                            eventTipTimer_ = 1.6f;
+                            playSfxById(16);
+                        }
+                    } else if (bindingSkillIndex() >= 0) {
+                        openSkillBindMode();
+                    } else {
+                        eventTipToast_ = block;
+                        eventTipTimer_ = 1.8f;
+                        playSfxById(2);
+                    }
                 }
             } else if (pauseTab_ == 3) {
                 if (pauseMercPickerOpen_) {
@@ -4594,18 +4941,28 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     {
         GroundDrop picked{};
         while (groundLoot_.tryPickupNearest(hero.pos, 18.0f, picked)) {
+            if (picked.isGold) {
+                inventory_.gold += picked.goldAmount;
+                groundLoot_.pushPickupMsg("Got +" + std::to_string(picked.goldAmount) + " G");
+                playSfxById(2);
+                continue;
+            }
             if (inventory_.addItem(picked.itemId, picked.count, &db_)) {
                 const bool qDone = quests_.onItemChanged(picked.itemId, inventory_.itemCount(picked.itemId), db_, events_.completedEvents);
                 std::string nm = db_.itemName(picked.itemId);
                 if (nm.empty()) nm = "Item";
-                groundLoot_.pushPickupMsg("Got " + nm + (picked.count > 1 ? (" x" + std::to_string(picked.count)) : ""));
+                groundLoot_.pushPickupMsg("Got " + nm +
+                                          (picked.count > 1 ? (" x" + std::to_string(picked.count)) : "") +
+                                          formatQuestCollectProgress(picked.itemId));
                 if (qDone) {
                     eventTipToast_ = "Quest objective complete!";
                     eventTipTimer_ = 3.0f;
                 }
             } else {
-                // Bag full: return drop to ground so nothing is lost
-                groundLoot_.spawnDrop(picked.itemId, picked.count, picked.pos, true);
+                // Bag full: return drop to ground so nothing is lost (never re-drop backpack items)
+                if (!GameDatabase::isBackpackItem(picked.itemId)) {
+                    groundLoot_.spawnDrop(picked.itemId, picked.count, picked.pos, true);
+                }
                 groundLoot_.pushPickupMsg("Bag is full!");
                 break;
             }
@@ -4668,17 +5025,25 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     const bool moveLocked = (hero.state == CharState::Attack || hero.state == CharState::SkillChannel || hero.state == CharState::SkillCast || hero.state == CharState::Hitstun ||
                              hero.state == CharState::Dead || hero.state == CharState::EventPose ||
                              hero.isImmobilized());
-    const float stride = (!moveLocked && manualMove && input.back) ? 1.5f : 1.0f;
+    const float stride = (!moveLocked && manualMove && (input.back || input.sprint)) ? 1.5f : 1.0f;
+    const float heroActualSpd = hero.moveSpeed * computeMoveSpeedPct(hero, db_) * stride;
     if (!moveLocked && manualMove) {
         float mx = input.moveX;
         float my = input.moveY;
         const float mag = std::sqrt(mx * mx + my * my);
         if (mag > 1.0f) { mx /= mag; my /= mag; }
-        const float heroSpd = hero.moveSpeed * computeMoveSpeedPct(hero, db_) * stride;
-        Vec2 delta{mx * heroSpd * dt, my * heroSpd * dt};
+        Vec2 delta{mx * heroActualSpd * dt, my * heroActualSpd * dt};
         const int steps = std::max(1, static_cast<int>(std::ceil(std::max(std::abs(delta.x), std::abs(delta.y)) / 6.0f)));
         for (int step = 0; step < steps; ++step) {
-            hero.pos = map_.collision().moveWithSlide(hero.pos, {delta.x / steps, delta.y / steps});
+            Vec2 next = map_.collision().moveWithSlide(hero.pos, {delta.x / steps, delta.y / steps});
+            if (!isBlockedBySolidNpc(hero.pos, next, &hero)) {
+                hero.pos = next;
+            } else {
+                Vec2 tx = map_.collision().moveWithSlide(hero.pos, {delta.x / steps, 0.0f});
+                if (!isBlockedBySolidNpc(hero.pos, tx, &hero)) hero.pos = tx;
+                Vec2 ty = map_.collision().moveWithSlide(hero.pos, {0.0f, delta.y / steps});
+                if (!isBlockedBySolidNpc(hero.pos, ty, &hero)) hero.pos = ty;
+            }
         }
         // 1:1 libgame.so facing: 0=DOWN, 1=LEFT, 2=UP, 3=RIGHT
         if (std::abs(mx) > std::abs(my)) hero.facing = (mx < 0.0f) ? 1 : 3;
@@ -4706,11 +5071,14 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             float dy = lockTgt->pos.y - hero.pos.y;
             float d2 = dx * dx + dy * dy;
             if (d2 <= 175.0f * 175.0f) {
-                const bool isRanged = (hero.classId == 3 || hero.classId == 4 || hero.classId == 5);
-                const float desiredRange = isRanged ? 140.0f : 40.0f;
+                const uint8_t heroAtkAct = db_.basicAttackActId(hero.classId, inventory_.equipped[activePartyIdx_][6]);
+                const ActSkillData heroAtkMeta = db_.actSkillMeta(heroAtkAct, 1);
+                const bool isRanged = heroAtkMeta.isProjectile || hero.classId == 3 || hero.classId == 4 || hero.classId == 5;
+                const float desiredRange = isRanged ? 94.0f : 38.0f;
+                const bool hasLos = map_.collision().hasLineOfSight(hero.pos, lockTgt->pos);
                 if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
                 else hero.facing = (dy < 0.0f) ? 2 : 0;
-                if (d2 > desiredRange * desiredRange) {
+                if (d2 > desiredRange * desiredRange || !hasLos) {
                     float d = std::sqrt(d2);
                     hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * hero.moveSpeed * dt, (dy / d) * hero.moveSpeed * dt});
                     hero.state = CharState::Walk;
@@ -4726,23 +5094,29 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     } else if (!moveLocked && autoBattleEnabled_) {
         // Auto-battle must not provoke neutral monsters.
         Entity* autoTgt = nullptr;
-        float bestDSq = 160.0f * 160.0f;
+        float bestScore = 1e9f;
         for (auto& m : monsters_) {
             if (!m.alive || isUnprovokedPassive(m)) continue;
             float dx = m.pos.x - hero.pos.x;
             float dy = m.pos.y - hero.pos.y;
             float d2 = dx * dx + dy * dy;
-            if (d2 < bestDSq) { bestDSq = d2; autoTgt = &m; }
+            if (d2 > 160.0f * 160.0f) continue;
+            const bool los = map_.collision().hasLineOfSight(hero.pos, m.pos);
+            const float score = d2 + (los ? 0.0f : 100000.0f);
+            if (score < bestScore) { bestScore = score; autoTgt = &m; }
         }
         if (autoTgt) {
-            const bool isRanged = (hero.classId == 3 || hero.classId == 4 || hero.classId == 5);
-            const float desiredRange = isRanged ? 105.0f : 34.0f;
+            const uint8_t heroAtkAct = db_.basicAttackActId(hero.classId, inventory_.equipped[activePartyIdx_][6]);
+            const ActSkillData heroAtkMeta = db_.actSkillMeta(heroAtkAct, 1);
+            const bool isRanged = heroAtkMeta.isProjectile || hero.classId == 3 || hero.classId == 4 || hero.classId == 5;
+            const float desiredRange = isRanged ? 94.0f : 38.0f;
+            const bool hasLos = map_.collision().hasLineOfSight(hero.pos, autoTgt->pos);
             float dx = autoTgt->pos.x - hero.pos.x;
             float dy = autoTgt->pos.y - hero.pos.y;
             float d2 = dx * dx + dy * dy;
             if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
             else hero.facing = (dy < 0.0f) ? 2 : 0;
-            if (d2 > desiredRange * desiredRange) {
+            if (d2 > desiredRange * desiredRange || !hasLos) {
                 float d = std::sqrt(d2);
                 hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * hero.moveSpeed * dt, (dy / d) * hero.moveSpeed * dt});
                 hero.state = CharState::Walk;
@@ -4800,36 +5174,53 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 }
             }
         }
-        // Assist hero against nearest alive monster (respecting aiMode & ranged positioning)
+        // Assist hero against nearest alive monster (respecting aiMode, LOS & ranged projectiles)
         if (!assisted && ally.aiMode != PartyAiMode::Hold) {
+            const uint8_t allyAct = db_.basicAttackActId(ally.classId, inventory_.equipped[i][6]);
+            const ActSkillData allyMeta = db_.actSkillMeta(allyAct, 1);
+            const bool isRanged = allyMeta.isProjectile || ally.classId == 3 || ally.classId == 4 || ally.classId == 5;
             Entity* target = nullptr;
             const float detectRadius = (ally.aiMode == PartyAiMode::Aggressive) ? 176.0f : 128.0f;
-            float bestDSq = detectRadius * detectRadius;
+            const float maxDistSq = detectRadius * detectRadius;
+            float bestScore = 1e9f;
             for (auto& m : monsters_) {
                 if (!m.alive || isUnprovokedPassive(m)) continue;
                 float mdx = m.pos.x - hero.pos.x;
                 float mdy = m.pos.y - hero.pos.y;
                 float dSq = mdx * mdx + mdy * mdy;
-                if (dSq < bestDSq) { bestDSq = dSq; target = &m; }
+                if (dSq >= maxDistSq) continue;
+                const bool los = map_.collision().hasLineOfSight(ally.pos, m.pos);
+                const float score = dSq + (los ? 0.0f : 100000.0f);
+                if (score < bestScore) { bestScore = score; target = &m; }
             }
             if (target) {
-                const bool isRanged = (ally.classId == 3 || ally.classId == 4 || ally.classId == 5);
                 const float desiredDist = isRanged ? 92.0f : 36.0f;
                 float dx = target->pos.x - ally.pos.x;
                 float dy = target->pos.y - ally.pos.y;
                 float dSq = dx * dx + dy * dy;
-                if (dSq > desiredDist * desiredDist) {
-                    float d = std::sqrt(dSq);
-                    ally.pos = map_.collision().moveWithSlide(ally.pos, {(dx / d) * 80.0f * dt, (dy / d) * 80.0f * dt});
+                const bool hasLos = map_.collision().hasLineOfSight(ally.pos, target->pos);
+                if (dSq > desiredDist * desiredDist || !hasLos) {
+                    float d = std::max(0.001f, std::sqrt(dSq));
+                    Vec2 next = map_.collision().moveWithSlide(ally.pos, {(dx / d) * 80.0f * dt, (dy / d) * 80.0f * dt});
+                    if (!isBlockedBySolidNpc(ally.pos, next, &ally)) ally.pos = next;
                     if (std::abs(dx) > std::abs(dy)) ally.facing = (dx < 0.0f) ? 1 : 3;
                     else ally.facing = (dy < 0.0f) ? 2 : 0;
                 } else if (ally.atkCooldown <= 0.0f) {
+                    if (std::abs(dx) > std::abs(dy)) ally.facing = (dx < 0.0f) ? 1 : 3;
+                    else ally.facing = (dy < 0.0f) ? 2 : 0;
                     ally.atkCooldown = 0.95f;
                     ally.attackAnimTimer = 0.25f;
                     ally.state = CharState::Attack;
+                    ally.activeSkillActId = allyAct;
                     ally.stateTimer = 0.25f;
                     ally.animTimer = 0.0f;
-                    dealDamageToMonster(ally, *target, nullptr, 1);
+                    if (isRanged) {
+                        const int16_t projEff = (allyMeta.castEffectId3 >= 0) ? allyMeta.castEffectId3
+                                              : ((ally.classId == 4 || ally.classId == 5) ? 40 : 47);
+                        spawnProjectile(ally.pos, target->id, i, allyAct, 1, false, projEff);
+                    } else {
+                        dealDamageToMonster(ally, *target, nullptr, 1);
+                    }
                 }
                 assisted = true;
             }
@@ -4839,10 +5230,33 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             float dy = hero.pos.y - ally.pos.y;
             float dSq = dx * dx + dy * dy;
             if (dSq > 34.0f * 34.0f) {
-                float d = std::sqrt(dSq);
-                ally.pos = map_.collision().moveWithSlide(ally.pos, {(dx / d) * 84.0f * dt, (dy / d) * 84.0f * dt});
+                const float d = std::sqrt(dSq);
+                const float followSpd = std::max(84.0f, heroActualSpd * (d > 64.0f ? 1.18f : 1.05f));
+                const float movedSq = (ally.pos.x - ally.lastProgressPos.x) * (ally.pos.x - ally.lastProgressPos.x) +
+                                      (ally.pos.y - ally.lastProgressPos.y) * (ally.pos.y - ally.lastProgressPos.y);
+                if (movedSq < 4.0f) ally.stuckTimer += dt;
+                else { ally.stuckTimer = 0.0f; ally.lastProgressPos = ally.pos; }
+
+                // Phase 13B #7: Hard catch-up leash warp if far behind or stuck on obstacle
+                if (d > 176.0f || (ally.stuckTimer > 1.2f && d > 96.0f)) {
+                    Vec2 behind = {hero.pos.x - (dx / d) * 24.0f, hero.pos.y - (dy / d) * 24.0f};
+                    ally.pos = map_.collision().findNearestWalkable(behind);
+                    ally.prevPos = ally.pos;
+                    ally.lastProgressPos = ally.pos;
+                    ally.stuckTimer = 0.0f;
+                } else {
+                    Vec2 step = {(dx / d) * followSpd * dt, (dy / d) * followSpd * dt};
+                    if (ally.stuckTimer > 0.5f) {
+                        step = {-step.y, step.x};
+                    }
+                    Vec2 next = map_.collision().moveWithSlide(ally.pos, step);
+                    if (!isBlockedBySolidNpc(ally.pos, next, &ally)) ally.pos = next;
+                }
                 if (std::abs(dx) > std::abs(dy)) ally.facing = (dx < 0.0f) ? 1 : 3;
                 else ally.facing = (dy < 0.0f) ? 2 : 0;
+            } else {
+                ally.stuckTimer = 0.0f;
+                ally.lastProgressPos = ally.pos;
             }
         }
     }
@@ -4864,7 +5278,31 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     // Monster chase, attack, stun, knockback & leash AI
     bool anyEventAlive = false;
     for (auto& m : monsters_) {
-        if (!m.alive) continue;
+        if (!m.alive) {
+            // Phase 13B #9: Area monster auto-respawn
+            if (m.canAutoRespawn && !m.eventCombatant && !eventCombatActive_ && m.respawnTimerSec > 0.0f) {
+                m.respawnTimerSec -= dt;
+                if (m.respawnTimerSec <= 0.0f) {
+                    const float hdx = hero.pos.x - m.spawnPos.x;
+                    const float hdy = hero.pos.y - m.spawnPos.y;
+                    if (hdx * hdx + hdy * hdy > 64.0f * 64.0f) {
+                        m.alive = true;
+                        m.pos = m.prevPos = m.spawnPos;
+                        m.hp = m.stats.maxHp;
+                        m.mp = m.stats.maxMp;
+                        m.state = CharState::Idle;
+                        m.clearHate();
+                        m.returningHome = false;
+                        m.aggroed = false;
+                        m.targetId = 0;
+                        m.respawnTimerSec = -1.0f;
+                    } else {
+                        m.respawnTimerSec = 2.0f;
+                    }
+                }
+            }
+            continue;
+        }
         anyEventAlive |= m.eventCombatant;
         m.prevPos = m.pos;
         if (m.atkCooldown > 0.0f) m.atkCooldown = std::max(0.0f, m.atkCooldown - dt);
@@ -5190,7 +5628,6 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
 void GameApp::onRenderContextLost(IRender2D* r) {
     map_.clearGpuCache(r);
     if (r) {
-        if (titleTex_) r->destroyTexture(titleTex_);
         for (auto& kv : spriteTexCache_) {
             if (kv.second.tex) r->destroyTexture(kv.second.tex);
         }
@@ -5198,9 +5635,6 @@ void GameApp::onRenderContextLost(IRender2D* r) {
             if (kv.second) r->destroyTexture(kv.second);
         }
     }
-    titleTex_ = 0;
-    titleW_ = titleH_ = 0;
-    titleUploaded_ = false;
     spriteTexCache_.clear();
     imgFontDigitCache_.fill({});
     sheetTexCache_.clear();
@@ -5449,18 +5883,137 @@ GameApp::CachedSprite GameApp::getPartySprite(IRender2D& r, int partyIdx, uint8_
     return fetchWithFallback(ni.animTypeId, p.classId, w, o, ni.displayType, ni.displayInfo, ni.paletteId);
 }
 
-static constexpr float kTitleFirstY = 154.0f;
+namespace {
+constexpr Color brass{141,117,86,255}, brightGold{242,194,88,255}, focusTeal{45,212,191,255};
+constexpr Color paperInk{31,24,18,255}, bronzeInk{92,52,16,255}, paperEdge{122,99,71,255};
+constexpr Color warmText{245,236,216,255}, mutedText{203,185,155,255}, parchment{239,225,196,255};
+constexpr Color positiveInk{110,231,183,255}, dangerInk{255,138,122,255};
+
+Rect sourceRect(PngiRecord p) {
+    return {float(p.x), float(p.y), float(p.w), float(p.h)};
+}
+
+Rect insetRect(Rect b, float n) {
+    return {b.x+n, b.y+n, b.w-2*n, b.h-2*n};
+}
+
+// All top-panel actions, including the swapped touch panel, use these bounds.
+struct FrontLayout {
+    float w, h, scale;
+    FrontLayout(float width, float height) : w(width), h(height), scale(height / 320) {}
+    Rect button(int i) const {
+        const float width = std::round(192 * scale);
+        return {std::floor((w-width)/2), std::round((166 + 44*i)*scale), width, std::round(36*scale)};
+    }
+    Rect picker() const {
+        const float width = std::min(w-6, std::round(316*scale)), height = std::round(182*scale);
+        return {std::floor((w-width)/2), std::floor((h-height)/2), width, height};
+    }
+    Rect slot(int i) const {
+        const Rect b = picker();
+        return {b.x+14*scale, b.y+(31+30*i)*scale, b.w-28*scale, 25*scale};
+    }
+    Rect lore() const {
+        return {9*scale,43*scale,std::min(168*scale,w*0.337f),141*scale};
+    }
+    Rect podium(int i) const {
+        const float step = (w-16*scale)/6;
+        return {std::round(10*scale+i*step), std::round(239*scale), std::floor(step-4*scale), std::round(72*scale)};
+    }
+    Rect back() const { return {w-62*scale, 5*scale, 54*scale, 32*scale}; }
+    Rect confirm() const { return {std::round(w/2-52*scale), 192*scale, 104*scale, 32*scale}; }
+};
+
+void centerLabel(IRender2D& r, Rect box, const std::string& text, Color ink, int size = 1) {
+    const int sc = std::max(1, size);
+    const int maxChars = std::max(1, static_cast<int>((box.w - 4.0f) / (6.0f * sc)));
+    std::string shown = text;
+    if (static_cast<int>(shown.size()) > maxChars) {
+        shown = (maxChars > 2) ? (shown.substr(0, static_cast<size_t>(maxChars - 2)) + "..")
+                               : shown.substr(0, static_cast<size_t>(maxChars));
+    }
+    r.drawText(std::round(box.x + box.w/2 - 3.0f*sc*shown.size()),
+               std::round(box.y + box.h/2 - 4*sc), sc, shown, ink);
+}
+
+void ironInset(IRender2D& r, Rect b, bool selected = false) {
+    r.drawRect(b, selected ? Color{42,34,27,255} : Color{23,18,14,255});
+    r.drawBorder(b, 1, selected ? focusTeal : Color{93,75,56,255});
+}
+
+void ironPanel(IRender2D& r, Rect b, bool rivets = true, bool selected = false) {
+    constexpr Color bands[] = {{39,32,26,255},{36,30,24,255},{33,27,22,255},{30,24,20,255},
+                               {28,22,18,255},{26,21,17,255},{24,19,16,255},{21,17,14,255}};
+    for (int i = 0; i < 8; ++i) {
+        const float top = std::round(b.h*i/8);
+        r.drawRect({b.x,b.y+top,b.w,std::round(b.h*(i+1)/8)-top}, bands[i]);
+    }
+    r.drawBorder(b, 1, selected ? focusTeal : brass);
+    r.drawBorder(insetRect(b,1), 1, {20,16,13,255});
+    r.drawRect({b.x+2,b.y+2,b.w-4,1}, {248,226,176,70});
+    if (rivets) for (float x : {b.x+4,b.x+b.w-6}) for (float y : {b.y+4,b.y+b.h-6})
+        r.drawRect({x,y,2,2}, brightGold);
+}
+
+void divider(IRender2D& r, float cx, float y, float half, uint8_t alpha = 255) {
+    for (int i = 0; i < 8; ++i) {
+        const float a = std::floor(half*i/8), b = std::floor(half*(i+1)/8);
+        Color c{229,169,60,static_cast<uint8_t>(alpha*(8-i)/8)};
+        r.drawRect({cx+a,y,b-a,1},c);
+        r.drawRect({cx-b,y,b-a,1},c);
+    }
+    for (int i = -2; i <= 2; ++i) {
+        const float d = float(2-std::abs(i));
+        r.drawRect({cx-d,y+i,2*d+1,1},{242,194,88,alpha});
+    }
+}
+
+void badge(IRender2D& r, Rect b, const std::string& text) {
+    r.drawRect(b,{142,27,22,255});
+    r.drawBorder(b,1,{217,155,38,255});
+    centerLabel(r,b,text,{255,249,236,255});
+}
+
+void keycap(IRender2D& r, Rect b, const std::string& label) {
+    r.drawRect(b,{42,34,27,255});
+    r.drawBorder(b,1,brass);
+    centerLabel(r,b,label,brightGold);
+}
+
+// Legacy carnia::paper sprite removed — all menus use Forged-Iron CSS tokens (design-tokens.css).
+void folio(IRender2D& r, Rect b, TextureHandle /*paper*/, TextureHandle /*trim*/ = 0) {
+    ironPanel(r, b, true);
+}
+} // namespace
+
+void GameApp::prepareClassLabels() {
+    const FrontLayout front{float(vp_.logicalW),float(vp_.logicalH)};
+    const int columns = std::max(8,int((front.lore().w-22)/6));
+    const int skillCols = std::max(8,int((front.lore().w-56)/6));
+    for (size_t i = 0; i < classPreviews_.size(); ++i) {
+        const auto& ci = classPreviews_[i];
+        auto& labels = classLabels_[i];
+        const auto space = ci.name.find(' ');
+        labels.name[0] = ci.name.substr(0,space);
+        labels.name[1] = space == std::string::npos ? "" : ci.name.substr(space+1);
+        const auto details = ci.weaponTypeLabel.empty() ? ci.desc : ci.weaponTypeLabel + "\n" + ci.desc;
+        labels.lore = wrapDialogLines(details,columns,int(details.size())+1);
+        const auto skill = wrapDialogLines(db_.actName(ci.starterActId),skillCols,2);
+        labels.starter = {};
+        for (size_t j = 0; j < skill.size(); ++j) labels.starter[j] = skill[j];
+        labels.stats = {std::to_string(ci.str),std::to_string(ci.dex),std::to_string(ci.vit),
+                        std::to_string(ci.intel),std::to_string(ci.men)};
+    }
+}
 
 void GameApp::render(IRender2D& r) const {
-    if (!titleUploaded_) {
-        titleUploaded_ = true;
-        const RgbaImage& bg = sprites_.titleBg().valid() ? sprites_.titleBg() : sprites_.ui3Sheet();
-        if (bg.valid()) {
-            titleTex_ = r.createTexture(bg.width, bg.height, bg.rgba.data(), true);
-            titleW_ = bg.width;
-            titleH_ = bg.height;
-        }
-    }
+    // The fallback shares the sheet cache and is never uploaded on a normal title boot.
+    auto fallbackBackground = [&](float w, float h) {
+        const auto& bg = sprites_.titleBg();
+        if (const auto texture = getSheetTex(r,bg))
+            r.drawTexture(texture,{0,0,float(bg.width),float(bg.height)},{0,0,w,h},false,{255,255,255,255});
+        else r.drawRect({0,0,w,h},{18,14,11,255});
+    };
 
     ++frameCounter_;
 
@@ -5489,111 +6042,143 @@ void GameApp::render(IRender2D& r) const {
         const float vw = static_cast<float>(vp_.logicalW);
         const float vh = static_cast<float>(vp_.logicalH);
         const float sc = vh / 320.0f;
-        const float cover = std::max(sc, vw / 480.0f);
+        const float cover = std::max(vh/carnia::tree.h,vw/carnia::tree.w);
         const float bgSrcW = vw / cover;
         const float bgSrcH = vh / cover;
-        const float bgSrcX = 2.0f + (480.0f - bgSrcW) * 0.5f;
-        const float bgSrcY = 2.0f + (320.0f - bgSrcH) * 0.5f;
+        const float bgSrcX = carnia::tree.x + std::max(0.0f,(carnia::tree.w-bgSrcW)*0.5f);
+        const float bgSrcY = carnia::tree.y + std::max(0.0f,(carnia::tree.h-bgSrcH)*0.5f);
         const float oy = 0.0f;
         const int txtSc = std::max(1, static_cast<int>(std::round(sc * 0.85f)));
         const TextureHandle tMain = getSheetTex(r, sprites_.mainMenuSheet());
         const TextureHandle tTitle = getSheetTex(r, sprites_.titleSheet());
-        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
 
         if (tMain) {
-            r.drawTexture(tMain, {bgSrcX, bgSrcY, bgSrcW, bgSrcH}, {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
-        } else if (titleTex_ && titleW_ > 0 && titleH_ > 0) {
-            r.drawTexture(titleTex_, {0.0f, 0.0f, static_cast<float>(titleW_), static_cast<float>(titleH_)},
-                          {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
-        } else {
-            r.drawRect({0, 0, vw, vh}, {20, 17, 15, 255});
+            // Gentle forest camera sway clamped inside carnia::tree
+            const float sway = std::sin(animTime_ * 0.28f) * std::min(4.0f, std::max(0.0f, (carnia::tree.w - bgSrcW) * 0.4f));
+            const float panX = std::clamp<float>(bgSrcX + sway, static_cast<float>(carnia::tree.x),
+                                                 static_cast<float>(carnia::tree.x) + std::max(0.0f, static_cast<float>(carnia::tree.w) - bgSrcW));
+            r.drawTexture(tMain, {panX, bgSrcY, bgSrcW, bgSrcH}, {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
+        } else fallbackBackground(vw,vh);
+
+        // Ambient forest fireflies/pollen motes & drifting golden leaves (10 + 6 deterministic, zero alloc)
+        for (int i = 0; i < 10; ++i) {
+            const float seed = static_cast<float>(i) * 1.61803f;
+            const float px = std::fmod(vw * (0.08f + 0.84f * std::fmod(seed * 2.37f, 1.0f)) +
+                                       std::sin(animTime_ * (0.6f + 0.1f * (i & 3)) + seed * 5.0f) * 14.0f * sc + vw, vw);
+            const float py = std::fmod(vh * 1.05f - std::fmod(animTime_ * (9.0f + 2.5f * (i % 4)) + seed * 130.0f, vh * 1.15f), vh);
+            const float tw = 0.5f + 0.5f * std::sin(animTime_ * (2.6f + 0.4f * (i % 5)) + seed * 7.0f);
+            const auto ha = static_cast<uint8_t>(26.0f + 56.0f * tw);
+            const auto ca = static_cast<uint8_t>(90.0f + 135.0f * tw);
+            r.drawRect({px - 2.0f * sc, py - 2.0f * sc, 4.0f * sc, 4.0f * sc}, {255, 224, 130, ha});
+            r.drawRect({px - 0.7f * sc, py - 0.7f * sc, 1.4f * sc, 1.4f * sc}, {255, 248, 210, ca});
+        }
+        for (int i = 0; i < 6; ++i) {
+            const float seed = static_cast<float>(i) * 2.13f;
+            const float prog = std::fmod(animTime_ * (0.045f + 0.01f * (i % 3)) + seed * 0.31f, 1.0f);
+            const float lx = std::fmod(vw * (0.05f + 0.75f * std::fmod(seed * 0.67f, 1.0f)) + prog * vw * 0.42f +
+                                       std::sin(animTime_ * 1.4f + seed) * 10.0f * sc, vw);
+            const float ly = -8.0f * sc + prog * (vh + 16.0f * sc);
+            const float lw = (2.6f + (i & 1) * 0.8f) * sc;
+            const float lh = 1.6f * sc;
+            const Color leafCol = (i & 1) ? Color{226, 174, 72, 175} : Color{198, 136, 56, 155};
+            r.drawRect({lx, ly, lw, lh}, leafCol);
         }
 
         if (tTitle) {
-            // Orbiting light glow (DrawTitleEffectLighten @0xbb0f4, additive blend)
+            const float logoCx = vw * 0.5f;
+            const float logoCy = oy + 81.0f * sc;
+            const float bobY = std::sin(animTime_ * 1.6f) * 2.2f * sc;
+            // 1. Rotating pale-yellow 6-pointed magic rune circle behind logo (Title.png [2] {306, 308, 202, 202})
+            const float outerSz = std::round(176.0f * sc);
+            const auto outerAlpha = static_cast<uint8_t>(68.0f + 28.0f * std::sin(animTime_ * 1.1f));
+            r.drawTextureRotated(tTitle, {306.0f, 308.0f, 202.0f, 202.0f},
+                                 logoCx, logoCy + bobY * 0.4f, outerSz, outerSz,
+                                 animTime_ * 0.22f, {255, 240, 185, outerAlpha}, true);
+            // 2. Counter-rotating cyan magic rune circle behind logo (Title.png [7] {308, 206, 76, 76})
+            const float innerSz = std::round(108.0f * sc);
+            const auto innerAlpha = static_cast<uint8_t>(84.0f + 34.0f * std::cos(animTime_ * 1.5f));
+            r.drawTextureRotated(tTitle, {308.0f, 206.0f, 76.0f, 76.0f},
+                                 logoCx, logoCy + bobY * 0.4f, innerSz, innerSz,
+                                 -animTime_ * 0.55f, {175, 235, 255, innerAlpha}, true);
+            // 3. Official Inotia 3 logo: Title.png [7][0] (1, 2, 304, 305) with gentle floating breath
+            const float lw = std::round(158.0f * sc);
+            const float lh = std::round(158.0f * sc);
+            r.drawTexture(tTitle, {1.0f, 2.0f, 304.0f, 305.0f},
+                          {std::floor((vw - lw) * 0.5f), oy + 2.0f * sc + bobY, lw, lh},
+                          false, {255, 255, 255, 255});
+            // 4. Orbiting light glow ON TOP of logo (1:1 TITLE_Draw @0xbb154 -> DrawTitleEffectLighten @0xbb0f4)
             const float phase = animTime_ * 1.4f;
             const float gx = vw * 0.5f + std::cos(phase) * 24.0f * sc;
-            const float gy = oy + (72.0f + std::sin(phase) * 16.0f) * sc;
-            // UNVERIFIED pulse. Keep the original light's aspect and the logo stationary.
+            const float gy = oy + (72.0f + std::sin(phase) * 16.0f) * sc + bobY;
             const float glowW = 106.0f * sc;
             const float glowH = glowW * (187.0f / 201.0f);
-            const auto glowAlpha = static_cast<uint8_t>(110.0f + 36.0f * std::sin(2.0f * phase));
+            const auto glowAlpha = static_cast<uint8_t>(92.0f + 36.0f * std::sin(2.0f * phase));
             r.drawTexture(tTitle, {308.0f, 2.0f, 201.0f, 187.0f},
                           {gx - glowW * 0.5f, gy - glowH * 0.5f, glowW, glowH},
                           false, {255, 240, 200, glowAlpha}, true);
-            // Official Inotia 3 logo: Title.png [7][0] (1, 2, 304, 305) — 1:1 square aspect ratio
-            const float lw = std::round(142.0f * sc);
-            const float lh = std::round(142.0f * sc);
-            r.drawTexture(tTitle, {1.0f, 2.0f, 304.0f, 305.0f},
-                          {std::floor((vw - lw) * 0.5f), oy + 2.0f * sc, lw, lh},
-                          false, {255, 255, 255, 255});
         } else {
             r.drawText(vw * 0.5f - 48.0f, oy + 40.0f * sc, txtSc, "INOTIA 3", {229, 169, 60, 255});
         }
 
-        // Main Menu Buttons: New Game & Continue (exact 233x51 aspect, zero dead mobile buttons)
-        const bool hasSave = anySaveExists();
-        const float btnW = std::round(210.0f * sc);
-        const float btnH = std::round(46.0f * sc);
-        const float btnX = std::floor((vw - btnW) * 0.5f);
-        for (int b = 0; b < 2; ++b) {
-            const float btnY = std::floor(oy + (kTitleFirstY + static_cast<float>(b) * 52.0f) * sc);
-            const bool focused = (titleCursor_ == b) && !titleSavePickerOpen_;
-            const bool enabled = (b == 0) || hasSave;
-            const Color tint = !enabled ? Color{135, 130, 125, 185} : Color{255, 255, 255, 255};
-            if (tMain) {
-                const Rect frameSrc = focused ? Rect{2.0f, 379.0f, 233.0f, 51.0f} : Rect{2.0f, 325.0f, 233.0f, 51.0f};
-                r.drawTexture(tMain, frameSrc, {btnX, btnY, btnW, btnH}, false, tint);
-                const Rect lblSrc = (b == 0)
-                    ? (focused ? Rect{274.0f, 453.0f, 72.0f, 17.0f} : Rect{274.0f, 433.0f, 72.0f, 17.0f})
-                    : (focused ? Rect{349.0f, 453.0f, 67.0f, 17.0f} : Rect{349.0f, 433.0f, 67.0f, 17.0f});
-                const float lw = std::round(lblSrc.w * sc);
-                const float lh = std::round(lblSrc.h * sc);
-                r.drawTexture(tMain, lblSrc,
-                              {std::floor(btnX + (btnW - lw) * 0.5f), std::floor(btnY + (btnH - lh) * 0.5f), lw, lh},
-                              false, tint);
-            } else {
-                r.drawRect({btnX, btnY, btnW, btnH}, focused ? Color{229, 169, 60, 220} : Color{40, 34, 28, 220});
-                r.drawBorder({btnX, btnY, btnW, btnH}, 1.5f, {229, 169, 60, 255});
-                r.drawText(btnX + 54.0f * sc, btnY + 14.0f * sc, txtSc, b == 0 ? "NEW GAME" : "CONTINUE", tint);
-            }
+        const FrontLayout front(vw,vh);
+        const TomeLabel* first = nullptr;
+        for (const auto& slot : tomeLabels_) {
+            if (!slot.present) continue;
+            first = &slot;
+            if (!slot.level.empty()) break;
         }
+        for (int i = 0; i < 2; ++i) {
+            Rect b = front.button(i);
+            const bool focused = titleCursor_ == i && !titleSavePickerOpen_;
+            const bool enabled = !i || first;
+            if (focused) {
+                r.drawBorder(insetRect(b,-3),2,{45,212,191,44});
+                r.drawBorder(insetRect(b,-1),1,{45,212,191,126});
+            }
+            if (tTitle) r.drawTexture(tTitle,sourceRect(i ? carnia::stone : carnia::wood),b,false,
+                                      enabled ? Color{255,255,255,255} : Color{192,184,174,255});
+            else r.drawRect(b,i ? parchment : Color{58,46,36,255});
+            const bool level = i && first && !first->level.empty();
+            const float sealW = level ? 10 + 6.0f*first->level.size() : 0;
+            const int size = b.w >= 140 + sealW ? 2 : 1;
+            const float x = std::floor(b.x + (b.w - 48*size - (level ? sealW+6 : 0))/2);
+            const float y = std::floor(b.y + b.h/2 - 4*size);
+            if (!i) r.drawText(x+1,y+1,size,"NEW GAME",{22,13,8,255});
+            r.drawText(x,y,size,i ? "CONTINUE" : "NEW GAME",
+                       i ? Color{43,26,16,255} : Color{255,247,228,255});
+            if (level) badge(r,{x+48*size+6,std::floor(b.y+b.h/2)-7,sealW,14},first->level);
+        }
+        const Rect rail{12,vh-28,vw-24,21};
+        ironPanel(r,rail,false);
+        if (vp_.showControllerHints) {
+            keycap(r,{20,rail.y+4,37,13},"D-Pad");
+            r.drawText(62,rail.y+7,1,"Navigate",warmText);
+            keycap(r,{121,rail.y+4,14,13},"A");
+            r.drawText(140,rail.y+7,1,"Select",warmText);
+        } else {
+            r.drawText(22,rail.y+7,1,"Tap button to begin",warmText);
+        }
+        static const std::string subtitle = "Children of Carnia";
+        if (vw >= 320) r.drawText(vw-130,rail.y+7,1,subtitle,brightGold);
 
         if (titleSavePickerOpen_) {
-            r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 165});
-            const float pw = std::round(316.0f * sc);
-            const float ph = std::round(182.0f * sc);
-            const float px = std::floor((vw - pw) * 0.5f);
-            const float py = std::floor((vh - ph) * 0.5f);
-            if (tUi1) {
-                r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, {px, py, pw, ph}, false, {255, 255, 255, 255});
-            } else {
-                r.drawRect({px, py, pw, ph}, {33, 28, 24, 245});
-                r.drawBorder({px, py, pw, ph}, 2.0f, {229, 169, 60, 255});
+            r.drawRect({0,0,vw,vh},{8,6,5,165});
+            const Rect picker = front.picker();
+            ironPanel(r,picker,true);
+            centerLabel(r,{picker.x,picker.y,picker.w,30*sc},"CONTINUE SAVE",brightGold);
+            for (int i = 0; i < 4; ++i) {
+                const auto& label = tomeLabels_[i];
+                const Rect row = front.slot(i);
+                ironInset(r,row,i == titleSaveSlot_);
+                if (i == titleSaveSlot_) r.drawRect({row.x+1,row.y+1,3,row.h-2},brightGold);
+                const float y = std::floor(row.y+row.h/2);
+                r.setClip(row);
+                r.drawText(row.x+8,y-(label.second.empty()?4:9),1,label.first,i == titleSaveSlot_ ? brightGold : warmText);
+                if (!label.second.empty()) r.drawText(row.x+8,y+1,1,label.second,mutedText);
+                r.clearClip();
             }
-            r.drawText(px + 20.0f * sc, py + 12.0f * sc, txtSc, "CONTINUE SAVE", {75, 57, 45, 255});
-            for (int s = 0; s < 4; ++s) {
-                const float sy = py + (34.0f + static_cast<float>(s) * 30.0f) * sc;
-                const bool sel = (s == titleSaveSlot_);
-                const SaveSlotSummary& sum = saveSlotSummaries_[static_cast<size_t>(s)];
-                const bool ex = sum.exists || slotExists(s);
-                if (sel) r.drawRect({px + 14.0f * sc, sy - 3.0f, pw - 28.0f * sc, 25.0f * sc}, {229, 169, 60, 118});
-                if (sum.exists) {
-                    const std::string heroNm = sum.heroName.empty() ? db_.className(sum.heroClassId) : sum.heroName;
-                    const std::string mapNm = db_.mapName(static_cast<uint16_t>(sum.mapId));
-                    const std::string line1 = "S" + std::to_string(s + 1) + " " + heroNm.substr(0, 10) +
-                                              " Lv." + std::to_string(sum.heroLevel) + " " +
-                                              db_.className(sum.heroClassId).substr(0, 8);
-                    const std::string line2 = "   " + mapNm.substr(0, 20) + "  " + std::to_string(sum.gold) + "G";
-                    r.drawText(px + 22.0f * sc, sy, txtSc, line1, sel ? Color{140, 28, 28, 255} : Color{75, 57, 45, 255});
-                    r.drawText(px + 22.0f * sc, sy + 11.0f * sc, txtSc, line2, Color{102, 82, 64, 255});
-                } else {
-                    r.drawText(px + 22.0f * sc, sy + 4.0f * sc, txtSc,
-                               "Slot " + std::to_string(s + 1) + (ex ? "  [SAVED]" : "  - Empty"),
-                               ex ? (sel ? Color{140, 28, 28, 255} : Color{75, 57, 45, 255}) : Color{92, 74, 58, 255});
-                }
-            }
-            r.drawText(px + 20.0f * sc, py + ph - 18.0f * sc, txtSc, "A: LOAD   B: BACK", {75, 57, 45, 255});
+            centerLabel(r,{picker.x,picker.y+154*sc,picker.w,26*sc},
+                        vp_.showControllerHints ? "A Load   B Back" : "Tap Save to Load   Tap Outside to Close",mutedText);
         }
         return;
     }
@@ -5606,7 +6191,6 @@ void GameApp::render(IRender2D& r) const {
         const float uiSc = vh / 320.0f;
         const float logW = vw / uiSc; // ~426.67 on 4:3, 480 on 3:2, ~568.89 on 16:9
         const float cxMid = logW * 0.5f;
-        const int txtSc = std::max(1, static_cast<int>(std::floor(uiSc * 0.85f)));
         auto R = [&](float x, float y, float w, float h) -> Rect {
             return {x * uiSc, y * uiSc, w * uiSc, h * uiSc};
         };
@@ -5615,28 +6199,20 @@ void GameApp::render(IRender2D& r) const {
             classSelectMap_.snapCamera({160.0f, 160.0f}, vp_);
             classSelectMap_.renderGroundLayers(r, sprites_, vp_);
             cwv = classSelectMap_.computeWorldView(vp_);
-        } else if (titleTex_ && titleW_ > 0 && titleH_ > 0) {
-            r.drawTexture(titleTex_, {0.0f, 0.0f, static_cast<float>(titleW_), static_cast<float>(titleH_)},
-                          {0.0f, 0.0f, vw, vh}, false, {255, 255, 255, 255});
+        } else {
+            fallbackBackground(vw,vh);
             cwv.scale = uiSc;
         }
 
-        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
-        const TextureHandle tUi2 = getSheetTex(r, sprites_.ui2Sheet());
-        const TextureHandle tMm = getSheetTex(r, sprites_.mainMenuSheet());
-        const TextureHandle tSkill = getSheetTex(r, sprites_.skillIcons());
+        const TextureHandle tUi = getSheetTex(r, sprites_.ui0Sheet());
         const TextureHandle shadowTex = getSheetTex(r, sprites_.shadowSprite());
-
-        auto drawRoundRect = [&](float x, float y, float w, float h) {
-            r.drawRect(R(x + 2, y + 2, w - 4, h - 4), {20, 16, 13, 218});
-            drawMenuFrame(r, tUi2, R(x, y, w, h), {196, 223, 238, 225});
-        };
-
-        // Back row shadow band (SELECTCLASS_DrawGRP @0xbc50a)
-        r.drawRect(R(0.0f, 92.0f, logW, 44.0f), {0, 0, 0, 72});
+        const FrontLayout front(vw,vh);
         const ClassStarterInfo& ci = classPreviews_[selectedClassId_];
-        const float leftW = std::min(165.0f, logW * 0.345f);
-        const float rightW = 100.0f;
+        const auto& classText = classLabels_[selectedClassId_];
+        const float rightW = std::min(136.0f,logW*0.278f);
+        r.drawRect(R(0,0,cxMid-64,320),{18,14,11,240});
+        r.drawRect(R(cxMid+64,0,cxMid-64,320),{18,14,11,240});
+        r.drawRect(R(0,227,logW,93),{18,14,11,255});
         auto costumeFor = [&](int i) {
             const ClassStarterInfo& preview = classPreviews_[i];
             CostumeSelection scost;
@@ -5676,106 +6252,92 @@ void GameApp::render(IRender2D& r) const {
             }
         }
 
-        // DrawSelectClassTitle @0xbc910
-        // IMGSYS_GetLoc(1,44) is the title trim on UI2, not a dialog frame.
-        r.drawRect(R(cxMid - 89, 7, 180, 30), {0, 0, 0, 100});
-        if (tUi2) r.drawTexture(tUi2, {237, 109, 204, 40}, R(cxMid - 102, 2, 204, 40),
-                                false, {255, 255, 255, 255});
-        const std::string heading = "Create a new character";
-        r.drawText(std::round(cxMid * uiSc - heading.size() * 3.0f * txtSc),
-                   std::round(21 * uiSc - 4 * txtSc), txtSc, heading, {255, 255, 255, 255});
+        const Rect header = R(8,5,logW-16,32);
+        ironPanel(r,header);
+        static const std::string heading = "Create a New Character";
+        r.drawText(header.x+10,std::round(header.y+header.h/2-4),1,heading,brightGold);
+        const Rect back = front.back();
+        keycap(r,insetRect(back,4),(vp_.showControllerHints && back.w >= 50) ? "B Back" : "Back");
+        if (vp_.showControllerHints && back.x > header.x+248) keycap(r,{back.x-92,back.y+back.h/2-8,88,16},"L/R Switch");
+        auto socket = [&](int act, Rect box, bool light) {
+            if (tUi) r.drawTexture(tUi,sourceRect(light ? carnia::light : carnia::dark),
+                                   box,false,{255,255,255,255});
+            const int idx = db_.skillAtlasIndexForAct(act);
+            if (idx >= 0) drawSkillIconScaled(r,idx,insetRect(box,std::round(box.w*0.18f)));
+        };
 
-        // DrawSelectClassBackIcon @0xbca28
-        if (tUi2) r.drawTexture(tUi2, {325.0f, 153.0f, 42.0f, 40.0f}, R(logW - 45.0f, 4.0f, 42.0f, 40.0f), false, {255, 255, 255, 255});
-
-        // Left: DrawSelectClassExplain @0xbc99c (clamped inside viewport)
-        drawRoundRect(2.0f, 53.0f, leftW, 124.0f);
-        r.drawText(14.0f * uiSc, 63.0f * uiSc, txtSc, ci.name, {229, 169, 60, 255});
-        if (tSkill) {
-            int aidx = db_.skillAtlasIndexForAct(ci.starterActId);
-            if (aidx >= 0) {
-                drawSkillIconScaled(r, aidx, R(14.0f, 78.0f, 16.0f, 16.0f));
-            }
-        }
-        r.drawText(34.0f * uiSc, 82.0f * uiSc, txtSc, db_.actName(ci.starterActId).substr(0, 14), {140, 220, 245, 255});
-        // SELECTCLASS_SetDescScroll @0xbc334 creates a 140px text image.
-        // Fit the same text on narrower screens and keep both ends readable.
-        const float descWidth = std::min(140.0f, leftW - 22.0f);
-        const int columns = std::max(8, static_cast<int>(descWidth * uiSc / (6 * txtSc)));
-        if (classDescColumns_ != columns || classDescText_ != ci.desc || classDescId_ != selectedClassId_) {
-            classDescColumns_ = columns;
-            classDescId_ = selectedClassId_;
-            classDescText_ = ci.desc;
-            const std::string details = ci.weaponTypeLabel.empty() ? ci.desc : ci.weaponTypeLabel + "\n" + ci.desc;
-            classDescLines_ = wrapDialogLines(details, columns, static_cast<int>(details.size()) + 1);
-        }
-        constexpr float lineHeight = 11.0f;
-        constexpr float visibleHeight = 6.0f * lineHeight;
-        const float overflow = std::max(0.0f, classDescLines_.size() * lineHeight - visibleHeight);
-        const float phase = std::fmod(classDescElapsed_, 4.0f + overflow / lineHeight);
-        const float scroll = std::clamp((phase - 2.0f) * lineHeight, 0.0f, overflow);
-        r.setClip(R(12, 100, descWidth + 2, visibleHeight));
-        const size_t first = static_cast<size_t>(scroll / lineHeight);
-        for (size_t li = first; li < classDescLines_.size() && li < first + 7; ++li) {
-            const float y = std::round((100.0f + li * lineHeight - scroll) * uiSc);
-            r.drawText(14.0f * uiSc, y, txtSc, classDescLines_[li], {230, 220, 200, 255});
+        const Rect lore = front.lore();
+        ironPanel(r,lore,true);
+        const int titleSize = 12*ci.name.size()+32 <= lore.w ? 2 : 1;
+        centerLabel(r,{lore.x,lore.y+5,lore.w,21},ci.name,brightGold,titleSize);
+        const Rect tray{lore.x+10,lore.y+lore.h-42,lore.w-20,33};
+        const float lineHeight = 11;
+        const float visibleHeight = std::floor((tray.y-lore.y-28)/lineHeight)*lineHeight;
+        const float overflow = std::max(0.0f,classText.lore.size()*lineHeight-visibleHeight);
+        const float phase = std::fmod(classDescElapsed_,4.0f+overflow/lineHeight);
+        const float scroll = std::clamp((phase-2)*lineHeight,0.0f,overflow);
+        const float textY = std::round(lore.y+26);
+        r.setClip({lore.x+10,textY,lore.w-20,visibleHeight});
+        for (size_t i = size_t(scroll/lineHeight); i < classText.lore.size(); ++i) {
+            const float y = std::round(textY+i*lineHeight-scroll);
+            if (y >= textY+visibleHeight) break;
+            r.drawText(lore.x+11,y,1,classText.lore[i],i==0 ? mutedText : warmText);
         }
         r.clearClip();
+        ironPanel(r,tray,false);
+        socket(ci.starterActId,{tray.x+3,tray.y+3,27,27},true);
+        r.drawText(tray.x+32,tray.y+4,1,tray.w >= 114 ? "Starter Skill" : "Starter",{203,185,155,255});
+        for (int i = 0; i < 2; ++i)
+            r.drawText(tray.x+32,tray.y+14+i*9,1,classText.starter[i],brightGold);
 
-        // Right: DrawSelectClassStatus @0xbc9ac (6 raw stats, clamped inside viewport)
-        const float rightX = logW - rightW - 2.0f;
-        drawRoundRect(rightX, 53.0f, rightW, 124.0f);
-        static const char* kStatLbl[6] = {"STR", "DEX", "VIT", "INT", "MEN", "LUK"};
-        const int sVals[6] = {ci.str, ci.dex, ci.vit, ci.intel, ci.men, ci.luk};
-        for (int s = 0; s < 6; ++s) {
-            const float sy = 64.0f + static_cast<float>(s) * 17.0f;
-            r.drawText((rightX + 11.0f) * uiSc, sy * uiSc, txtSc, std::string(kStatLbl[s]) + " " + (s == 5 ? "??" : std::to_string(sVals[s])), {245, 236, 216, 255});
-            if (s == 5) continue;
-            const float frac = std::clamp(static_cast<float>(sVals[s]) / 40.0f, 0.0f, 1.0f);
-            if (tUi1) {
-                r.drawTexture(tUi1, {2.0f, 499.0f, 185.0f, 6.0f}, R(rightX + 11.0f, sy + 10.0f, 76.0f, 4.0f), false, {255, 255, 255, 255});
-                if (frac > 0.0f) {
-                    r.drawTexture(tUi1, {250.0f, 492.0f, 183.0f * frac, 4.0f}, R(rightX + 12.0f, sy + 11.0f, 74.0f * frac, 2.0f), false, {255, 255, 255, 255});
-                }
-            }
-        }
-
-        // Center: DrawSelectClassContinueButton @0xbc9fc (UI1[63] already contains original cyan CONTINUE art)
-        if (tUi1) r.drawTexture(tUi1, {246.0f, 73.0f, 64.0f, 20.0f}, R(cxMid - 32.0f, 200.0f, 64.0f, 20.0f), false, {255, 255, 255, 255});
-
-        // Bottom: DrawSelectClassLowerFrame @0xbc9c0 + 6 class portrait cards flush across full viewport
-        r.drawRect(R(0.0f, 232.0f, logW, 88.0f), {12, 10, 8, 210});
-        if (tMm) {
-            r.drawTexture(tMm, {2.0f, 474.0f, 480.0f, 19.0f}, R(0.0f, 216.0f, logW, 19.0f), false, {255, 255, 255, 255});
-            r.drawTexture(tMm, {2.0f, 474.0f, 480.0f, 19.0f}, R(0.0f, 303.0f, logW, 19.0f), false, {255, 255, 255, 255});
-        }
-        const float slotStep = (logW - 36.0f) / 6.0f;
+        const Rect stats = R(logW-rightW-9,43,rightW,120);
+        ironPanel(r,stats);
+        centerLabel(r,{stats.x,stats.y+3,stats.w,18},stats.w >= 105 ? "Base Attributes" : "Attributes",brightGold);
+        divider(r,std::floor(stats.x+stats.w/2),stats.y+22,stats.w/2-7);
+        static const char* labels[] = {"STR","DEX","VIT","INT","MEN","LUK"};
+        const int values[] = {ci.str,ci.dex,ci.vit,ci.intel,ci.men};
+        static const std::string hidden = "??";
         for (int i = 0; i < 6; ++i) {
-            const ClassStarterInfo& pci = classPreviews_[i];
-            const float bx = 18.0f + static_cast<float>(i) * slotStep + (slotStep - 52.0f) * 0.5f;
-            const bool isSel = (i == selectedClassId_);
-            if (isSel && tUi1) {
-                r.drawTexture(tUi1, {245.0f, 2.0f, 66.0f, 66.0f}, R(bx - 7.0f, 236.0f, 66.0f, 66.0f), false, {255, 240, 180, 220}, true);
+            const float y = std::round(stats.y+29+i*(stats.h-43)/5);
+            r.drawText(stats.x+8,y,1,labels[i],warmText);
+            r.drawText(stats.x+stats.w-22,y,1,i==5 ? hidden : classText.stats[i],brightGold);
+            if (i==5) continue;
+            const Rect bar{stats.x+30,y,stats.w-57,7};
+            r.drawRect(bar,{18,14,11,255});
+            r.drawBorder(bar,1,brass);
+            // Mockup 02 shows a full bar at 30. This scale is presentation only.
+            const float fill = std::round((bar.w-2)*std::clamp(values[i]/30.0f,0.0f,1.0f));
+            if (fill > 0) {
+                r.drawRect({bar.x+1,y+1,fill,5},{229,169,60,255});
+                r.drawRect({bar.x+1,y+1,fill,1},brightGold);
             }
-            if (tUi2) {
-                r.drawTexture(tUi2, isSel ? Rect{144.0f, 2.0f, 39.0f, 36.0f} : Rect{102.0f, 2.0f, 39.0f, 36.0f},
-                              R(bx, 244.0f, 52.0f, 50.0f), false, {255, 255, 255, 255});
-            }
-            auto suit = costumeFor(i);
-            const auto sprite = getAnimSprite(r, 0, 0, i, pci.showcaseWeaponId, pci.showcaseOffhandId,
-                                               4, 0, 0, 0, -1, &suit);
-            if (sprite.tex && sprite.w > 0 && sprite.h > 0) {
-                const float fit = std::min(44.0f / sprite.w, 42.0f / sprite.h);
-                const float w = sprite.w * fit, h = sprite.h * fit;
-                r.drawTexture(sprite.tex, {0, 0, float(sprite.w), float(sprite.h)},
-                              R(bx + 26 - w / 2, 289 - h, w, h), false,
-                              isSel ? Color{255,255,255,255} : Color{205,200,190,240});
-            }
-            const int skill = db_.skillAtlasIndexForAct(pci.starterActId);
-            if (tSkill && skill >= 0) {
-                if (tUi1) r.drawTexture(tUi1, {101, 2, 37, 34}, R(bx + 32, 276, 21, 20),
-                                        false, {255, 255, 255, 255});
-                drawSkillIconScaled(r, skill, R(bx + 34, 278, 16, 16));
+        }
+
+        const Rect start = front.confirm();
+        ironPanel(r,start,false);
+        centerLabel(r,start,vp_.showControllerHints ? (start.w >= 90 ? "A Start Story" : "A Start") : "Start Story",brightGold);
+        for (int i = 0; i < 6; ++i) {
+            const Rect card = front.podium(i);
+            const bool active = i == selectedClassId_;
+            ironPanel(r,card,false,active);
+            const float cx = std::round(card.x+card.w/2);
+            const float side = std::round(std::min(card.w-6,card.h-31));
+            socket(classPreviews_[i].starterActId,{cx-std::floor(side/2),card.y+4,side,side},active);
+            const auto& name = classPreviews_[i].name;
+            const Color ink = active ? brightGold : warmText;
+            const bool split = name.size()*6+4 > card.w && !classLabels_[i].name[1].empty();
+            const float base = card.y+card.h-25;
+            if (split) {
+                for (int j = 0; j < 2; ++j)
+                    centerLabel(r,{card.x,base+1+j*10,card.w,10},classLabels_[i].name[j],ink);
+            } else {
+                if (name.size()*6 > card.w && name.size()*5 <= card.w) {
+                    // Drop tracking on narrow viewports, preserving every 5px glyph.
+                    const float left = std::round(cx-2.5f*name.size());
+                    for (size_t j = 0; j < name.size(); ++j)
+                        r.drawText(left+5*j,base+1,1,std::string(1,name[j]),ink);
+                } else centerLabel(r,{card.x,base,card.w,10},name,ink);
+                if (active) badge(r,{cx-21,base+11,42,12},"Active");
             }
         }
         return;
@@ -5783,6 +6345,87 @@ void GameApp::render(IRender2D& r) const {
 
     map_.renderGroundLayers(r, sprites_, vp_);
     const WorldView wv = map_.computeWorldView(vp_);
+
+    // Subtle enterable doorway / road exit markers (clustered per destMapId, fixed-size stack array)
+    if (mode_ == AppMode::Gameplay && !map_.data().portals.empty()) {
+        struct PortalCluster { uint16_t dest; float sumX, sumY; int count; int minTx, maxTx, minTy, maxTy; uint8_t flags; };
+        PortalCluster clusters[16]{};
+        int clusterCount = 0;
+        for (const auto& pt : map_.data().portals) {
+            if (pt.destMapId == map_.mapId()) continue;
+            bool blocked = false;
+            for (const auto& n : npcs_) {
+                if (!n.alive) continue;
+                const int ntx = static_cast<int>(std::floor(n.pos.x / 16.0f));
+                const int nty = static_cast<int>(std::floor(n.pos.y / 16.0f));
+                if (ntx == static_cast<int>(pt.x) && nty == static_cast<int>(pt.y)) { blocked = true; break; }
+            }
+            if (blocked) continue;
+            int found = -1;
+            for (int c = 0; c < clusterCount; ++c) {
+                if (clusters[c].dest != pt.destMapId) continue;
+                const float avgX = clusters[c].sumX / clusters[c].count;
+                const float avgY = clusters[c].sumY / clusters[c].count;
+                if (std::abs(static_cast<float>(pt.x) - avgX) <= 3.0f &&
+                    std::abs(static_cast<float>(pt.y) - avgY) <= 3.0f) { found = c; break; }
+            }
+            if (found < 0 && clusterCount < 16) {
+                found = clusterCount++;
+                clusters[found] = {pt.destMapId, 0, 0, 0, pt.x, pt.x, pt.y, pt.y, pt.flagsOrDir};
+            }
+            if (found >= 0) {
+                auto& cl = clusters[found];
+                cl.sumX += static_cast<float>(pt.x);
+                cl.sumY += static_cast<float>(pt.y);
+                cl.count += 1;
+                cl.minTx = std::min(cl.minTx, static_cast<int>(pt.x));
+                cl.maxTx = std::max(cl.maxTx, static_cast<int>(pt.x));
+                cl.minTy = std::min(cl.minTy, static_cast<int>(pt.y));
+                cl.maxTy = std::max(cl.maxTy, static_cast<int>(pt.y));
+            }
+        }
+        const int mw = map_.data().width, mh = map_.data().height;
+        const float pulse = 0.5f + 0.5f * std::sin(animTime_ * 3.0f);
+        const float bob = std::sin(animTime_ * 4.2f) * 2.0f * wv.scale;
+        const uint8_t padAlpha = static_cast<uint8_t>(38.0f + 32.0f * pulse);
+        const uint8_t arrowAlpha = static_cast<uint8_t>(115.0f + 75.0f * pulse);
+        const Color padCol{245, 224, 158, padAlpha};
+        const Color arrCol{245, 224, 158, arrowAlpha};
+        const Color outCol{20, 16, 12, static_cast<uint8_t>(arrowAlpha * 0.7f)};
+        for (int c = 0; c < clusterCount; ++c) {
+            const auto& cl = clusters[c];
+            const float wx = (cl.sumX / cl.count) * 16.0f + 8.0f;
+            const float wy = (cl.sumY / cl.count) * 16.0f + 8.0f;
+            const float sx = std::round((wx - wv.camX) * wv.scale);
+            const float sy = std::round((wy - wv.camY) * wv.scale);
+            if (sx < -24.0f || sy < -24.0f || sx > vp_.logicalW + 24.0f || sy > vp_.logicalH + 24.0f) continue;
+            // Subtle floor pad glow
+            const float pr = 6.5f * wv.scale;
+            r.drawRect({sx - pr, sy - pr * 0.45f, pr * 2.0f, pr * 0.9f}, padCol);
+            // Direction: edge exits point outward; interior doorways point up
+            int dir = 2; // 0=down, 1=left, 2=up, 3=right
+            if (cl.minTx <= 1) dir = 1;
+            else if (cl.maxTx >= mw - 2) dir = 3;
+            else if (cl.maxTy >= mh - 2) dir = 0;
+            else if (cl.minTy <= 1) dir = 2;
+            const float s = std::max(1.0f, wv.scale);
+            const float ax = sx + (dir == 3 ? bob : (dir == 1 ? -bob : 0.0f));
+            const float ay = sy + (dir == 0 ? bob : (dir == 2 ? -bob : 0.0f));
+            for (int k = 0; k < 3; ++k) {
+                const float off = static_cast<float>(k) * 2.0f * s;
+                const float span = static_cast<float>(k) * 2.2f * s + 1.5f * s;
+                if (dir == 2 || dir == 0) {
+                    const float dy = (dir == 2) ? (-4.0f * s + off) : (4.0f * s - off);
+                    r.drawRect({ax - span * 0.5f - 1.0f, ay + dy - 1.0f, span + 2.0f, 3.0f}, outCol);
+                    r.drawRect({ax - span * 0.5f, ay + dy, span, 1.5f}, arrCol);
+                } else {
+                    const float dx = (dir == 1) ? (-4.0f * s + off) : (4.0f * s - off);
+                    r.drawRect({ax + dx - 1.0f, ay - span * 0.5f - 1.0f, 3.0f, span + 2.0f}, outCol);
+                    r.drawRect({ax + dx, ay - span * 0.5f, 1.5f, span}, arrCol);
+                }
+            }
+        }
+    }
 
     // GAMEPLAY_DrawFocus @ 0x063964 uses Screen (filter 5) for i_ui[69].
     // Approximate it with additive blending so opaque black leaves the floor unchanged.
@@ -5866,8 +6509,10 @@ void GameApp::render(IRender2D& r) const {
         NpcDataInfo ni = db_.npcInfo(n.refId);
         // 1:1 CHAR_DrawEx @0x077be0: negative displayType is invisible trigger/blocker (draw nothing)
         if (ni.displayType < 0) continue;
-        uint8_t actKind = (n.actorActionTimer > 0.0f) ? n.actorActionOverride : (n.isMoving ? 1 : 0);
-        uint32_t step = static_cast<uint32_t>(n.animTimer * (n.isMoving ? 8.0f : 3.0f));
+        const bool holdPose = (n.persistentActionPose == 4 || n.persistentActionPose == 5);
+        uint8_t actKind = holdPose ? static_cast<uint8_t>(n.persistentActionPose)
+                                   : ((n.actorActionTimer > 0.0f) ? n.actorActionOverride : (n.isMoving ? 1 : 0));
+        uint32_t step = holdPose ? 31u : static_cast<uint32_t>(n.animTimer * (n.isMoving ? 8.0f : 3.0f));
         CachedSprite cs{};
         if (ni.displayType == 0) {
             const auto& np = sprites_.npcs();
@@ -6020,7 +6665,8 @@ void GameApp::render(IRender2D& r) const {
     }
 
     // Sort by contact point, behind actors standing on the same row.
-    auto drawGroundItem = [&](Vec2 pos, uint16_t item) {
+    const TextureHandle tUi1Drop = getSheetTex(r, sprites_.ui1Sheet());
+    auto drawGroundItem = [&](Vec2 pos, uint16_t item, bool isGold) {
         const float x = std::round((pos.x - wv.camX) * wv.scale);
         const float y = std::round((pos.y - wv.camY) * wv.scale);
         const float size = std::round(16.0f * wv.scale);
@@ -6030,11 +6676,20 @@ void GameApp::render(IRender2D& r) const {
         drop.hasShadow = true;
         drop.shadowCx = x;
         drop.shadowCy = y;
-        drop.lootItemId = item;
+        if (isGold && tUi1Drop) {
+            drop.tex = tUi1Drop;
+            drop.src = {static_cast<float>(carnia::pile.x), static_cast<float>(carnia::pile.y),
+                        static_cast<float>(carnia::pile.w), static_cast<float>(carnia::pile.h)};
+            drop.dst = {std::round(x - 8.5f * wv.scale), std::round(y - 10.0f * wv.scale),
+                        std::round(17.0f * wv.scale), std::round(11.0f * wv.scale)};
+            drop.tint = {255, 255, 255, 255};
+        } else {
+            drop.lootItemId = item;
+        }
         drawList.push_back(drop);
     };
-    for (const auto& gd : groundLoot_.drops()) if (gd.active) drawGroundItem(gd.pos, gd.itemId);
-    for (const auto& pickup : questPickups_) if (!pickup.taken) drawGroundItem(pickup.pos, pickup.item);
+    for (const auto& gd : groundLoot_.drops()) if (gd.active) drawGroundItem(gd.pos, gd.itemId, gd.isGold);
+    for (const auto& pickup : questPickups_) if (!pickup.taken) drawGroundItem(pickup.pos, pickup.item, false);
     drawEffects(1);
     const TextureHandle shadowTex = getSheetTex(r, sprites_.shadowSprite());
     std::stable_sort(drawList.begin(), drawList.end(),
@@ -6102,18 +6757,20 @@ void GameApp::render(IRender2D& r) const {
         r.drawRect({0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {18, 22, 38, 42});
     }
 
-    // Overhead NPC quest indicators (! gold = ready to accept, ? gold = ready to turn in, ? silver = in progress)
-    // Cached per map/quest state hash to avoid per-frame QUESTINFOBASE full-table scans on RK3566.
+    // Overhead NPC quest indicators (1:1 CHAR_UpdateInfoState @ 0x7ae30 + infoState 4 i_ui[73])
+    // Cached per map/quest/event state hash to avoid per-frame full-table scans on RK3566.
     uint64_t badgeHash = 14695981039346656037ULL;
     auto hmix = [&](uint64_t v) { badgeHash ^= v; badgeHash *= 1099511628211ULL; };
     hmix(static_cast<uint64_t>(map_.mapId()));
     hmix(static_cast<uint64_t>(npcs_.size()));
     hmix(static_cast<uint64_t>(quests_.active.size()));
     hmix(static_cast<uint64_t>(quests_.completed.size()));
+    hmix(static_cast<uint64_t>(events_.completedEvents.size()));
     for (const auto& aq : quests_.active) {
         hmix(aq.questId);
         hmix(aq.complete);
         hmix(aq.progress);
+        for (int k = 0; k < 4; ++k) hmix(aq.objProgress[k]);
     }
     if (badgeHash != cachedNpcBadgeStateHash_) {
         cachedNpcBadgeStateHash_ = badgeHash;
@@ -6123,6 +6780,7 @@ void GameApp::render(IRender2D& r) const {
             if (cachedNpcQuestBadge_.count(n.refId) > 0) continue;
             bool hasTurnIn = false;
             bool hasInProgress = false;
+            bool isObjChangeTarget = (quests_.objectChange(n.refId, false, db_) != nullptr);
             for (const auto& aq : quests_.active) {
                 QuestMetaInfo meta = db_.questMeta(aq.questId);
                 if (meta.endNpcId == static_cast<int16_t>(n.refId)) {
@@ -6134,9 +6792,10 @@ void GameApp::render(IRender2D& r) const {
                 }
             }
             uint8_t code = 0;
-            if (hasTurnIn) code = 2;
-            else if (db_.hasQuestOfferedByNpc(n.refId, getQs)) code = 1;
-            else if (hasInProgress) code = 3;
+            if (hasTurnIn) code = 2;                                // infoState 5 (gold ?)
+            else if (db_.hasQuestOfferedByNpc(n.refId, getQs)) code = 1; // infoState 3 (gold !)
+            else if (isObjChangeTarget) code = 4;                   // infoState 4 (i_ui[73] interact/capture)
+            else if (hasInProgress) code = 3;                       // infoState 2 (silver ?)
             cachedNpcQuestBadge_[n.refId] = code;
         }
     }
@@ -6145,7 +6804,7 @@ void GameApp::render(IRender2D& r) const {
         uint8_t code = (bit != cachedNpcQuestBadge_.end()) ? bit->second : 0;
         if (code == 0) continue;
         // 1:1 CHARSYSTEM_GetInfoStateFromQuest @ 0x0849cc + UI_GetInfoStateSpriteID @ 0x0a76c8
-        const uint8_t infoState = (code == 1) ? 3u : ((code == 2) ? 5u : 2u);
+        const uint8_t infoState = (code == 1) ? 3u : ((code == 2) ? 5u : ((code == 4) ? 4u : 2u));
         const int sprId = SpritePack::infoStateSpriteId(infoState);
         float nx = std::round((n.pos.x - wv.camX) * wv.scale);
         float ny = std::round((n.pos.y - wv.camY) * wv.scale - 34.0f * wv.scale);
@@ -6352,10 +7011,10 @@ void GameApp::render(IRender2D& r) const {
         r.drawText(12.0f, vh - 17.0f, 1, title.substr(0, static_cast<size_t>(std::max(0, static_cast<int>(vw) - 166) / 6)), {245, 236, 216, 255});
         r.drawRect({vw - 148.0f, vh - 21.0f, 70.0f, 18.0f}, canWarp ? Color{78, 58, 34, 255} : Color{36, 30, 26, 255});
         r.drawBorder({vw - 148.0f, vh - 21.0f, 70.0f, 18.0f}, 1.0f, canWarp ? Color{229, 169, 60, 255} : Color{96, 84, 72, 255});
-        r.drawText(vw - 138.0f, vh - 16.0f, 1, canWarp ? "A: WARP" : "LOCKED", canWarp ? Color{255, 228, 136, 255} : Color{160, 146, 130, 255});
+        r.drawText(vw - 138.0f, vh - 16.0f, 1, canWarp ? (vp_.showControllerHints ? "A: WARP" : "WARP") : "LOCKED", canWarp ? Color{255, 228, 136, 255} : Color{160, 146, 130, 255});
         r.drawRect({vw - 72.0f, vh - 21.0f, 64.0f, 18.0f}, {56, 38, 34, 255});
         r.drawBorder({vw - 72.0f, vh - 21.0f, 64.0f, 18.0f}, 1.0f, {168, 140, 108, 255});
-        r.drawText(vw - 64.0f, vh - 16.0f, 1, "B: CLOSE", {245, 236, 216, 255});
+        r.drawText(vw - 64.0f, vh - 16.0f, 1, vp_.showControllerHints ? "B: CLOSE" : "CLOSE", {245, 236, 216, 255});
         return;
     }
     if (mode_ == AppMode::Shop) {
@@ -6369,24 +7028,24 @@ void GameApp::render(IRender2D& r) const {
         };
         r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 165});
         const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
-        if (tUi1) r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, R(36.0f, 20.0f, 408.0f, 280.0f), false, {255, 255, 255, 255});
-        else r.drawRect(R(36.0f, 20.0f, 408.0f, 280.0f), {33, 28, 24, 245});
-        const TextureHandle shopFrame = getSheetTex(r, sprites_.ui2Sheet());
-
+        const auto shopFrame=getSheetTex(r,sprites_.ui2Sheet());
+        folio(r,R(36,16,408,286),tUi1,shopFrame);
         const bool isStor = shop_.isStorageMode();
         const int tab = shop_.tabMode();
         const std::string hdr = isStor
             ? ("STORAGE  Bag:" + std::to_string(inventory_.bag.size()) + "/80  Box:" + std::to_string(inventory_.storage.size()) + "/40")
             : db_.npcName(shop_.npcId()).substr(0, 24);
-        auto frame = [&](Rect bounds, bool active) {
-            r.drawRect(bounds, active ? Color{26,61,64,255} : Color{54,36,27,248});
-            r.drawBorder(bounds, 1, active ? Color{255,220,134,255} : Color{175,130,82,255});
-            r.drawRect({bounds.x+2,bounds.y+2,bounds.w-4,1}, active ? Color{90,153,145,255} : Color{115,79,52,255});
-        };
-        frame(R(49, 24, 382, 20), false);
-        r.drawText(ox + 56 * sc, oy + 29 * sc, 1, hdr, {255,231,174,255});
-        if (!isStor) {
-            r.drawText(ox + 424 * sc - 6 * (2 + std::to_string(inventory_.gold).size()), oy + 29 * sc, 1, std::to_string(inventory_.gold) + " G", {255,222,123,255});
+        auto frame = [&](Rect b,bool active) { ironPanel(r,b,false,active); };
+        const auto sign=getSheetTex(r,sprites_.questSheet());
+        if(sign) r.drawTexture(sign,{142,428,39,39},R(48,22,22,22),false,{255,255,255,255});
+        auto plank=R(71,20,isStor?353:231,25);
+        if(shopFrame) r.drawTexture(shopFrame,{155,79,147,26},plank,false,{255,255,255,255});
+        else ironPanel(r,plank,false);
+        centerLabel(r,plank,hdr,warmText);
+        if(!isStor) {
+            ironPanel(r,R(305,22,125,22),false);
+            if(tUi1) r.drawTexture(tUi1,{3,36,17,11},R(310,27,17,11),false,{255,255,255,255});
+            centerLabel(r,R(329,22,98,22),std::to_string(inventory_.gold)+" G",brightGold);
         }
 
         // Visual Tab Strip
@@ -6416,19 +7075,18 @@ void GameApp::render(IRender2D& r) const {
             const char* emptyMsg = isStor
                 ? (tab == 0 ? "Your bag is empty." : "Storage box is empty.")
                 : (tab == 0 ? "No goods available." : "No items in bag.");
-            r.drawText(ox + 168.0f * sc, oy + 128.0f * sc, 1, emptyMsg, {92, 74, 58, 255});
+            r.drawText(ox + 168.0f * sc, oy + 128.0f * sc, 1, emptyMsg, mutedText);
         } else {
             for (int i = start; i < end; ++i) {
                 const float iy = 72.0f + static_cast<float>(i - start) * 26.0f;
                 const bool sel = (i == shop_.cursor());
                 if (sel) frame(R(50, iy - 2, 380, 24), true);
                 else {
-                    r.drawRect(R(50, iy - 2, 380, 24), {255,241,202,95});
-                    r.drawRect(R(50, iy + 21, 380, 1), {152,107,68,148});
+                    ironInset(r, R(50, iy - 2, 380, 24), false);
                 }
                 ItemStack st{};
                 std::string rightTxt;
-                Color rightCol = sel ? Color{255, 228, 136, 255} : Color{118, 68, 22, 255};
+                Color rightCol = sel ? brightGold : mutedText;
                 if (isStor) {
                     st = (tab == 0) ? inventory_.bag[static_cast<size_t>(i)] : inventory_.storage[static_cast<size_t>(i)];
                     rightTxt = "x" + std::to_string(st.count);
@@ -6444,18 +7102,23 @@ void GameApp::render(IRender2D& r) const {
                     st = inventory_.bag[static_cast<size_t>(i)];
                     if (st.itemId == 34u) {
                         rightTxt = std::to_string(ShopSession::kRepairFlatPrice) + "G APPRAISE";
-                    } else if (db_.itemClassFlags(st.itemId) & 0x06u) {
-                        rightTxt = "ENCH +" + std::to_string(st.enchantLevel);
-                    }
+                    } else if (db_.isQuestItem(st.itemId)) rightTxt="Quest Item";
+                    else if(db_.isMercenarySoulItem(st.itemId)) rightTxt="Seal";
+                    else if(db_.isRecipeBookItem(st.itemId) || db_.isSkillBookItem(st.itemId)) rightTxt="Book";
+                    else if(db_.itemEquipSlot(st.itemId)>=0 && db_.itemEquipSlot(st.itemId)<8)
+                        rightTxt="Enchant +"+std::to_string(st.enchantLevel);
+                    else if(db_.itemRecoverInfo(st.itemId).type) rightTxt="Consumable";
+                    else if(st.itemId==kResurrectionScrollItemId) rightTxt="Scroll";
+                    else rightTxt="Item";
                 }
                 if (sel) { selStack = st; hasSel = true; }
                 if (tUi1) {
-                    r.drawTexture(tUi1, {101.0f, 2.0f, 37.0f, 34.0f}, R(54.0f, iy, 20.0f, 20.0f), false, {255, 255, 255, 255});
+                    r.drawTexture(tUi1, {sel?464.f:101.f,2,37,34}, R(52,iy-1,24,22), false, {255, 255, 255, 255});
                 }
-                drawItemIconScaled(r, st.itemId, R(54, iy, 20, 20));
-                std::string dispNm = formatItemDisplayName(st, db_);
+                drawItemIconScaled(r, st.itemId, R(55, iy+1, 18, 18));
+                std::string dispNm = !isStor && tab==2 ? db_.itemName(st.itemId) : formatItemDisplayName(st, db_);
                 if (!isStor && tab != 0 && st.count > 1) dispNm += " x" + std::to_string(st.count);
-                Color nameCol = sel ? Color{255,249,222,255} : itemGradeColor(st.grade, true);
+                Color nameCol = sel ? Color{255,249,222,255} : itemGradeColor(st.grade,false);
                 r.drawText(ox + 80.0f * sc, oy + (iy + 5.0f) * sc, 1, dispNm.substr(0, std::min<size_t>(28, static_cast<size_t>(245 * sc / 6))), nameCol);
                 r.drawText(ox + 423 * sc - 6 * rightTxt.size(), oy + (iy + 5.0f) * sc, 1, rightTxt, rightCol);
             }
@@ -6491,14 +7154,22 @@ void GameApp::render(IRender2D& r) const {
             r.drawText(ox + 58.0f * sc, oy + 242.0f * sc, 1, "Select an item to inspect.", {196, 181, 155, 255});
         }
 
-        const char* hint = isStor ? "L/R: TAB   A: MOVE   B: CLOSE"
-            : (tab == 2 ? (hasSel && (db_.itemClassFlags(selStack.itemId) & 0x06u)
-                           ? "L/R: TAB  A: INSPECT  X: ENCHANT" : "L/R: TAB  A: INSPECT")
-                        : "L/R: TAB   A: CONFIRM   B: CLOSE");
-        r.drawText(ox + 52.0f * sc, oy + 272.0f * sc, 1, hint, {75, 57, 45, 255});
-        r.drawRect(R(372.0f, 267.0f, 58.0f, 19.0f), {56, 38, 34, 255});
-        r.drawBorder(R(372.0f, 267.0f, 58.0f, 19.0f), 1.0f, {168, 140, 108, 255});
-        r.drawText(ox + 382.0f * sc, oy + 272.0f * sc, 1, "CLOSE", {245, 236, 216, 255});
+        if (vp_.showControllerHints) {
+            auto hint=[&](float x,float w,const char* key,const char* action) {
+                keycap(r,R(x,267,w,19),key);
+                r.drawText(ox+(x+w+3)*sc,oy+272*sc,1,action,mutedText);
+            };
+            hint(50,44,"L1/R1","Switch Tab");
+            hint(167,20,"A",isStor?"Move":tab==2?"Investigate":tab?"Sell":"Buy");
+            if(!isStor && tab==2) hint(265,20,"X","Enchant");
+            hint(365,20,"B","Close");
+        } else {
+            const char* touchHint = isStor ? "Tap item twice to move"
+                                  : (tab == 2 ? "Tap item twice to investigate"
+                                  : (tab ? "Tap item twice to sell" : "Tap item twice to buy"));
+            r.drawText(ox + 50.0f * sc, oy + 272.0f * sc, 1, touchHint, mutedText);
+            keycap(r, R(365, 267, 65, 19), "Close");
+        }
         return;
     }
     if (mode_ == AppMode::Mixture) {
@@ -6512,14 +7183,12 @@ void GameApp::render(IRender2D& r) const {
         };
         r.drawRect({0.0f, 0.0f, vw, vh}, {8, 6, 5, 165});
         const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
-        if (tUi1) r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, R(36.0f, 20.0f, 408.0f, 280.0f), false, {255, 255, 255, 255});
-        else r.drawRect(R(36.0f, 20.0f, 408.0f, 280.0f), {33, 28, 24, 245});
-        r.drawBorder(R(36.0f, 20.0f, 408.0f, 280.0f), 1.5f, {229, 169, 60, 255});
-        r.drawText(ox + 52.0f * sc, oy + 32.0f * sc, 1, "FUSION MACHINE", {140, 28, 28, 255});
+        ironPanel(r, R(36.0f, 20.0f, 408.0f, 280.0f), true);
+        r.drawText(ox + 52.0f * sc, oy + 32.0f * sc, 1, "FUSION MACHINE", brightGold);
 
         const int total = static_cast<int>(mixture_.recipeCount());
         if (total == 0) {
-            r.drawText(ox + 150.0f * sc, oy + 126.0f * sc, 1, "No fusion recipes unlocked.", {92, 74, 58, 255});
+            r.drawText(ox + 150.0f * sc, oy + 126.0f * sc, 1, "No fusion recipes unlocked.", mutedText);
         } else {
             const int start = std::max(0, mixture_.cursor() - 4);
             const int end = std::min(total, start + 6);
@@ -6572,10 +7241,10 @@ void GameApp::render(IRender2D& r) const {
         }
         r.drawRect(R(52.0f, 268.0f, 82.0f, 19.0f), {42, 82, 48, 255});
         r.drawBorder(R(52.0f, 268.0f, 82.0f, 19.0f), 1.0f, {130, 225, 150, 255});
-        r.drawText(ox + 64.0f * sc, oy + 273.0f * sc, 1, "A: CRAFT", {245, 236, 216, 255});
+        r.drawText(ox + 64.0f * sc, oy + 273.0f * sc, 1, vp_.showControllerHints ? "A: CRAFT" : "CRAFT", {245, 236, 216, 255});
         r.drawRect(R(366.0f, 268.0f, 64.0f, 19.0f), {56, 38, 34, 255});
         r.drawBorder(R(366.0f, 268.0f, 64.0f, 19.0f), 1.0f, {168, 140, 108, 255});
-        r.drawText(ox + 374.0f * sc, oy + 273.0f * sc, 1, "B: CLOSE", {245, 236, 216, 255});
+        r.drawText(ox + 374.0f * sc, oy + 273.0f * sc, 1, vp_.showControllerHints ? "B: CLOSE" : "CLOSE", {245, 236, 216, 255});
         return;
     }
     if (mode_ == AppMode::GameOver) {
@@ -6588,26 +7257,20 @@ void GameApp::render(IRender2D& r) const {
         const float ph = std::round(136.0f * sc);
         const float px = std::floor((vw - pw) * 0.5f);
         const float py = std::floor((vh - ph) * 0.5f);
-        const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
-        if (tUi1) {
-            r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, {px, py, pw, ph}, false, {255, 255, 255, 255});
-        } else {
-            r.drawRect({px, py, pw, ph}, {33, 28, 24, 245});
-            r.drawBorder({px, py, pw, ph}, 2.0f, {229, 169, 60, 255});
-        }
+        ironPanel(r, {px, py, pw, ph}, true);
         const int scrolls = inventory_.itemCount(kResurrectionScrollItemId);
         const int txtSc = std::max(1, static_cast<int>(std::round(sc * 0.85f)));
-        r.drawText(px + 24.0f * sc, py + 16.0f * sc, txtSc, "PARTY WIPED OUT", {140, 28, 28, 255});
+        r.drawText(px + 24.0f * sc, py + 16.0f * sc, txtSc, "PARTY WIPED OUT", dangerInk);
         for (int o = 0; o < 2; ++o) {
             const float oy = py + (48.0f + static_cast<float>(o) * 30.0f) * sc;
             const bool sel = (wipeOutCursor_ == o);
-            if (sel) r.drawRect({px + 18.0f * sc, oy - 4.0f, pw - 36.0f * sc, 22.0f * sc}, {229, 169, 60, 110});
+            if (sel) r.drawRect({px + 18.0f * sc, oy - 4.0f, pw - 36.0f * sc, 22.0f * sc}, {229, 169, 60, 90});
             const std::string lbl = (o == 0) ? "Game Over (Title)" : ("Resurrect (Scroll x" + std::to_string(scrolls) + ")");
             const Color col = (o == 1 && scrolls <= 0) ? Color{140, 130, 120, 200}
-                            : (sel ? Color{140, 28, 28, 255} : Color{75, 57, 45, 255});
+                            : (sel ? brightGold : warmText);
             r.drawText(px + 26.0f * sc, oy, txtSc, lbl, col);
         }
-        r.drawText(px + 24.0f * sc, py + ph - 20.0f * sc, txtSc, "A: SELECT   B: TITLE", {75, 57, 45, 255});
+        r.drawText(px + 24.0f * sc, py + ph - 20.0f * sc, txtSc, vp_.showControllerHints ? "A: SELECT   B: TITLE" : "Tap option to continue", mutedText);
         return;
     }
     if (mode_ == AppMode::Cutscene) {
@@ -6786,7 +7449,7 @@ void GameApp::drawNotifications(IRender2D& r) const {
     const bool inset = noticeRight_ - noticeLeft_ >= 140.0f;
     const int width = inset ? static_cast<int>(noticeRight_ - noticeLeft_) : vp_.logicalW;
     const float center = inset ? (noticeRight_ + noticeLeft_) * 0.5f : width * 0.5f;
-    const int scale = mode_ != AppMode::PauseMenu && width >= 236 && vp_.logicalH >= 300 ? 2 : 1;
+    const int scale = 1;
     const int advance = 6 * scale;
     const int columns = std::clamp((width - 56) / advance, 8, 42);
     auto lines = wrapDialogLines(hasTip ? eventTipToast_ : latest->text, columns, 32);
@@ -6823,101 +7486,40 @@ void GameApp::drawNotifications(IRender2D& r) const {
 }
 
 void GameApp::drawBubbleFrame(IRender2D& r, float bx, float by, float bw, float bh,
-                              bool showTail, float tailX) const {
-    // 1:1 DrawSpeechBubble @0x0ab69c using UI1.png IMGSYS[2][55..60], pixel-snapped
-    bx = std::floor(bx);
-    by = std::floor(by);
-    bw = std::floor(bw);
-    bh = std::floor(bh);
-    tailX = std::floor(tailX);
-    r.drawRect({bx + 4.0f, by + 4.0f, std::max(0.0f, bw - 8.0f), std::max(0.0f, bh - 8.0f)}, {252, 248, 238, 246});
-    const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
-    if (tUi1) {
-        const float midW = std::max(0.0f, bw - 14.0f);
-        const float midSrcW = std::min(240.0f, midW);
-        r.drawTexture(tUi1, {256.0f, 142.0f, midSrcW, 7.0f}, {bx + 7.0f, by, midW, 7.0f}, false, {255, 255, 255, 255});
-        r.drawTexture(tUi1, {256.0f, 142.0f, midSrcW, 7.0f}, {bx + 7.0f, by + bh - 7.0f, midW, 7.0f}, false, {255, 255, 255, 255});
-        r.drawRect({bx, by + 6.0f, 1.0f, std::max(0.0f, bh - 12.0f)}, {74, 58, 44, 255});
-        r.drawRect({bx + 1.0f, by + 6.0f, 1.0f, std::max(0.0f, bh - 12.0f)}, {214, 198, 174, 255});
-        r.drawRect({bx + bw - 2.0f, by + 6.0f, 1.0f, std::max(0.0f, bh - 12.0f)}, {214, 198, 174, 255});
-        r.drawRect({bx + bw - 1.0f, by + 6.0f, 1.0f, std::max(0.0f, bh - 12.0f)}, {74, 58, 44, 255});
-        r.drawTexture(tUi1, {192.0f, 2.0f, 7.0f, 7.0f}, {bx, by, 7.0f, 7.0f}, false, {255, 255, 255, 255});
-        r.drawTexture(tUi1, {225.0f, 2.0f, 7.0f, 7.0f}, {bx + bw - 7.0f, by, 7.0f, 7.0f}, false, {255, 255, 255, 255});
-        r.drawTexture(tUi1, {192.0f, 26.0f, 7.0f, 7.0f}, {bx, by + bh - 7.0f, 7.0f, 7.0f}, false, {255, 255, 255, 255});
-        r.drawTexture(tUi1, {225.0f, 26.0f, 7.0f, 7.0f}, {bx + bw - 7.0f, by + bh - 7.0f, 7.0f, 7.0f}, false, {255, 255, 255, 255});
-        if (showTail) {
-            r.drawTexture(tUi1, {212.0f, 26.0f, 10.0f, 14.0f}, {tailX, by + bh - 4.0f, 10.0f, 14.0f}, false, {255, 255, 255, 255});
-            r.drawRect({tailX + 2.0f, by + bh - 5.0f, 6.0f, 3.0f}, {252, 248, 238, 246});
-        }
-    } else {
-        r.drawBorder({bx, by, bw, bh}, 1.5f, {74, 58, 44, 255});
-    }
-}
-
-void GameApp::drawSpeechBubble(IRender2D& r, float anchorX, float anchorY,
-                               const std::string& speakerName,
-                               const std::vector<std::string>& lines,
-                               bool showNextIndicator,
-                               float maxBottomY,
-                               bool showTail,
-                               int miniPortraitIdx) const {
-    const bool hasPortrait = (miniPortraitIdx >= 0);
-    const float portraitW = hasPortrait ? 28.0f : 0.0f;
-    size_t maxLen = speakerName.size();
-    for (const auto& ln : lines) maxLen = std::max(maxLen, ln.size());
-    const float maxBw = std::min(312.0f, static_cast<float>(vp_.logicalW) - 20.0f);
-    const float bw = std::floor(std::clamp(static_cast<float>(maxLen) * 6.0f + 30.0f + portraitW, 92.0f, maxBw));
-    const float headerH = speakerName.empty() ? 0.0f : 14.0f;
-    const float bodyH = static_cast<float>(std::max<size_t>(1, lines.size())) * 12.0f;
-    const float contentH = std::max(hasPortrait ? 26.0f : 0.0f, headerH + bodyH);
-    const float bh = std::floor(contentH + 18.0f);
-
-    const float rawBx = anchorX - bw * 0.5f;
-    const float rawBy = showTail ? (anchorY - 38.0f - bh - 12.0f) : anchorY;
-    const float bx = std::floor(std::clamp(rawBx, 10.0f, std::max(10.0f, static_cast<float>(vp_.logicalW) - bw - 10.0f)));
-    const float maxBy = std::max(10.0f, maxBottomY - bh - (showTail ? 14.0f : 6.0f));
-    const float by = std::floor(std::clamp(rawBy, 10.0f, maxBy));
-    const float tailX = std::floor(std::clamp(anchorX - 5.0f, bx + 12.0f, bx + bw - 22.0f));
-
-    drawBubbleFrame(r, bx, by, bw, bh, showTail, tailX);
-
-    if (hasPortrait) {
-        const RgbaImage* psheet = nullptr;
-        PngiRecord prect{};
-        if (sprites_.getMiniPortraitSlice(miniPortraitIdx, psheet, prect) && psheet) {
-            TextureHandle pt = getSheetTex(r, *psheet);
-            if (pt) {
-                const float py = std::floor(by + (bh - 24.0f) * 0.5f);
-                r.drawTexture(pt, {static_cast<float>(prect.x), static_cast<float>(prect.y),
-                                   static_cast<float>(prect.w), static_cast<float>(prect.h)},
-                              {bx + 9.0f, py, 24.0f, 24.0f}, false, {255, 255, 255, 255});
-                r.drawBorder({bx + 9.0f, py, 24.0f, 24.0f}, 1.0f, {120, 96, 72, 200});
+                              bool showTail, float tailX, bool tailOnTop) const {
+    const Rect b{std::floor(bx),std::floor(by),std::floor(bw),std::floor(bh)};
+    r.drawRect(b,parchment);
+    r.drawBorder(b,1,paperEdge);
+    r.drawBorder(insetRect(b,2),1,{210,190,155,200});
+    // Join tail cleanly to top or bottom edge depending on speaker position.
+    if (showTail) {
+        const float x = std::floor(tailX);
+        if (!tailOnTop) {
+            const float y = b.y + b.h;
+            for (int row = 0; row < 6; ++row) {
+                const float hw = static_cast<float>(6 - row);
+                r.drawRect({x + 5.0f - hw - 1.0f, y + row, hw * 2.0f + 2.0f, 1.0f}, paperEdge);
+                r.drawRect({x + 5.0f - hw, y + row - 1.0f, hw * 2.0f, 1.0f}, parchment);
             }
+            r.drawRect({x + 1.0f, y - 3.0f, 8.0f, 3.0f}, parchment);
+        } else {
+            for (int row = 0; row < 6; ++row) {
+                const float hw = static_cast<float>(row + 1);
+                r.drawRect({x + 5.0f - hw - 1.0f, b.y - 6.0f + row, hw * 2.0f + 2.0f, 1.0f}, paperEdge);
+                r.drawRect({x + 5.0f - hw, b.y - 5.0f + row, hw * 2.0f, 1.0f}, parchment);
+            }
+            r.drawRect({x + 1.0f, b.y, 8.0f, 3.0f}, parchment);
         }
-    }
-
-    const float tx = bx + 11.0f + portraitW;
-    float ly = by + 9.0f;
-    if (!speakerName.empty()) {
-        r.drawText(tx, ly, 1, speakerName, {118, 68, 22, 255});
-        ly += 14.0f;
-    }
-    for (const auto& ln : lines) {
-        r.drawText(tx, ly, 1, ln, {26, 20, 16, 255});
-        ly += 12.0f;
-    }
-    if (showNextIndicator) {
-        float bob = std::floor(std::sin(animTime_ * 6.0f) * 1.5f);
-        r.drawText(bx + bw - 13.0f, by + bh - 12.0f + bob, 1, "v", {176, 98, 22, 255});
     }
 }
 
-void GameApp::drawEventDialog(IRender2D& r, const WorldView& wv) const {
+void GameApp::drawStoryDialog(IRender2D& r, const WorldView& wv) const {
     const float width = float(vp_.logicalW), height = float(vp_.logicalH);
     const auto& text = events_.dialogText;
-    const size_t visible = events_.visibleDialogBytes();
+    const bool story = events_.isDbEvent();
+    const size_t visible = story ? events_.visibleDialogBytes() : text.size();
     const auto markedAt = [&](size_t i) {
-        return i < events_.dialogHighlight.size() && events_.dialogHighlight[i] != 0;
+        return story && i < events_.dialogHighlight.size() && events_.dialogHighlight[i] != 0;
     };
     const bool narration = events_.isCenterNarration;
     const float top = std::max(19.0f, std::ceil(dialogTopInset_) + 4);
@@ -6927,8 +7529,12 @@ void GameApp::drawEventDialog(IRender2D& r, const WorldView& wv) const {
     const auto texture = !narration && portrait >= 0 && width >= 320 &&
         sprites_.getMiniPortraitSlice(portrait, sheet, piece) && sheet
         ? getSheetTex(r, *sheet) : TextureHandle{};
-    const float inset = texture ? 28.0f : 0.0f;
-    const size_t cols = static_cast<size_t>(std::max(1, int((width - (narration ? 20 : 40 + inset)) / 6)));
+    const float portraitSide = width >= 400 ? (text.size() > 36 ? 44.0f : 34.0f) : 26.0f;
+    const float inset = texture ? portraitSide + 8 : 0;
+    const float maxBubbleW = std::min(width - 24.0f, 340.0f);
+    const int maxColumns = std::max(1,int((maxBubbleW - (narration ? 24 : 28+inset))/6));
+    // Keep short exchanges compact and long pages capped at a tidy 340px width on ultrawide Android.
+    const size_t cols = size_t(!narration && text.size() <= 72 ? std::min(38,maxColumns) : maxColumns);
     // Ranges refer to the VM's original bytes. A narrower viewport must not
     // advance the VM, restart the reveal timer or displace highlight flags.
     auto& layout = speechLayout_;
@@ -6936,15 +7542,27 @@ void GameApp::drawEventDialog(IRender2D& r, const WorldView& wv) const {
         layout.columns = cols;
         layout.text = text;
         layout.speaker = events_.speaker;
-        layout.name = foldLatin1Utf8ToAscii(events_.speaker);
+        layout.name = foldLatin1Utf8ToAscii(layout.speaker);
         layout.longest = std::min(cols, layout.name.size());
+        layout.run.reserve(cols);
         layout.lines.clear();
         for (size_t first = 0; first < text.size();) {
             const size_t nl = std::min(text.size(), text.find('\n', first));
             size_t end = std::min(nl, first + cols);
             if (end < nl) {
                 const size_t space = text.rfind(' ', end);
-                if (space != std::string::npos && space > first + cols / 2) end = space;
+                if (space != std::string::npos && space > first) {
+                    end = space;
+                    // Balance the last pair of lines without moving an explicit break.
+                    if (nl-end <= cols && nl-end < (end-first)/2) {
+                        const size_t middle = first + (nl-first)/2;
+                        const size_t left = text.rfind(' ',middle);
+                        const size_t right = text.find(' ',middle);
+                        if (right < end) end = right;
+                        if (left != std::string::npos && left > first && nl-left-1 <= cols &&
+                            end >= middle && middle-left <= end-middle) end = left;
+                    }
+                }
             }
             layout.lines.push_back({first, end});
             layout.longest = std::max(layout.longest, end - first);
@@ -6958,110 +7576,100 @@ void GameApp::drawEventDialog(IRender2D& r, const WorldView& wv) const {
     float lineStep = 13;
     float x = 0, y = 0;
     float nextX = std::floor(width / 2), nextY = 0;
-    const float fade = std::clamp(events_.pageSeconds / 0.22f, 0.0f, 1.0f);
-    const auto alpha = static_cast<uint8_t>(narration ? fade * 255 : 255);
+    const float fade = story ? std::clamp(events_.pageSeconds / 0.22f,0.0f,1.0f) : 1.0f;
+    const auto alpha = static_cast<uint8_t>(narration ? fade*255 : 255);
+    const int size = 1; // Consistent dialog typography across narration and speech bubbles.
     if (narration) {
-        const float panelH = rows * lineStep + 28;
-        const float panelY = std::clamp(std::floor(height / 3) - 12, top, std::max(top, height - panelH - 6));
-        y = panelY + 12;
-        r.drawRect({0, panelY, width, panelH}, {10, 8, 7, static_cast<uint8_t>(fade * 166)});
+        lineStep = 13.0f;
+        const float panelH = rows*lineStep+62;
+        const float panelY = std::clamp(std::floor(height*0.44f-panelH/2),top,std::max(top,height-panelH-6));
+        const float edge = std::floor(width/8);
+        r.drawRect({edge,panelY,width-2*edge,panelH},{18,14,11,uint8_t(fade*240)});
+        for (int i = 0; i < 12; ++i) {
+            const float a = std::floor(edge*i/12), b = std::floor(edge*(i+1)/12);
+            const Color shade{18,14,11,uint8_t(fade*(i+1)*20)};
+            r.drawRect({a,panelY,b-a,panelH},shade);
+            r.drawRect({width-b,panelY,b-a,panelH},shade);
+        }
+        divider(r,nextX,panelY+13,std::floor(width*0.41f),alpha);
+        divider(r,nextX,panelY+panelH-13,std::floor(width*0.41f),alpha);
+        y = panelY+26;
+        nextY = panelY+panelH-28;
     } else {
-        const float bw = std::min(width - 20, std::max(112.0f, 20 + inset + 6.0f * layout.longest));
-        const float head = std::ceil(40 * wv.scale);
-        // Keep a gap between the speaker and either edge of the bubble, even
-        // when four lines fill the page on a compact display.
-        const bool compact = height - top - 10 < 2 * (30 + 14 * nameRows + rows * 13) + head + 16;
-        lineStep = compact ? 10.0f : 13.0f;
-        const bool tight = compact && height - top - 10 < head + 2 * (24 + 11 * nameRows + lineStep * rows) + 4;
-        const float headerStep = tight ? lineStep : (compact ? 11.0f : 14.0f);
-        const float padding = tight ? 18.0f : (compact ? 24.0f : 30.0f);
-        const float bh = padding + std::max(24.0f, headerStep * nameRows + lineStep * rows);
+        const float bw = std::min(maxBubbleW,std::max(112.0f,28+inset+6.0f*layout.longest));
+        const float head = std::ceil(40*wv.scale);
+        const float tabH = nameRows ? 4+10*nameRows : 0;
+        const float pad = std::max(8.0f,tabH-2);
+        lineStep = 13.0f;
+        const float content = std::max(texture ? portraitSide : 0.0f,rows*lineStep);
+        const float bh = pad+content+10;
         Vec2 speaker{};
         const bool found = !isOffscreenCall() &&
             findSpeakerWorldPos(events_.activeSpeakerType, events_.activeSpeakerId, speaker);
-        if (events_.activeSpeakerType == 0 ||
-            (events_.activeSpeakerType == 2 && events_.activeSpeakerId == 283 && prologueBlockActive_))
+        if (story && (events_.activeSpeakerType == 0 ||
+            (events_.activeSpeakerType == 2 && events_.activeSpeakerId == 283 && prologueBlockActive_)))
             speaker = party_[0].pos;
+        if (!story && dialogActorType_ == events_.activeSpeakerType && dialogActorId_ == events_.activeSpeakerId)
+            speaker = dialogAnchor_;
         const float sx = std::round((speaker.x - wv.camX) * wv.scale);
         const float sy = std::round((speaker.y - wv.camY) * wv.scale);
         const bool onScreen = found && sx >= 0 && sx < width && sy >= 0 && sy < height;
-        const float above = sy - head - bh;
-        const float bottom = height - bh - 10;
-        const bool fitsAbove = onScreen && above >= top + 2;
-        const bool tail = fitsAbove && above >= top + 12 && sx >= 27 && sx <= width - 27;
-        const float bx = std::clamp((onScreen ? sx : width / 2) - std::floor(bw / 2),
-                                    10.0f, std::max(10.0f, width - bw - 10));
-        const float by = fitsAbove ? std::max(top, above - 12) : bottom;
-        drawBubbleFrame(r, bx, by, bw, bh, tail, std::clamp(sx - 5, bx + 12, bx + bw - 22));
-        if (texture) {
-            r.drawTexture(texture, {float(piece.x), float(piece.y), float(piece.w), float(piece.h)},
-                          {bx + 8, by + 9, 24, 24}, false, {255,255,255,255});
-            r.drawBorder({bx + 8, by + 9, 24, 24}, 1, {120,96,72,200});
+        const float above = sy - head - bh - 10.0f;
+        const float below = sy + 14.0f;
+        const bool fitsAbove = onScreen && above >= top + 4.0f;
+        const bool fitsBelow = onScreen && !fitsAbove && (below + bh <= height - 8.0f);
+        const bool tail = (fitsAbove || fitsBelow) && sx >= 24.0f && sx <= width - 24.0f;
+        const bool tailOnTop = fitsBelow && !fitsAbove;
+        const float bx = std::clamp((onScreen ? sx : std::floor(width * 0.5f)) - std::floor(bw * 0.5f),
+                                    12.0f, std::max(12.0f, width - bw - 12.0f));
+        const float by = fitsAbove ? above : (fitsBelow ? below : std::clamp(height - bh - 10.0f, top + 4.0f, std::max(top + 4.0f, height - bh - 8.0f)));
+        drawBubbleFrame(r, bx, by, bw, bh, tail, std::clamp(sx - 5.0f, bx + 12.0f, bx + bw - 22.0f), tailOnTop);
+        if (texture && piece.w && piece.h) {
+            const float fit = std::min(portraitSide/piece.w,portraitSide/piece.h);
+            const float pw = std::round(piece.w*fit), ph = std::round(piece.h*fit);
+            const Rect face{bx+10,std::floor(by+(bh-portraitSide)/2),portraitSide,portraitSide};
+            r.drawRect(face,parchment);
+            r.drawTexture(texture,sourceRect(piece),
+                          {face.x+std::floor((face.w-pw)/2),face.y+face.h-ph,pw,ph},false,{255,255,255,255});
+            r.drawBorder(insetRect(face,-1),1,brass);
         }
-        x = bx + 10 + inset;
-        y = by + (compact ? 7 : 9);
-        for (size_t i = 0; i < name.size(); i += cols) {
-            r.drawText(x, y, 1, name.substr(i, cols), {105,48,15,255});
-            y += headerStep;
+        x = bx+10+inset;
+        if (!name.empty()) {
+            const Rect tab{x-3,by-5,10+6.0f*std::min(cols,name.size()),tabH};
+            r.drawRect(tab,{107,62,18,255});
+            r.drawBorder(tab,1,{217,155,38,255});
+            for (size_t i = 0; i < name.size(); i += cols) {
+                layout.run.assign(name,i,cols);
+                r.drawText(tab.x+5,tab.y+3+10*(i/cols),1,layout.run,{255,249,236,255});
+            }
         }
-        nextX = bx + bw - 16;
-        nextY = by + bh - (compact ? 11 : 14);
+        y = std::floor(by+pad+(content-lineStep*rows)/2+2);
+        nextX = bx+bw-11;
+        nextY = by+bh-11;
     }
 
     for (const auto& line : layout.lines) {
         const size_t pos = line.begin;
         if (pos >= visible) break;
         const size_t end = line.end;
-        const float startX = narration ? std::floor((width - 6.0f * (end - pos)) / 2) : x;
+        const float startX = narration ? std::floor((width - 6.0f * size * (end - pos)) / 2) : x;
         for (size_t j = pos; j < std::min(end, visible); ) {
             const bool marked = markedAt(j);
             size_t k = j + 1;
             while (k < std::min(end, visible) && markedAt(k) == marked) ++k;
             const Color ink = narration
                 ? (marked ? Color{255,206,112,alpha} : Color{255,245,218,alpha})
-                : (marked ? Color{140,28,28,255} : Color{48,30,19,255});
-            r.drawText(startX + 6.0f * (j - pos), y, 1, text.substr(j, k - j), ink);
+                : (marked ? Color{142,27,22,255} : paperInk);
+            layout.run.assign(text,j,k-j);
+            r.drawText(startX + 6.0f*size*(j-pos),y,size,layout.run,ink);
             j = k;
         }
         y += lineStep;
     }
     if (visible == text.size()) {
-        if (narration) nextY = y + 1;
-        const Color arrow = narration ? Color{255,222,153,alpha} : Color{120,61,30,255};
+        const Color arrow = narration ? Color{242,194,88,alpha} : bronzeInk;
         for (int row = 0; row < 4; ++row)
             r.drawRect({nextX - 3 + row, nextY + row, 7.0f - 2 * row, 1}, arrow);
-    }
-}
-
-void GameApp::drawStoryDialog(IRender2D& r, const WorldView& wv) const {
-    if (events_.isDbEvent()) {
-        drawEventDialog(r, wv);
-        return;
-    }
-    // Local NPC chat and notifications retain their world-space bubbles.
-    const int maxCols = std::max(20, std::min(42, (vp_.logicalW - 76) / 6));
-    auto lines = wrapDialogLines(events_.dialogText, maxCols, 6);
-
-    if (events_.isCenterNarration) {
-        drawSpeechBubble(r, static_cast<float>(vp_.logicalW) * 0.5f, 28.0f, "", lines,
-                         true, static_cast<float>(vp_.logicalH) - 12.0f, false, -1);
-        return;
-    }
-
-    Vec2 spkWorld{};
-    const bool hasSpkPos = findSpeakerWorldPos(events_.activeSpeakerType, events_.activeSpeakerId, spkWorld);
-    if (hasSpkPos && dialogActorType_ == events_.activeSpeakerType &&
-        dialogActorId_ == events_.activeSpeakerId) spkWorld = dialogAnchor_;
-    const float spkSx = (spkWorld.x - wv.camX) * wv.scale;
-    const float spkSy = (spkWorld.y - wv.camY) * wv.scale;
-    // The bubble frame clamps to the viewport while the camera catches up.
-    const int miniPort = (events_.activePortraitIdx >= 0) ? events_.activePortraitIdx : -1;
-    if (hasSpkPos) {
-        drawSpeechBubble(r, spkSx, spkSy, events_.speaker, lines, true,
-                         static_cast<float>(vp_.logicalH) - 12.0f, true, miniPort);
-    } else {
-        drawSpeechBubble(r, static_cast<float>(vp_.logicalW) * 0.5f, 22.0f, events_.speaker, lines, true,
-                         static_cast<float>(vp_.logicalH) - 12.0f, false, miniPort);
     }
 }
 
@@ -7088,6 +7696,10 @@ void GameApp::activateSystemRow() {
 }
 
 void GameApp::executeSystemMenuAction(int idx) {
+    if(idx==1 && !slotExists(pauseSaveSlot_)) {
+        pauseDetailOpen_=false;
+        return;
+    }
     // Keep the selected slot fixed while confirming a destructive transition.
     if (idx == 7 || (idx <= 1 && slotExists(pauseSaveSlot_))) {
         if (!pauseDetailOpen_) {
@@ -7098,13 +7710,20 @@ void GameApp::executeSystemMenuAction(int idx) {
     }
     pauseDetailOpen_ = false;
     if (idx == 0) {
+        if (!canManualSaveSlot(pauseSaveSlot_)) {
+            eventTipToast_ = "Slot 4 is reserved for Auto-Save";
+            eventTipTimer_ = 2.0f;
+            playSfxById(2);
+            return;
+        }
         bool ok = saveSlot(pauseSaveSlot_);
         eventTipToast_ = legacyExportFailed_ ? "Saved locally. Legacy export failed" : ok ? ("Saved Slot " + std::to_string(pauseSaveSlot_ + 1)) : "Save failed";
         eventTipTimer_ = 2.0f;
         playSfxById(ok && !legacyExportFailed_ ? 1 : 2);
     } else if (idx == 1) {
         bool ok = loadSlot(pauseSaveSlot_);
-        eventTipToast_ = ok ? ("Loaded Slot " + std::to_string(pauseSaveSlot_ + 1)) : ("Load failed: Slot " + std::to_string(pauseSaveSlot_ + 1));
+        const std::string slotLabel = (pauseSaveSlot_ == kAutoSaveSlot) ? "AUTO" : ("Slot " + std::to_string(pauseSaveSlot_ + 1));
+        eventTipToast_ = ok ? ("Loaded " + slotLabel) : ("Load failed: " + slotLabel);
         eventTipTimer_ = 2.0f;
         playSfxById(ok ? 1 : 2);
     } else if (idx == 2) {
@@ -7167,60 +7786,70 @@ std::string pauseLabel(const std::string& text, size_t limit) {
     return text.substr(0, end) + "...";
 }
 
-inline PauseUiRect pauseCloseBtn() { return {0, 140, 42, 40}; }
-inline PauseUiRect pauseTabHitRect(int t) {
-    return {static_cast<float>(t) * 80.0f, 260.0f, 80.0f, 60.0f};
+inline PauseUiRect pauseFooterBackRect() { return {406.0f, 300.0f, 66.0f, 18.0f}; }
+inline PauseUiRect pauseCharSwitchRect(int tab, bool next) {
+    if (tab == 1) return {next ? 312.0f : 152.0f, 36.0f, 16.0f, 16.0f};
+    if (tab == 2) return {next ? 332.0f : 314.0f, 34.0f, 16.0f, 14.0f};
+    return {next ? 154.0f : 16.0f, 129.0f, 16.0f, 16.0f};
 }
-inline PauseUiRect pausePartyTabRect(int i) {
-    static const float kTabY[3] = {32.0f, 102.0f, 172.0f};
-    return {396.0f, kTabY[i], 67.0f, 70.0f};
+inline PauseUiRect pauseTabHitRect(int t) {
+    return {8.0f + t * 57.0f, 3.0f, 55.0f, 24.0f};
 }
 inline PauseUiRect pauseStatRowRect(int s) {
-    return {316.0f, 160.0f + static_cast<float>(s) * 17.0f, 79.0f, 16.0f};
+    return {194.0f, 56.0f + s * 22.0f, 266.0f, 20.0f};
 }
 inline PauseUiRect pauseStatPlusRect(int s) {
-    return {378.0f, 160.0f + static_cast<float>(s) * 17.0f, 16.0f, 16.0f};
+    return {440.0f, pauseStatRowRect(s).y + 2.0f, 16.0f, 16.0f};
 }
 inline PauseUiRect pauseEquipSlotRect(int s) {
-    return {54.0f + static_cast<float>(s % 2) * 112.0f, 49.0f + static_cast<float>(s / 2) * 37.0f, 37.0f, 34.0f};
+    switch (s) {
+        case 0: return {10.0f, 33.0f, 132.0f, 31.0f};
+        case 4: return {10.0f, 67.0f, 132.0f, 31.0f};
+        case 1: return {10.0f, 101.0f, 132.0f, 31.0f};
+        case 5: return {10.0f, 135.0f, 132.0f, 31.0f};
+        case 6: return {338.0f, 33.0f, 132.0f, 31.0f};
+        case 7: return {338.0f, 67.0f, 132.0f, 31.0f};
+        case 2: return {338.0f, 101.0f, 132.0f, 31.0f};
+        default: return {338.0f, 135.0f, 132.0f, 31.0f};
+    }
 }
-inline PauseUiRect pauseBagPageRect(int page) {
-    return {213.0f + page * 32.0f, 25, page == Inventory::kBagPages - 1 ? 54.0f : 30.0f, 20};
-}
+inline PauseUiRect pauseBagPageRect(int page) { return {18.0f + page * 68.0f, 177.0f, 64.0f, 20.0f}; }
 inline bool pauseShowUse(uint16_t id) { return id && id != 34 && id != 35; }
-inline PauseUiRect pauseBagCellRect(int local0to15) {
-    return {222.0f + static_cast<float>(local0to15 % 4) * 40.0f,
-            49.0f + static_cast<float>(local0to15 / 4) * 36.0f,
-            37.0f, 33.0f};
+inline PauseUiRect pauseBagCellRect(int cell) {
+    return {18.0f + (cell % bagColumns) * 56.0f, 203.0f + (cell / bagColumns) * 42.0f, 52.0f, 38.0f};
 }
+inline PauseUiRect equipUseRect() { return {304.0f, 299.0f, 64.0f, 20.0f}; }
+inline PauseUiRect equipDropRect() { return {370.0f, 299.0f, 34.0f, 20.0f}; }
 inline PauseUiRect pauseSkillSlotRect(int pane0or1, int i0to7) {
-    const float baseX = (pane0or1 == 0) ? 185.0f : 298.0f;
-    return {baseX + static_cast<float>(i0to7 % 2) * 50.0f,
-            56.0f + static_cast<float>(i0to7 / 2) * 34.0f,
-            45.0f, 32.0f};
+    return {16.0f + i0to7 * 56.0f, pane0or1 == 0 ? 50.0f : 140.0f, 53.0f, pane0or1 == 0 ? 64.0f : 60.0f};
 }
+inline PauseUiRect pauseSkillLearnRect() { return {362.0f, 266.0f, 98.0f, 20.0f}; }
+inline PauseUiRect pauseSkillBindBtnRect() { return {276.0f, 266.0f, 80.0f, 20.0f}; }
+inline PauseUiRect pauseShortcutPageRect() { return {18.0f, 232.0f, 64.0f, 48.0f}; }
 inline PauseUiRect pauseSkillActionRect(int action) {
-    if (action == 6) return {54, 214, 92, 30};
-    return {188.0f + action * 33.0f, 214, 32, 30};
+    return {90.0f + std::clamp(action, 0, 5) * 52.0f, 232.0f, 48.0f, 48.0f};
 }
-inline PauseUiRect pauseShortcutPageRect() { return {149, 214, 36, 30}; }
-inline PauseUiRect pausePartyRow(int i) { return {198, 32.0f + i * 64.0f, 196, 58}; }
-inline PauseUiRect pausePartyAi(int i) { return {246, pausePartyRow(i).y + 39, 86, 18}; }
+inline PauseUiRect pauseSkillBindCancelRect() { return {406.0f, 232.0f, 56.0f, 48.0f}; }
+inline PauseUiRect pausePartyRow(int i) { return {10.0f, 34.0f + i * 86.0f, 258.0f, 80.0f}; }
+inline PauseUiRect pausePartyAiPill(int i, int mode0to3) {
+    return {60.0f + mode0to3 * 49.0f, pausePartyRow(i).y + 58.0f, 46.0f, 16.0f};
+}
 inline PauseUiRect reserveCell(int index) {
-    // Up/down traverses each column. Left/right still switches the target slot.
-    return {65.0f + (index / 5) * 104.0f, 62.0f + (index % 5) * 32.0f, 100, 29};
+    return {48.0f + (index % 3) * 128.0f, 74.0f + (index / 3) * 34.0f, 122.0f, 30.0f};
 }
-constexpr PauseUiRect pauseReserveRow{56, 226, 338, 24};
+constexpr PauseUiRect pauseReserveRow{286.0f, 212.0f, 174.0f, 70.0f};
+constexpr PauseUiRect questDetailOk{352.0f, 258.0f, 72.0f, 24.0f};
 constexpr int kPauseQuestRows = 5;
 inline int pauseQuestFirst(int cursor) { return std::max(0, cursor - kPauseQuestRows + 1); }
-inline PauseUiRect pauseQuestRow(int row) { return {64, 55.0f + row * 38.0f, 321, 31}; }
-constexpr PauseUiRect systemBack{164, 221, 122, 26};
-inline PauseUiRect pauseSysRowRect(int s) {
-    return {76, 52.0f + s * 43.0f, 302, 31};
+inline PauseUiRect pauseQuestRow(int row) { return {18.0f, 68.0f + row * 43.0f, 444.0f, 38.0f}; }
+constexpr PauseUiRect systemBack{179.0f, 252.0f, 122.0f, 26.0f};
+inline PauseUiRect pauseSysRowRect(int s,bool root=false) {
+    if(root) return {24.0f, 52.0f + s * 56.0f, 244.0f, 48.0f};
+    return {86.0f, 64.0f + s * 46.0f, 308.0f, 36.0f};
 }
 inline PauseUiRect pauseSlotArrow(int row, int direction) {
-    const auto rect = pauseSysRowRect(row);
-    return {direction < 0 ? 319.0f : 349.0f, rect.y + 2, 27, 27};
+    const auto rect = pauseSysRowRect(row, false);
+    return {direction < 0 ? rect.x + rect.w - 64.0f : rect.x + rect.w - 32.0f, rect.y + 4.0f, 28.0f, 28.0f};
 }
 } // namespace
 
@@ -7247,7 +7876,6 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
     const TextureHandle tUi1 = getSheetTex(r, sprites_.ui1Sheet());
     const TextureHandle tUi2 = getSheetTex(r, sprites_.ui2Sheet());
     const TextureHandle tSkill = getSheetTex(r, sprites_.skillIcons());
-    const float pulse = 0.5f + 0.5f * std::sin(animTime_ * 4.0f);
     // Shared inset, focus and button treatment, drawn at the final pixel size.
     auto panel = [&](Rect box, bool focus = false) {
         const Color edge = focus ? kInkGold : Color{164,121,76,255};
@@ -7277,96 +7905,76 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
     };
     const int ci = (menuCharIdx_ >= 0 && menuCharIdx_ < 3 && partyPresent_[menuCharIdx_]) ? menuCharIdx_ : activePartyIdx_;
     const Entity& m = party_[ci];
+    int partyCount = 0;
+    for (int i = 0; i < 3; ++i) if (partyPresent_[i]) ++partyCount;
 
-    auto drawPartyTab = [&](int idx, bool active) {
-        const PauseUiRect tr = pausePartyTabRect(idx);
-        if (tUi1) {
-            r.drawTexture(tUi1, {314.0f, 2.0f, 67.0f, 85.0f}, RP(tr), false,
-                          active ? Color{255, 255, 255, 255} : Color{175, 165, 150, 220});
-        }
-        if (partyPresent_[idx]) {
-            const RgbaImage* psheet = nullptr;
-            PngiRecord prect{};
-            if (sprites_.getMiniPortraitSlice(party_[idx].portraitIdx, psheet, prect) && psheet) {
-                TextureHandle pt = getSheetTex(r, *psheet);
-                if (pt) {
-                    const bool alive = (party_[idx].alive && party_[idx].hp > 0);
-                    r.drawTexture(pt, {static_cast<float>(prect.x), static_cast<float>(prect.y),
-                                       static_cast<float>(prect.w), static_cast<float>(prect.h)},
-                                  R(tr.x + 15.0f, tr.y + 14.0f, 40.0f, 42.0f), false,
-                                  !alive ? Color{120, 90, 90, 190}
-                                         : (active ? Color{255, 255, 255, 255} : Color{160, 155, 145, 210}));
-                }
+    // Full 480x320 forged-iron backdrop (legacy parchment paper sprite, side paper tabs, and left X removed)
+    r.drawRect({0.0f, 0.0f, static_cast<float>(vp_.logicalW), static_cast<float>(vp_.logicalH)}, {8, 6, 5, 194});
+
+    ironPanel(r,R(0,0,480,27),false);
+    static const char* tabs[] = {"STATUS","EQUIP","SKILL","PARTY","QUEST","SYSTEM"};
+    for (int i=0;i<6;++i) {
+        Rect b=RP(pauseTabHitRect(i));
+        const bool active=i==pauseTab_;
+        const float lift=active ? 1 : 5*uiScale;
+        b.y+=lift;
+        b.h-=lift;
+        if (active) {
+            r.drawRect(b,{217,155,38,255});
+            for (int j=0;j<6;++j)
+                r.drawRect({b.x,b.y+b.h*j/6,b.w,b.h/6+0.5f},
+                           {uint8_t(242-5*j),uint8_t(194-8*j),uint8_t(88-10*j),255});
+            r.drawBorder(b,1,{248,226,176,255});
+            for (int j=-2;j<=2;++j) {
+                float half=float(2-std::abs(j));
+                r.drawRect({b.x+b.w/2-half,b.y+3+j,2*half+1,1},bronzeInk);
             }
-        }
-    };
-
-    for (int i = 0; i < 3; ++i) {
-        if (i != ci) drawPartyTab(i, false);
+        } else ironPanel(r,b,false);
+        centerLabel(r,{b.x,b.y+(active?4:0),b.w,b.h-(active?4:0)},tabs[i],active?Color{20,17,15,255}:warmText);
     }
+    std::string headerPill;
+    bool showGoldIcon = false;
+    if (pauseTab_ == 2) headerPill = "SP " + std::to_string(m.skillPoints);
+    else if (pauseTab_ == 3) headerPill = "RESERVE " + std::to_string(mercenaries_.occupiedCount()) + "/15";
+    else if (pauseTab_ == 4) headerPill = pauseDetailOpen_ ? "DETAIL VIEW" : (pauseQuestShowCompleted_ ? "DONE " + std::to_string(quests_.completed.size()) : "ACTIVE " + std::to_string(quests_.active.size()));
+    else if (pauseTab_ == 5) headerPill = pauseSaveSlot_ == kAutoSaveSlot ? "SLOT AUTO" : "SLOT S" + std::to_string(pauseSaveSlot_ + 1);
+    else { headerPill = "  " + std::to_string(inventory_.gold) + " G"; showGoldIcon = true; }
+    keycap(r,R(356,4,116,19),headerPill);
+    if (showGoldIcon && tUi1) r.drawTexture(tUi1,sourceRect(carnia::pile),R(362,8,17,11),false,{255,255,255,255});
 
-    if (tUi1) {
-        r.drawTexture(tUi1, {2.0f, 153.0f, 385.0f, 240.0f}, R(40.0f, 20.0f, 385.0f, 240.0f), false, {255, 255, 255, 255});
-    } else {
-        r.drawRect(R(40.0f, 20.0f, 385.0f, 240.0f), {33, 28, 24, 245});
-        r.drawBorder(R(40.0f, 20.0f, 385.0f, 240.0f), 2.0f, kInkGold);
-    }
-
-    drawPartyTab(ci, true);
-    // Resume on the left edge, clear of the character strip.
-    if (tUi2) r.drawTexture(tUi2, {325.0f, 153.0f, 42.0f, 40.0f}, RP(pauseCloseBtn()), false, {255, 255, 255, 255});
-
-    // Back both translucent halves with a continuous dark strip.
-    r.drawRect(R(0, 260, 480, 60), {15, 12, 11, 232});
-    if (tUi1) {
-        r.drawTexture(tUi1, {2.0f, 51.0f, 240.0f, 62.0f}, R(0.0f, 260.0f, 240.0f, 60.0f), false, {255, 255, 255, 255});
-        r.drawTexture(tUi1, {2.0f, 51.0f, 240.0f, 62.0f}, R(240.0f, 260.0f, 240.0f, 60.0f), true, {255, 255, 255, 255});
-    } else {
-        r.drawRect(R(0.0f, 260.0f, 480.0f, 60.0f), {24, 20, 17, 245});
-    }
-    static const Rect kTabSrc[6] = {
-        {246.0f, 96.0f, 48.0f, 20.0f},
-        {297.0f, 96.0f, 39.0f, 20.0f},
-        {339.0f, 96.0f, 37.0f, 20.0f},
-        {246.0f, 119.0f, 43.0f, 20.0f},
-        {292.0f, 119.0f, 42.0f, 20.0f},
-        {337.0f, 119.0f, 54.0f, 20.0f},
-    };
-    static const char* kTabNames[6] = {"STATUS", "EQUIP", "SKILL", "PARTY", "QUEST", "SYSTEM"};
-    for (int t = 0; t < 6; ++t) {
-        const bool sel = (t == pauseTab_);
-        const PauseUiRect thr = pauseTabHitRect(t);
-        const float bx = thr.x + std::floor((thr.w - kTabSrc[t].w) * 0.5f);
-        if (sel && tUi1) {
-            const Rect tab = RP(thr);
-            const float diameter = (53.0f + pulse * 3.0f) * uiScale;
-            r.drawTextureRotated(tUi1, {245, 2, 66, 66}, tab.x + tab.w * 0.5f,
-                                 tab.y + tab.h * 0.5f, diameter, diameter,
-                                 animTime_ * 0.48f, {255, 255, 255, 225}, true);
-        }
-        if (tUi1) {
-            r.drawTexture(tUi1, kTabSrc[t], R(bx, 278.0f, kTabSrc[t].w, kTabSrc[t].h), false,
-                          Color{255, 255, 255, 255});
-        } else {
-            r.drawText(ox + bx * uiScale, oy + 282.0f * uiScale, 1, kTabNames[t],
-                       sel ? kInkGold : kInkLight);
-        }
-    }
-
-    auto drawGauge = [&](float gx, float gy, float w, float frac, float srcY) {
-        frac = std::clamp(frac, 0.0f, 1.0f);
-        if (tUi1) {
-            r.drawTexture(tUi1, {2.0f, 499.0f, 185.0f, 6.0f}, R(gx, gy, w, 6.0f), false, {255, 255, 255, 255});
-            if (frac > 0.0f) {
-                r.drawTexture(tUi1, {250.0f, srcY, 183.0f * frac, 4.0f}, R(gx + 1.0f, gy + 1.0f, (w - 2.0f) * frac, 4.0f),
-                              false, {255, 255, 255, 255});
+    // Full-width 480x22 footer rail with clickable Resume / Back button
+    r.drawRect(R(0,298,480,22),{20,17,15,250});
+    r.drawRect(R(0,298,480,1),brass);
+    const bool subOpen = (pauseTab_ == 2 && pauseSkillAction_ >= 0) || pauseMercPickerOpen_ ||
+                         (pauseTab_ == 4 && pauseDetailOpen_) || (pauseTab_ == 5 && (pauseDetailOpen_ || systemPage_ != SystemPage::Root));
+    keycap(r,RP(pauseFooterBackRect()),
+           vp_.showControllerHints ? (subOpen ? "[B] Back" : "[B] Resume") : (subOpen ? "Back" : "Resume"));
+    if (pauseTab_ != 1) {
+        if (vp_.showControllerHints) {
+            keycap(r,R(10,300,36,18),"L/R");
+            r.drawText(ox+50*uiScale,oy+305*uiScale,1,pauseTab_==2 && pauseSkillAction_>=0 ? "Page" : "Tab",warmText);
+            keycap(r,R(92,300,22,18),"A");
+            r.drawText(ox+118*uiScale,oy+305*uiScale,1,
+                pauseTab_==0?"Spend +1":
+                pauseTab_==2?(pauseSkillAction_>=0?"Bind":"Learn/Up"):
+                pauseTab_==3?"Lead":
+                pauseTab_==4?(pauseDetailOpen_?"Close":"Detail"):"Select",warmText);
+            if (pauseTab_ == 2) {
+                keycap(r,R(196,300,22,18),"X");
+                r.drawText(ox+222*uiScale,oy+305*uiScale,1,pauseSkillAction_>=0?"Cancel":"Bind Slot",warmText);
+            } else if (pauseTab_ == 3) {
+                keycap(r,R(170,300,22,18),"Y");
+                r.drawText(ox+196*uiScale,oy+305*uiScale,1,"Reserve",warmText);
             }
         } else {
-            r.drawRect(R(gx, gy, w, 6.0f), {20, 17, 15, 255});
-            r.drawRect(R(gx + 1.0f, gy + 1.0f, (w - 2.0f) * frac, 4.0f), kInkGold);
+            const char* hint = pauseTab_==0?"Tap + to spend stat point":
+                               pauseTab_==2?(pauseSkillAction_>=0?"Tap slot to bind skill":"Tap skill to inspect"):
+                               pauseTab_==3?"Tap card to switch leader":
+                               pauseTab_==4?(pauseDetailOpen_?"Tap Close to return":"Tap quest for details"):
+                               "Tap option to select";
+            r.drawText(ox+12*uiScale,oy+305*uiScale,1,hint,warmText);
         }
-    };
-
+    }
     auto drawItemIcon = [&](uint16_t itemId, float dx, float dy, float sz) {
         drawItemIconScaled(r, itemId, R(dx, dy, sz, sz));
     };
@@ -7374,37 +7982,30 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
     auto textAt = [&](float x, float y, const std::string& text, Color ink, int scale = 1) {
         r.drawText(ox + x * uiScale, oy + y * uiScale, scale, text, ink);
     };
-    // Full portraits use a PORTRAITBASE sheet/piece pair, not the UI3 icon number.
-    auto drawPortrait = [&](int index, PauseUiRect area) {
-        const Entity& who = party_[index];
-        const bool hero = index == 0 && who.refId == 0;
-        const auto spec = db_.portraitSpecForChar(hero ? 0 : 2, who.refId);
-        const RgbaImage* sheet = nullptr;
-        PngiRecord piece{};
-        if ((!hero && !who.refId) || !spec.valid ||
-            !sprites_.getPortraitPiece(spec.sheetIdx, spec.basePieceIdx, sheet, piece)) return false;
-        const auto tex = getSheetTex(r, *sheet);
-        if (!tex) return false;
-        const float fit = std::min(area.w / piece.w, area.h / piece.h);
-        const float w = piece.w * fit, h = piece.h * fit;
-        r.drawTexture(tex, {float(piece.x), float(piece.y), float(piece.w), float(piece.h)},
-                      R(area.x + (area.w - w) * 0.5f, area.y + area.h - h, w, h),
-                      false, {255, 255, 255, 255});
-        return true;
-    };
+    auto vial=[&](Rect box,const char* label,uint32_t v,uint32_t cap,Color base,Color hi) {
+            r.drawRect(box,{18,14,11,255});
+            float w=(box.w-2)*std::min(1.f,float(v)/std::max(1u,cap));
+            if(w>0) {
+                r.drawRect({box.x+1,box.y+1,w,box.h-2},base);
+                r.drawRect({box.x+1,box.y+1,w,box.h/2},hi);
+                r.drawRect({box.x+1,box.y+1,w,1},{255,255,255,100});
+            }
+            r.drawBorder(box,1,brass);
+            centerLabel(r,box,std::string(label)+" "+std::to_string(v)+"/"+std::to_string(cap),warmText);
+        };
     auto drawHeroPreview = [&](float cx, float cy) {
+        ironPanel(r,R(cx-32,cy-69,64,78),false);
         CachedSprite cs = getPartySprite(r, ci, 0, 0, static_cast<uint32_t>(animTime_ * 4.0f));
         if (cs.tex && cs.w > 0 && cs.h > 0) {
             // Ground the preview with the same shadow as SELECTCLASS_DrawGRP.
             const auto shadow = getSheetTex(r, sprites_.shadowSprite());
             if (shadow) r.drawTexture(shadow, {0, 0, 16, 12}, R(cx - 10, cy - 8, 20, 14),
                                       false, {255, 255, 255, 135});
-            const float fit = std::min((pauseTab_ == 1 ? 62.0f : 78.0f) / cs.w, 80.0f / cs.h);
-            const float pixels = fit * uiScale;
-            const float previewScale = (pixels >= 1 ? std::floor(pixels) : pixels) / uiScale;
-            const float left = pauseTab_ == 1 ? 97.0f : 56.0f;
-            const float right = pauseTab_ == 1 ? 159.0f : 154.0f;
-            const float x = std::clamp(cx - cs.ax * previewScale, left, std::max(left, right - cs.w * previewScale));
+            // Fit both sides independently. Weapon reach changes scale, never the body axis.
+            const float reach=std::max({1.0f,float(cs.ax),float(cs.w)-cs.ax});
+            const float pixels=uiScale*std::min(31.0f/reach,66.0f/cs.h);
+            const float previewScale=(pixels>=1 ? std::floor(pixels) : pixels)/uiScale;
+            const float x=cx-cs.ax*previewScale;
             r.drawTexture(cs.tex, {0.0f, 0.0f, static_cast<float>(cs.w), static_cast<float>(cs.h)},
                           {std::round(ox + x * uiScale), std::round(oy + (cy - cs.ay * previewScale) * uiScale),
                            std::round(cs.w * previewScale * uiScale), std::round(cs.h * previewScale * uiScale)}, false, {255, 255, 255, 255});
@@ -7412,30 +8013,31 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
     };
 
     if (pauseTab_ == 0) {
-        // TouchUIView_DrawStatus 0xc7d18. Keep the portrait clear of the values.
-        if (!drawPortrait(ci, {45, 42, 115, 177})) drawHeroPreview(104, 176);
-        panel(R(48, 219, 110, 30));
-        panel(R(160, 33, 238, 40));
-        textAt(53, 223, "DMG " + std::to_string(m.stats.minPhysDmg) + "-" + std::to_string(m.stats.physDmg), kInkLight);
-        textAt(53, 236, "GOLD " + std::to_string(inventory_.gold), kInkGold);
-        const int nameScale = uiScale < 1 ? 1 : 2;
-        textAt(168, 38, pauseLabel(m.name, int(220 * uiScale / (6 * nameScale))), kInkLight, nameScale);
-        textAt(168, 59, "Lv." + std::to_string(m.level) + " " + pauseLabel(db_.className(m.classId), 16), kInkGold);
-        auto vital = [&](const char* label, int y, uint32_t value, uint32_t maximum, float srcY) {
-            const float fraction = std::clamp(float(value) / std::max(1u, maximum), 0.0f, 1.0f);
-            const int font = uiScale >= 1 ? 2 : 1;
-            textAt(162, y - 7, label, kInkDark, font);
-            const auto amount = std::to_string(value) + "/" + std::to_string(maximum);
-            const int valueScale = uiScale >= 1 && amount.size() * 12 <= 125 * uiScale ? 2 : 1;
-            r.drawText(std::round(ox + 280 * uiScale - 3 * valueScale * amount.size()),
-                       std::round(oy + (y - 2) * uiScale - 8 * valueScale), valueScale, amount, kInkDark);
-            drawGauge(202, y, 162, fraction, srcY);
-            textAt(372, y - 1, std::to_string(static_cast<int>(fraction * 100)) + "%", kInkDark);
-        };
-        vital("HP", 93, std::max(0, m.hp), m.stats.maxHp, 506);
-        vital("MP", 117, std::max(0, m.mp), m.stats.maxMp, 499);
-        vital("EXP", 141, m.exp, nextExpForLevel(m.level, &db_), 492);
+        ironPanel(r,R(10,34,166,258));
+        drawHeroPreview(93,120);
+        if (partyCount > 1) {
+            keycap(r,RP(pauseCharSwitchRect(0,false)),"<");
+            keycap(r,RP(pauseCharSwitchRect(0,true)),">");
+        }
+        centerLabel(r,R(32,129,122,16),m.name,brightGold);
+        centerLabel(r,R(18,145,150,14),"Lv."+std::to_string(m.level)+" "+db_.className(m.classId),warmText);
+        r.drawRect(R(18,162,150,1),brass);
+        vial(R(18,168,150,16),"HP",std::max(0,m.hp),m.stats.maxHp,{127,29,29,255},{185,28,28,255});
+        vial(R(18,188,150,16),"MP",std::max(0,m.mp),m.stats.maxMp,{30,58,138,255},{37,99,235,255});
+        vial(R(18,208,150,16),"EXP",m.exp,std::max(1u,nextExpForLevel(m.level,&db_)),{122,76,11,255},{217,155,38,255});
+        // Two side-by-side inset boxes: STAT PTS | SKILL PTS
+        r.drawRect(R(18,232,72,50),{20,17,15,255});
+        r.drawBorder(R(18,232,72,50),1,brass);
+        centerLabel(r,R(18,236,72,16),"STAT PTS",warmText);
+        centerLabel(r,R(18,254,72,22),std::to_string(m.statPoints),brightGold);
+        r.drawRect(R(96,232,72,50),{20,17,15,255});
+        r.drawBorder(R(96,232,72,50),1,brass);
+        centerLabel(r,R(96,236,72,16),"SKILL PTS",warmText);
+        centerLabel(r,R(96,254,72,22),std::to_string(m.skillPoints),brightGold);
 
+        ironPanel(r,R(184,34,286,144),true);
+        textAt(196,40,"Core Attributes",brightGold);
+        badge(r,R(380,38,82,15),std::to_string(m.statPoints)+" Pts Free");
         static const char* kStatNames[5] = {"STR", "DEX", "VIT", "INT", "MEN"};
         const BaseStats& ep = (m.stats.effectivePrimary.str > 0 || m.stats.effectivePrimary.vit > 0)
             ? m.stats.effectivePrimary
@@ -7444,39 +8046,38 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                         m.baseStats.men + m.bonusStats.men, m.baseStats.luk + m.bonusStats.luk};
         const int statVals[5] = {ep.str, ep.dex, ep.vit, ep.intel, ep.men};
         const int bases[5] = {m.baseStats.str, m.baseStats.dex, m.baseStats.vit, m.baseStats.intel, m.baseStats.men};
-        panel(R(160, 151, 238, 99));
-        r.drawRect(R(312,155,1,90), {142,100,59,255});
-        auto metric = [&](int col, int row, const std::string& label, int value, bool percent = false) {
-            const float x = col ? 236 : 168;
-            textAt(x, 164 + row * 17, label, kInkGold);
-            const auto number = std::to_string(value) + (percent ? "%" : "");
-            const float start = x + (col ? 35 : 25);
-            const float room = (col ? 309 : 233) - start;
-            const int font = uiScale >= 1 && number.size() * 12 <= room * uiScale ? 2 : 1;
-            textAt(start, (font == 2 ? 160 : 164) + row * 17, number, kInkLight, font);
-        };
-        metric(0, 0, "ATK", m.stats.physDmg);
-        metric(0, 1, "CRT", m.stats.critPct, true);
-        metric(0, 2, "DEF", m.stats.physDef);
-        metric(0, 3, "EVD", m.stats.evadePct, true);
-        metric(1, 0, "M.DMG", m.stats.magDmg);
-        metric(1, 1, "M.CRT", m.stats.magCritPct, true);
-        metric(1, 2, "M.DEF", m.stats.magDef);
-        metric(1, 3, "HIT", m.stats.hitPermille / 10, true);
-        textAt(168, 232, "PTS " + std::to_string(m.statPoints) + "   SP " + std::to_string(m.skillPoints), kInkGold);
-        for (int s = 0; s < 5; ++s) {
-            const auto sr = pauseStatRowRect(s);
-            if (s == pauseCursor_) drawSelection(RP(sr));
-            const int bonus = statVals[s] - bases[s];
-            auto value = std::to_string(bases[s]) + (bonus >= 0 ? "+" : "") + std::to_string(bonus);
-            const int limit = int((m.statPoints > 0 ? 56 : 72) * uiScale / 6);
-            if (int(value.size()) + 4 > limit) value = std::to_string(statVals[s]);
-            textAt(sr.x + 5, sr.y + 4, std::string(kStatNames[s]) + " " + value, kInkLight);
-            if (m.statPoints > 0) {
-                const auto pr = pauseStatPlusRect(s);
-                drawButton(RP(pr));
-                textAt(pr.x + 5, pr.y + 4, "+", kInkGold);
+        for(int i=0;i<5;++i) {
+            auto row=pauseStatRowRect(i);
+            bool active=i==pauseCursor_;
+            ironInset(r,RP(row),active);
+            textAt(row.x+8,row.y+6,kStatNames[i],brightGold);
+            textAt(row.x+56,row.y+6,"Base "+std::to_string(bases[i]),mutedText);
+            int bonus=statVals[i]-bases[i];
+            textAt(row.x+124,row.y+6,(bonus>=0?"+":"")+std::to_string(bonus),bonus>=0?positiveInk:dangerInk);
+            textAt(row.x+204,row.y+6,std::to_string(statVals[i]),warmText);
+            if(m.statPoints>0) {
+                auto plus=RP(pauseStatPlusRect(i));
+                r.drawRect(plus,brightGold);
+                centerLabel(r,plus,"+",paperInk);
             }
+        }
+
+        ironPanel(r,R(184,184,286,108));
+        centerLabel(r,R(186,187,282,14),"Combat Statistics",brightGold);
+        r.drawRect(R(192,201,270,1),brass);
+        auto pct=[](int n){return std::to_string(n/10)+"."+std::to_string(std::abs(n%10))+"%";};
+        const char* metrics[]={"ATK","DMG","M.DMG","DEF","M.DEF","HIT","CRT","M.CRT","EVD","M.EVD"};
+        const auto& st=m.stats;
+        const std::string vals[]={std::to_string(st.physDmg),std::to_string(st.minPhysDmg)+"-"+std::to_string(st.physDmg),
+            std::to_string(st.magDmg),std::to_string(st.physDef),std::to_string(st.magDef),std::to_string(st.hitPermille/10)+"%",
+            pct(int(st.critPct*10.f)),pct(int(st.magCritPct*10.f)),pct(int(st.evadePct*10.f)),pct(int(st.evadePct*5.f))};
+        for(int i=0;i<10;++i) {
+            const int c = i % 5, rw = i / 5;
+            const Rect cell = R(192.0f + c * 54.0f, 204.0f + rw * 40.0f, 50.0f, 36.0f);
+            r.drawRect(cell,{20,17,15,255});
+            r.drawBorder(cell,1,brass);
+            centerLabel(r,R(192.0f+c*54.0f,208.0f+rw*40.0f,50.0f,13.0f),metrics[i],brightGold);
+            centerLabel(r,R(192.0f+c*54.0f,222.0f+rw*40.0f,50.0f,15.0f),vals[i],warmText);
         }
     } else if (pauseTab_ == 1) {
         if (dropCount_ > 0) {
@@ -7496,16 +8097,23 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             label(189, 133, std::to_string(dropCount_) + " / " + std::to_string(item.count));
             drawButton(RP(dropCancel));
             drawButton(RP(dropConfirm), true);
-            label(99, 184, "B: CANCEL");
-            label(258, 184, "A: DROP");
+            label(99, 184, vp_.showControllerHints ? "B: CANCEL" : "CANCEL");
+            label(258, 184, vp_.showControllerHints ? "A: DROP" : "DROP");
             return;
         }
-        // The two columns flank the equipped character, with a separate inventory grid.
-        panel(R(53, 31, 150, 17));
-        const auto heading = m.name + " Lv." + std::to_string(m.level) + " " + db_.className(m.classId);
-        textAt(58, 35, pauseLabel(heading, int(140 * uiScale / 6)), kInkGold);
-        panel(R(96, 49, 65, 145));
-        if (tUi1) r.drawTexture(tUi1, {390, 153, 47, 231}, R(206, 27, 11, 168), false, {255,255,255,200});
+        ironPanel(r,R(148,33,184,133));
+        if (partyCount > 1) {
+            keycap(r,RP(pauseCharSwitchRect(1,false)),"<");
+            keycap(r,RP(pauseCharSwitchRect(1,true)),">");
+        }
+        centerLabel(r,R(168,36,144,15),m.name,brightGold);
+        centerLabel(r,R(152,50,176,12),"Lv."+std::to_string(m.level)+" "+db_.className(m.classId),warmText);
+        drawHeroPreview(240,136);
+        const int bagPage = pauseDetailOpen_ ? std::clamp(pauseCursor_ / Inventory::kBagPageSize, 0, Inventory::kBagPages - 1) : std::clamp(pauseBagPage_, 0, Inventory::kBagPages - 1);
+        const bool questPage = bagPage == Inventory::kBagPages - 1;
+        const int capacity = questPage ? Inventory::kQuestSlots : Inventory::kNormalSlots;
+        const int used = inventory_.usedSlots(questPage);
+        centerLabel(r,R(150,148,180,15),"DEF "+std::to_string(m.stats.physDef)+" | MDF "+std::to_string(m.stats.magDef)+" | "+std::to_string(used)+"/"+std::to_string(capacity),warmText);
         static const Rect kEquipBg[8] = {
             {394.0f, 2.0f, 32.0f, 32.0f}, {429.0f, 2.0f, 32.0f, 32.0f},
             {394.0f, 37.0f, 32.0f, 32.0f}, {429.0f, 37.0f, 32.0f, 32.0f},
@@ -7515,31 +8123,26 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
         for (int s = 0; s < 8; ++s) {
             const PauseUiRect er = pauseEquipSlotRect(s);
             const bool sel = (!pauseDetailOpen_ && s == pauseCursor_);
-            if (tUi1) {
-                r.drawTexture(tUi1, sel ? Rect{464.0f, 2.0f, 37.0f, 34.0f} : Rect{101.0f, 2.0f, 37.0f, 34.0f},
-                              RP(er), false, {255, 255, 255, 255});
-            }
-            uint16_t eid = inventory_.equipped[ci][s];
-            if (eid > 0) drawItemIcon(eid, er.x + 4.0f, er.y + 3.0f, 28.0f);
-            else if (tUi1) r.drawTexture(tUi1, kEquipBg[s], R(er.x + 3.0f, er.y + 2.0f, 30.0f, 30.0f), false, {200, 190, 175, 190});
-            if (sel && tUi1) r.drawTexture(tUi1, {464.0f, 39.0f, 43.0f, 40.0f}, R(er.x - 3.0f, er.y - 3.0f, 43.0f, 40.0f), false, {255, 255, 255, 255});
+            ironPanel(r,RP(er),false,sel);
+            const Rect well=R(er.x+2,er.y+3,27,25);
+            if(tUi1) r.drawTexture(tUi1,sel?Rect{464,2,37,34}:Rect{101,2,37,34},well,false,{255,255,255,255});
+            const auto eid=inventory_.equipped[ci][s];
+            if(eid) drawItemIcon(eid,er.x+5,er.y+5,21);
+            else if(tUi1) r.drawTexture(tUi1,kEquipBg[s],R(er.x+4,er.y+4,23,23),false,{242,194,135,210});
+            textAt(er.x+33,er.y+4,GameDatabase::equipSlotLabel(s),brightGold);
+            textAt(er.x+33,er.y+17,eid ? pauseLabel(db_.itemName(eid),15) : "Empty",warmText);
         }
-        drawHeroPreview(128, 148);
-
-        // Bag Header + 5-page switcher covering all 80 slots (16 slots per page)
-        const int bagPage = pauseDetailOpen_ ? std::clamp(pauseCursor_ / Inventory::kBagPageSize, 0, Inventory::kBagPages - 1) : std::clamp(pauseBagPage_, 0, Inventory::kBagPages - 1);
-        const bool questPage = bagPage == Inventory::kBagPages - 1;
-        const int capacity = questPage ? Inventory::kQuestSlots : Inventory::kNormalSlots;
-        const int used = inventory_.usedSlots(questPage);
+        ironPanel(r,R(10,172,460,120),false);
         for (int page = 0; page < Inventory::kBagPages; ++page) {
             const auto tab = pauseBagPageRect(page);
-            if (page == bagPage) drawSelection(RP(tab));
+            ironPanel(r,RP(tab),false,page==bagPage);
             const bool quest = page == Inventory::kBagPages - 1;
-            if (tUi1) r.drawTexture(tUi1, {quest ? 68.0f : 2.0f, 2, 28, 28},
-                                    R(tab.x + 2, tab.y + 2, 16, 16), false, {255,255,255,255});
-            textAt(tab.x + 20, tab.y + 6, quest ? (uiScale < 0.95f ? "Q" : "Quest") : std::to_string(page + 1),
-                   page == bagPage ? kInkLight : kInkDark);
+            if (tUi1) r.drawTexture(tUi1, quest ? Rect{70,4,26,27} : page==bagPage ? Rect{3,4,27,28} : Rect{37,5,27,26},
+                                    R(tab.x + 3, tab.y + 2, 16, 16), false, {255,255,255,255});
+            textAt(tab.x + 21, tab.y + 6, quest ? "Quest" : "Bag "+std::to_string(page+1),
+                   page==bagPage ? brightGold : warmText);
         }
+        centerLabel(r,R(366,177,96,20),std::to_string(used)+" / "+std::to_string(capacity),brightGold);
         const int bagStart = bagPage * Inventory::kBagPageSize;
         for (int b = 0; b < Inventory::kBagPageSize; ++b) {
             const int bagIdx = inventory_.bagIndexForCell(bagStart + b);
@@ -7553,14 +8156,14 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                 const auto& st = inventory_.bag[static_cast<size_t>(bagIdx)];
                 const int eslot = db_.itemEquipSlot(st.itemId);
                 const bool locked = (!db_.isQuestItem(st.itemId) && eslot >= 0 && !db_.canEquipItem(st.itemId, m.level, m.classId, nullptr));
-                drawItemIconScaled(r, st.itemId, R(br.x + 4.0f, br.y + 2.0f, 28.0f, 28.0f),
+                drawItemIconScaled(r, st.itemId, R(br.x + 12.0f, br.y + 5.0f, 28.0f, 28.0f),
                                    locked ? Color{220, 110, 110, 220} : Color{255, 255, 255, 255});
                 if (st.count > 1) {
-                    r.drawText(ox + (br.x + 19.0f) * uiScale, oy + (br.y + 22.0f) * uiScale, 1,
+                    r.drawText(ox + (br.x + 30.0f) * uiScale, oy + (br.y + 25.0f) * uiScale, 1,
                                std::to_string(st.count), {255, 240, 140, 255});
                 }
             }
-            if (sel && tUi1) r.drawTexture(tUi1, {464.0f, 39.0f, 43.0f, 40.0f}, R(br.x - 3.0f, br.y - 3.0f, 43.0f, 40.0f), false, {255, 255, 255, 255});
+            if(sel) r.drawBorder(RP(br),1,focusTeal);
         }
 
         // Rich 2-line inspection footer + clickable USE/EQ & DROP buttons
@@ -7604,140 +8207,146 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                 }
             }
         }
-        r.drawRect(R(50, 196, 346, 33), {255,231,184,224});
-        r.drawBorder(R(50, 196, 346, 33), 1, {142,92,50,255});
-        r.drawText(ox + 54.0f * uiScale, oy + 200.0f * uiScale, 1, pauseLabel(line1, 48), itemGradeColor(inspStack.grade, true));
-        if (inspId == 34 || inspId == 35)
-            line2 = inspId == 34 ? "Weapon shop: Investigate (50G)" : "Return to Tanner Chess";
-        r.drawText(ox + 54.0f * uiScale, oy + 216.0f * uiScale, 1, unequipErrorTime_ > 0 ? "Inventory full - cannot unequip" : pauseLabel(line2, 48),
-                   unequipErrorTime_ > 0 ? kInkCrimson : kInkDark);
-        if (pauseShowUse(inspId)) {
-            drawButton(R(54.0f, 232.0f, 76.0f, 18.0f));
-            r.drawText(ox + 64.0f * uiScale, oy + 237.0f * uiScale, 1,
-                       pauseDetailOpen_ ? "USE / EQ" : "UNEQUIP", kInkLight);
+        if (!vp_.hasSecondScreen) {
+            textAt(10,305,pauseLabel(unequipErrorTime_>0?"Inventory full":line1+"  "+line2,46),itemGradeColor(inspStack.grade,false));
+            if(pauseShowUse(inspId)) keycap(r,RP(equipUseRect()),pauseDetailOpen_?"Use/EQ":"Unequip");
+            if(pauseDetailOpen_ && inspId && !db_.isQuestItem(inspId)) badge(r,RP(equipDropRect()),"Drop");
+        } else {
+            keycap(r,R(10,300,36,18),"L/R");
+            r.drawText(ox+50*uiScale,oy+305*uiScale,1,"Slot",warmText);
+            keycap(r,R(92,300,22,18),"A");
+            r.drawText(ox+118*uiScale,oy+305*uiScale,1,pauseDetailOpen_?"Use/EQ":"Unequip",warmText);
         }
-        if (pauseDetailOpen_ && inspId > 0 && !db_.isQuestItem(inspId)) {
-            drawButton(R(136.0f, 232.0f, 54.0f, 18.0f), true);
-            r.drawText(ox + 150.0f * uiScale, oy + 237.0f * uiScale, 1, "DROP", kInkLight);
-        }
-        textAt(201, 237, (questPage ? "QUEST " : "BAG ") + std::to_string(used) + "/" +
-               std::to_string(capacity) + "  GOLD " + std::to_string(inventory_.gold), kInkCrimson);
     } else if (pauseTab_ == 2) {
         const auto& activeSkills = db_.activeSkillsForClass(static_cast<uint8_t>(m.classId));
         const auto& passiveSkills = db_.passiveSkillsForClass(static_cast<uint8_t>(m.classId));
-        textAt(54, 36, pauseLabel(m.name, 19), kInkDark);
-        textAt(54, 51, "Lv." + std::to_string(m.level) + " " + pauseLabel(db_.className(m.classId), 12), kInkCrimson);
-        panel(R(52, 65, 121, 16));
-        textAt(59, 69, (uiScale < 0.95f ? "SP " : "SKILL POINTS ") + std::to_string(m.skillPoints), kInkLight);
-        if (!drawPortrait(ci, {48, 82, 128, 110})) drawHeroPreview(108, 167);
-
-
-        auto drawSkillPane = [&](int paneIdx, const std::vector<SkillInfo>& list, float baseX, const char* header) {
-            const bool isPaneFocused = (pauseSkillPane_ == paneIdx);
-            panel(R(baseX, 36, 95, 18), isPaneFocused);
-            textAt(baseX + 6, 41, header, isPaneFocused ? kInkGold : kInkLight);
-            const size_t cnt = std::min<size_t>(list.size(), 8);
-            for (size_t i = 0; i < cnt; ++i) {
-                const PauseUiRect sr = pauseSkillSlotRect(paneIdx, static_cast<int>(i));
-                const bool sel = (isPaneFocused && static_cast<int>(i) == pauseCursor_);
-                const int curLv = m.skillLevel(list[i].actId);
-                r.drawRect(RP(sr), {68,44,30,205});
-                r.drawBorder(RP(sr), 1, {154,114,72,255});
-                if (sel) drawSelection(RP(sr));
-                if (tSkill) {
-                    int aidx = db_.skillAtlasIndexForAct(list[i].actId);
-                    if (aidx >= 0) {
-                        drawSkillIconScaled(r, aidx, R(sr.x + 1.0f, sr.y + 2.0f, 26.0f, 26.0f),
-                                            curLv > 0 ? Color{255, 255, 255, 255} : Color{179, 172, 159, 255});
-                    }
-                }
-                const auto badge = std::to_string(curLv);
-                const float bx = sr.x + 30;
-                r.drawRect(R(bx - 1, sr.y + 10, 16, 13), {54, 34, 20, 230});
-                textAt(bx, sr.y + 13, badge, curLv ? kInkLight : Color{205, 184, 160, 255});
-            }
+        const auto sockets=getSheetTex(r,sprites_.ui0Sheet());
+        auto medal=[&](Rect box,int icon,bool learned) {
+            if(sockets) r.drawTexture(sockets,sourceRect(learned?carnia::light:carnia::dark),box,false,{255,255,255,255});
+            if(tSkill && icon>=0) drawSkillIconScaled(r,icon,insetRect(box,std::round(box.w*.16f)),
+                learned?Color{255,255,255,255}:Color{180,180,175,255});
         };
+        int activeLearned = 0;
+        for (size_t i = 0; i < std::min<size_t>(8, activeSkills.size()); ++i)
+            if (m.skillLevel(activeSkills[i].actId) > 0) ++activeLearned;
 
-        drawSkillPane(0, activeSkills, pauseSkillSlotRect(0, 0).x, "ACTIVE SKILL");
-        drawSkillPane(1, passiveSkills, pauseSkillSlotRect(1, 0).x, "PASSIVE SKILL");
+        for(int pane=0;pane<2;++pane) {
+            const auto& list=pane?passiveSkills:activeSkills;
+            const Rect section = pane ? R(10,122,460,82) : R(10,32,460,86);
+            ironPanel(r,section,false,pane==pauseSkillPane_ && pauseSkillAction_<0);
+            const std::string hdr = (pane ? "Passive Skills (" : "Active Skills (") + db_.className(m.classId) + ")";
+            textAt(18, pane ? 126.0f : 36.0f, hdr, brightGold);
+            if (pane == 0 && partyCount > 1) {
+                keycap(r,RP(pauseCharSwitchRect(2,false)),"<");
+                keycap(r,RP(pauseCharSwitchRect(2,true)),">");
+            }
+            const std::string countBadge = pane
+                ? std::to_string(std::min<int>(8, static_cast<int>(list.size()))) + " Passive"
+                : std::to_string(activeLearned) + "/8 Learned";
+            badge(r,R(348,pane?124.0f:34.0f,116,14),countBadge);
+            for(int i=0;i<std::min(8,int(list.size()));++i) {
+                const auto& sk=list[i];
+                auto b=pauseSkillSlotRect(pane,i);
+                bool selected=pane==pauseSkillPane_ && i==pauseCursor_;
+                ironPanel(r,RP(b),false,selected);
+                int lv=m.skillLevel(sk.actId);
+                medal(R(b.x+13,b.y+3,26,26),sk.iconId,lv>0);
+                centerLabel(r,R(b.x+2,b.y+31,b.w-4,11),pauseLabel(sk.name,7),selected?brightGold:warmText);
+                const bool canLearn = skillUpgradeBlock(ci, sk.actId, sk.maxLevel).empty();
+                const std::string sub = lv > 0
+                    ? ("L" + std::to_string(lv) + "/" + std::to_string(sk.maxLevel))
+                    : (canLearn ? "1 SP" : "Req " + std::to_string(db_.neededLevelForSkill(sk.actId,1)));
+                centerLabel(r,R(b.x+2,b.y+44,b.w-4,11),sub,lv>0?brightGold:(canLearn?positiveInk:mutedText));
+            }
+        }
 
         const auto& curList = (pauseSkillPane_ == 0) ? activeSkills : passiveSkills;
-        if (curList.empty()) textAt(56, 204, "No skills in this group", kInkDark);
-        if (pauseCursor_ >= 0 && pauseCursor_ < static_cast<int>(curList.size())) {
+        if (pauseSkillAction_ >= 0 && pauseCursor_ >= 0 && pauseCursor_ < static_cast<int>(curList.size())) {
             const auto& sk = curList[pauseCursor_];
-            const int curLv = m.skillLevel(sk.actId);
-            const int reqLv = db_.neededLevelForSkill(sk.actId, std::min<int>(curLv + 1, sk.maxLevel));
-            const std::string tag = " Lv." + std::to_string(curLv) + "/" + std::to_string(sk.maxLevel) +
-                (sk.isPassive ? "" : " MP:" + std::to_string(db_.evalActManaCost(sk.actId, std::max(1, curLv))));
-            const std::string requirement = curLv >= sk.maxLevel ? " MAX" : " Next Lv." + std::to_string(reqLv);
-            r.drawText(ox + 56.0f * uiScale, oy + 196.0f * uiScale, 1,
-                       pauseLabel(sk.name, std::max(0, int(334 * uiScale / 6) - int(tag.size() + requirement.size()))) + tag + requirement, kInkDark);
-            const auto upgrade = pauseSkillActionRect(6);
-            drawButton(RP(upgrade));
-            if (pauseSkillAction_ == 6) drawSelection(RP(upgrade));
-            const auto reason = skillUpgradeBlock(ci, sk.actId, sk.maxLevel);
-            const std::string label = !reason.empty() ? reason : (curLv ? "UPGRADE 1 SP" : "LEARN 1 SP");
-            r.drawText(ox + 61 * uiScale, oy + 224 * uiScale, 1, pauseLabel(label, int(80 * uiScale / 6)), kInkLight);
-            if (bindingSkillIndex() >= 0) {
-                drawButton(RP(pauseShortcutPageRect()));
-                r.drawText(ox + 155 * uiScale, oy + 224 * uiScale, 1, shortcutPage_ ? "<B>" : "<A>", kInkGold);
-                for (int i = 0; i < 6; ++i) {
-                    const auto slot = pauseSkillActionRect(i);
-                    const auto& entry = inventory_.shortcuts[shortcutPage_ + i];
-                    if (tUi2) r.drawTexture(tUi2, i == pauseSkillAction_ ? Rect{144, 2, 39, 36} : Rect{102, 2, 39, 36},
-                                            RP(slot), false, {255, 255, 255, 255});
-                    const auto icon = R(slot.x + 5, slot.y + 4, 22, 22);
-                    if (entry.kind == 1) {
-                        int atlas = db_.skillAtlasIndexForAct(entry.id);
-                        if (atlas >= 0) drawSkillIconScaled(r, atlas, icon, {255, 255, 255, 255});
-                    } else if (entry.kind == 2) drawItemIconScaled(r, entry.id, icon, {255, 255, 255, 255});
-                    if (i == pauseSkillAction_) r.drawBorder(RP(slot), 2, kInkGold);
-                    r.drawText(ox + (slot.x + 3) * uiScale, oy + (slot.y + 3) * uiScale, 1,
-                               std::to_string(i + 1), kInkLight);
-                }
-                r.drawText(ox + 154 * uiScale, oy + 245 * uiScale, 1, "L/R: PAGE  A: SET  B: CANCEL", kInkDark);
-            } else {
-                textAt(158, 224, pauseSkillAction_ < 0 ? "A / TAP ICON: DETAILS" : "A: UPGRADE   B: BACK", kInkCrimson);
+            // Prominent forged-iron Shortcut Bind Bar (no full-screen modal obscuring the 8x1 grid)
+            ironPanel(r,R(10,208,460,84),true,true);
+            const char pg = (shortcutPage_ == 0) ? 'A' : 'B';
+            textAt(18,214,"BIND " + pauseLabel(sk.name,18) + " -> SELECT SLOT (Page " + pg + ")",brightGold);
+            keycap(r,RP(pauseShortcutPageRect()),shortcutPage_ ? "< B >" : "< A >");
+            for (int i = 0; i < 6; ++i) {
+                const auto slot = pauseSkillActionRect(i);
+                const auto& entry = inventory_.shortcuts[shortcutPage_ + i];
+                const bool focusSlot = (i == pauseSkillAction_);
+                if (tUi2) r.drawTexture(tUi2, focusSlot ? Rect{144, 2, 39, 36} : Rect{102, 2, 39, 36},
+                                        RP(slot), false, {255, 255, 255, 255});
+                else ironPanel(r,RP(slot),false,focusSlot);
+                const auto icon = R(slot.x + 8, slot.y + 8, 32, 32);
+                if (entry.kind == 1) {
+                    int atlas = db_.skillAtlasIndexForAct(entry.id);
+                    if (atlas >= 0) drawSkillIconScaled(r, atlas, icon, {255, 255, 255, 255});
+                } else if (entry.kind == 2) drawItemIconScaled(r, entry.id, icon, {255, 255, 255, 255});
+                r.drawBorder(RP(slot), focusSlot ? 2.0f : 1.0f, focusSlot ? focusTeal : brass);
+                r.drawText(ox + (slot.x + 4) * uiScale, oy + (slot.y + 4) * uiScale, 1,
+                           std::string(1, pg) + std::to_string(i + 1), kInkLight);
             }
-            if (pauseSkillAction_ >= 0) {
-                drawRoundRect(47, 30, 350, 163);
-                drawSkillIconScaled(r, sk.iconId, R(57, 39, 28, 28));
-                textAt(92, 40, pauseLabel(sk.name, int(220 * uiScale / 6)), kInkGold);
-                textAt(92, 55, (sk.isPassive ? "Passive" : "Active") + tag, kInkLight);
-                drawButton(R(321, 39, 65, 25));
-                textAt(330, 47, "BACK", kInkLight);
-                r.drawRect(R(58, 72, 327, 1), kInkGold);
-                const auto& body = sk.description;
-                const int cols = std::max(12, int(324 * uiScale / 6));
-                const auto lines = wrapDialogLines(body, cols, 32);
-                const float step = std::min(16 * uiScale, 94 * uiScale / std::max<size_t>(1, lines.size()));
-                for (size_t n = 0; n < lines.size(); ++n)
-                    r.drawText(ox + 59 * uiScale, oy + 78 * uiScale + n * step, 1, lines[n], kInkLight);
-                if (sk.variableEffect)
-                    textAt(59, 176, languageId_ == 1 ? "N = valeur variable" : "N = variable effect value", kInkGold);
-                if (!sk.isPassive && uiScale >= 1.0f) {
-                    const int tenths = static_cast<int>(std::round(sk.cooldownSec * 10));
-                    const auto seconds = std::to_string(tenths / 10) +
-                        (tenths % 10 ? "." + std::to_string(tenths % 10) : "");
-                    textAt(295, 176, "CD " + seconds + "s", kInkGold);
+            keycap(r,RP(pauseSkillBindCancelRect()),"Cancel");
+        } else {
+            ironPanel(r,R(10,208,460,84),true);
+            if (curList.empty()) textAt(24, 244, "No skills in this group", mutedText);
+            else if (pauseCursor_ >= 0 && pauseCursor_ < static_cast<int>(curList.size())) {
+                const auto& sk = curList[pauseCursor_];
+                const int curLv = m.skillLevel(sk.actId);
+                const int reqLv = db_.neededLevelForSkill(sk.actId, std::min<int>(curLv + 1, sk.maxLevel));
+                const std::string tag = "Lv." + std::to_string(curLv) + "/" + std::to_string(sk.maxLevel) +
+                    (sk.isPassive ? "" : "  MP:" + std::to_string(db_.evalActManaCost(sk.actId, std::max(1, curLv))));
+                const std::string requirement = curLv >= sk.maxLevel ? "MAX" : ("Next Lv." + std::to_string(reqLv));
+                medal(R(18,231,38,38),sk.iconId,curLv>0);
+                textAt(66,215,pauseLabel(sk.name,20),brightGold);
+                badge(r,R(196,213,58,15),sk.isPassive?"Passive":"Active");
+                std::string bound = "None";
+                if(ci==activePartyIdx_ && !sk.isPassive) for(int i=0;i<6;++i) {
+                    const auto& entry=inventory_.shortcuts[shortcutPage_+i];
+                    if(entry.kind==1 && entry.id==sk.actId) { bound=std::string(1,shortcutPage_?'B':'A')+std::to_string(i+1); break; }
                 }
+                const int columns=32;
+                if(tomeColumns_!=columns || tomeDescription_!=sk.description) {
+                    tomeDescription_=sk.description;
+                    tomeColumns_=columns;
+                    tomeLines_=wrapDialogLines(sk.description,columns,32);
+                }
+                constexpr float kDescLineH = 11.0f;
+                constexpr float kDescVisH = 55.0f;
+                const float descOverflow = std::max(0.0f, static_cast<float>(tomeLines_.size()) * kDescLineH - kDescVisH);
+                float descScroll = 0.0f;
+                if (descOverflow > 0.0f) {
+                    const float cycle = 5.0f + descOverflow / kDescLineH;
+                    const float phase = std::fmod(animTime_, cycle);
+                    descScroll = std::clamp((phase - 2.5f) * kDescLineH, 0.0f, descOverflow);
+                }
+                r.setClip(R(64,230,200,56));
+                for(int j=0;j<static_cast<int>(tomeLines_.size());++j) {
+                    const float ly = 231.0f + j * kDescLineH - descScroll;
+                    if (ly + kDescLineH < 230.0f) continue;
+                    if (ly > 286.0f) break;
+                    r.drawText(ox+66*uiScale,oy+ly*uiScale,1,tomeLines_[j],warmText);
+                }
+                r.clearClip();
+                r.drawRect(R(268,214,1,72),brass);
+                // Right column metadata + clickable Bind Slot (X) & Learn/Upgrade buttons
+                textAt(274,215,tag,brightGold);
+                textAt(274,229,requirement,mutedText);
+                textAt(274,243,"Bound: "+bound,mutedText);
+                const bool canBind = bindingSkillIndex() >= 0;
+                const auto reason = skillUpgradeBlock(ci, sk.actId, sk.maxLevel);
+                const std::string upLabel = !reason.empty() ? pauseLabel(reason,14) : (curLv ? "Upgrade 1 SP" : "Learn 1 SP");
+                ironPanel(r,RP(pauseSkillBindBtnRect()),false,canBind);
+                centerLabel(r,RP(pauseSkillBindBtnRect()),vp_.showControllerHints?"Bind (X)":"Bind Slot",canBind?brightGold:Color{140,126,109,255});
+                ironPanel(r,RP(pauseSkillLearnRect()),false,reason.empty());
+                centerLabel(r,RP(pauseSkillLearnRect()),upLabel,reason.empty()?positiveInk:Color{140,126,109,255});
             }
         }
     } else if (pauseTab_ == 3) {
-        // Keep reserve swaps in their own modal. Previewing a member never changes the leader.
+        // 09-pause-party.html 1:1: 3 stacked party cards (left) + Basic Information & Reserve (right)
         const Entity& shown = party_[ci];
-        textAt(54, 34, pauseLabel(shown.name, 21), kInkDark);
-        textAt(54, 50, "Lv." + std::to_string(shown.level) + " " +
-               pauseLabel(db_.className(shown.classId), 13), kInkCrimson);
-        if (!drawPortrait(ci, {48, 63, 138, 102})) {
-            const auto sprite = getPartySprite(r, ci, 0, 0, 0);
-            if (sprite.tex && sprite.w > 0 && sprite.h > 0) {
-                const float fit = std::min(96.0f / sprite.w, 102.0f / sprite.h);
-                r.drawTexture(sprite.tex, {0, 0, float(sprite.w), float(sprite.h)},
-                              R(117 - sprite.w * fit / 2, 171 - sprite.h * fit, sprite.w * fit, sprite.h * fit),
-                              false, {255, 255, 255, 255});
-            }
-        }
+        ironPanel(r,R(276,34,194,258));
+        centerLabel(r,R(280,40,186,16),"Basic Information",brightGold);
+        centerLabel(r,R(280,56,186,12),pauseLabel(shown.name+" Lv."+std::to_string(shown.level)+" "+db_.className(shown.classId),29),warmText);
+        r.drawRect(R(284,72,178,1),brass);
         const auto& stats = shown.stats.effectivePrimary;
         const bool effective = stats.str > 0 || stats.vit > 0;
         const auto& base = shown.baseStats;
@@ -7747,214 +8356,265 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                               effective ? stats.vit : base.vit + extra.vit,
                               effective ? stats.intel : base.intel + extra.intel,
                               effective ? stats.men : base.men + extra.men};
-        static constexpr const char* labels[] = {"STR ", "DEX ", "VIT ", "INT ", "MEN "};
-        panel(R(49, 169, 141, 55));
-        textAt(56, 174, "ATTRIBUTES", kInkGold);
-        for (int i = 0; i < 5; ++i)
-            textAt(54 + 66 * (i % 2), 187 + 12 * (i / 2), labels[i] + std::to_string(values[i]), kInkLight);
-        static const char* kAiNames[4] = {"< Attack >", "< Assist >", "< Heal >", "< Hold >"};
+        static constexpr const char* labels[] = {"STR", "DEX", "VIT", "INT", "MEN"};
+        for (int i = 0; i < 5; ++i) {
+            const Rect box = R(284.0f + i * 36.0f, 80.0f, 34.0f, 34.0f);
+            r.drawRect(box,{20,17,15,255});
+            r.drawBorder(box,1,brass);
+            centerLabel(r,R(284.0f+i*36.0f,83.0f,34.0f,12.0f),labels[i],brightGold);
+            centerLabel(r,R(284.0f+i*36.0f,97.0f,34.0f,14.0f),std::to_string(values[i]),warmText);
+        }
+        static const char* kAiShort[4] = {"Atk", "Ast", "Heal", "Hold"};
+        r.drawRect(R(286,122,174,80),{20,17,15,255});
+        r.drawBorder(R(286,122,174,80),1,brass);
+        textAt(294,132,"Role: "+std::string(ci==activePartyIdx_?"Leader":"Companion"),warmText);
+        textAt(294,150,"AI:   "+std::string(kAiShort[static_cast<int>(shown.aiMode)&3]),brightGold);
+        textAt(294,168,"Party: "+std::to_string(partyCount)+" / 3 Active",warmText);
+        textAt(294,186,"HP: "+std::to_string(std::max(0,shown.hp))+"/"+std::to_string(shown.stats.maxHp),warmText);
+
         for (int i = 0; i < 3; ++i) {
             const auto row = pausePartyRow(i);
             const float cy = row.y;
-            drawListRow(row, !pauseMercPickerOpen_ && i == pauseCursor_);
+            ironPanel(r,RP(row),false,!pauseMercPickerOpen_ && i==pauseCursor_);
             if (!partyPresent_[i]) {
-                textAt(236, cy + 25, "Empty Party Slot", kInkLight);
+                centerLabel(r,RP(row),"Empty Party Slot",Color{140,126,109,255});
                 continue;
             }
             const Entity& pm = party_[i];
             const bool alive = pm.alive && pm.hp > 0;
             const RgbaImage* sheet = nullptr;
             PngiRecord piece{};
-            if (sprites_.getMiniPortraitSlice(pm.portraitIdx, sheet, piece) && sheet) {
+            r.drawRect(R(row.x+8,cy+10,42,42),{239,225,196,255});
+            if (sprites_.getMiniPortraitSlice(pm.portraitIdx, sheet, piece) && sheet && piece.w && piece.h) {
                 const auto tex = getSheetTex(r, *sheet);
+                const float fit = std::min(42.0f / piece.w, 42.0f / piece.h);
+                const float dw = piece.w * fit, dh = piece.h * fit;
                 if (tex) r.drawTexture(tex, {float(piece.x), float(piece.y), float(piece.w), float(piece.h)},
-                                     R(202, cy + 8, 40, 42), false,
-                                     alive ? Color{255, 255, 255, 255} : Color{150, 100, 100, 210});
+                                       R(row.x+8+(42-dw)*0.5f, cy+10+(42-dh)*0.5f, dw, dh), false,
+                                       alive ? Color{255, 255, 255, 255} : Color{150, 100, 100, 210});
             }
-            textAt(248, cy + 6, pauseLabel(pm.name, 13) + " Lv." + std::to_string(pm.level), kInkLight);
-            drawGauge(248, cy + 20, 138, float(pm.hp) / std::max(1, pm.stats.maxHp), 506);
-            drawGauge(248, cy + 30, 138, float(pm.mp) / std::max(1, pm.stats.maxMp), 499);
-            const auto ai = pausePartyAi(i);
-            panel(RP(ai));
-            textAt(ai.x + 6, ai.y + 5, kAiNames[static_cast<int>(pm.aiMode) & 3], kInkLight);
-            textAt(337, cy + 44, !alive ? "FALLEN" : (i == activePartyIdx_ ? "ACTIVE" : "LEAD (A)"), kInkGold);
+            textAt(row.x+56,cy+8,pauseLabel(pm.name,12)+" Lv."+std::to_string(pm.level),brightGold);
+            auto role=R(row.x+row.w-64,cy+6,56,16);
+            if(i==activePartyIdx_) badge(r,role,"Leader");
+            else centerLabel(r,role,alive?(vp_.showControllerHints?"Lead (A)":"Set Lead"):"Fallen",alive?warmText:Color{255,138,122,255});
+            vial(R(row.x+56,cy+23,194,15),"HP",std::max(0,pm.hp),pm.stats.maxHp,{127,29,29,255},{185,28,28,255});
+            vial(R(row.x+56,cy+40,194,15),"MP",std::max(0,pm.mp),pm.stats.maxMp,{30,58,138,255},{37,99,235,255});
+            const int curAi = static_cast<int>(pm.aiMode) & 3;
+            for (int mode = 0; mode < 4; ++mode) {
+                const auto pill = pausePartyAiPill(i, mode);
+                ironPanel(r,RP(pill),false,mode==curAi);
+                centerLabel(r,RP(pill),kAiShort[mode],mode==curAi?brightGold:Color{160,148,132,255});
+            }
         }
-        drawListRow(pauseReserveRow, !pauseMercPickerOpen_ && pauseCursor_ == 3);
-        textAt(68, 234, "Wait Room: " + std::to_string(mercenaries_.occupiedCount()) + "/" +
-               std::to_string(MercenaryManager::kMaxReserveSlots) + "  [Manage Reserve]", kInkLight);
+        ironPanel(r,RP(pauseReserveRow),true,!pauseMercPickerOpen_ && pauseCursor_==3);
+        centerLabel(r,R(286,218,174,18),"Manage Reserve",brightGold);
+        centerLabel(r,R(286,238,174,16),std::to_string(mercenaries_.occupiedCount())+" / 15 Mercenaries",warmText);
+        keycap(r,R(330,256,86,18),vp_.showControllerHints?"Open (Y)":"Open Reserve");
         if (pauseMercPickerOpen_) {
-            drawRoundRect(56.0f, 32.0f, 326.0f, 218.0f);
+            drawRoundRect(36.0f, 36.0f, 408.0f, 248.0f);
             const int targetSlot = reserveTargetSlot();
-            r.drawText(ox + 70.0f * uiScale, oy + 42.0f * uiScale, 1,
+            r.drawText(ox + 48.0f * uiScale, oy + 46.0f * uiScale, 1,
                        "RESERVE MERCENARIES", kInkGold);
             // Clickable Slot 2/3 toggle + Close button
             if (mercenaries_.occupiedCount() > 0) {
-                r.drawRect(R(226.0f, 38.0f, 84.0f, 18.0f), {48, 34, 24, 240});
-                r.drawBorder(R(226.0f, 38.0f, 84.0f, 18.0f), 1.0f, kInkGold);
-                r.drawText(ox + 234.0f * uiScale, oy + 43.0f * uiScale, 1,
-                           "Slot " + std::to_string(targetSlot + 1) + " <>", kInkLight);
+                r.drawRect(R(278.0f, 44.0f, 96.0f, 18.0f), {48, 34, 24, 240});
+                r.drawBorder(R(278.0f, 44.0f, 96.0f, 18.0f), 1.0f, kInkGold);
+                centerLabel(r, R(278.0f, 44.0f, 96.0f, 18.0f),
+                            "Slot " + std::to_string(targetSlot + 1) + " <>", kInkLight);
             }
             r.drawRect(RP(reserveClose), {98, 32, 28, 240});
             r.drawBorder(RP(reserveClose), 1.0f, {220, 120, 110, 255});
-            r.drawText(ox + 325.0f * uiScale, oy + 43.0f * uiScale, 1, "CLOSE", kInkLight);
+            centerLabel(r, RP(reserveClose), "CLOSE", kInkLight);
 
             const ReserveRows reserveRows(mercenaries_);
             if (reserveRows.count == 0) {
-                r.drawText(ox + 82.0f * uiScale, oy + 120.0f * uiScale, 1, "No mercenaries in Wait Room.", kInkLight);
-                r.drawText(ox + 82.0f * uiScale, oy + 136.0f * uiScale, 1, "Use a Mercenary Seal from Bag.", {196, 181, 155, 255});
+                r.drawText(ox + 64.0f * uiScale, oy + 128.0f * uiScale, 1, "No mercenaries in Wait Room.", kInkLight);
+                r.drawText(ox + 64.0f * uiScale, oy + 144.0f * uiScale, 1, "Use a Mercenary Seal from Bag.", {196, 181, 155, 255});
             } else {
                 for (int row = 0; row < static_cast<int>(MercenaryManager::kMaxReserveSlots); ++row) {
                     const auto cell = reserveCell(row);
                     const bool sel = row == pauseMercCursor_;
                     r.drawRect(RP(cell), {32,24,19,225});
                     if (row >= reserveRows.count) {
-                        textAt(cell.x + 36, cell.y + 10, "---", Color{170,150,127,255});
+                        textAt(cell.x + 48, cell.y + 11, "---", Color{170,150,127,255});
                         continue;
                     }
                     if (sel) drawSelection(RP(cell));
                     const auto& rm = mercenaries_.reserveSlots()[reserveRows.indices[row]];
                     const RgbaImage* sheet = nullptr;
                     PngiRecord piece{};
-                    if (sprites_.getMiniPortraitSlice(rm.entity.portraitIdx, sheet, piece) && sheet) {
+                    r.drawRect(R(cell.x+3,cell.y+3,24,24),parchment);
+                    if (sprites_.getMiniPortraitSlice(rm.entity.portraitIdx, sheet, piece) && sheet && piece.w && piece.h) {
                         const auto tex = getSheetTex(r, *sheet);
+                        const float fit = std::min(24.0f / piece.w, 24.0f / piece.h);
+                        const float dw = piece.w * fit, dh = piece.h * fit;
                         if (tex) r.drawTexture(tex, {float(piece.x), float(piece.y), float(piece.w), float(piece.h)},
-                                               R(cell.x+3, cell.y+3, 21, 23), false, {255,255,255,255});
+                                               R(cell.x+3+(24-dw)*0.5f, cell.y+3+(24-dh)*0.5f, dw, dh), false, {255,255,255,255});
                     }
-                    textAt(cell.x+27, cell.y+4, pauseLabel(rm.entity.name, std::max(5, int(68 * uiScale / 6))), sel ? kInkGold : kInkLight);
-                    textAt(cell.x+27, cell.y+16, "Lv." + std::to_string(rm.entity.level) + (rm.blessed ? " *" : ""), kInkLight);
+                    textAt(cell.x+30, cell.y+5, pauseLabel(rm.entity.name, 13), sel ? kInkGold : kInkLight);
+                    textAt(cell.x+30, cell.y+17, "Lv." + std::to_string(rm.entity.level) + (rm.blessed ? " *" : ""), kInkLight);
                 }
                 const auto& picked = mercenaries_.reserveSlots()[reserveRows.indices[std::clamp(pauseMercCursor_, 0, reserveRows.count - 1)]].entity;
-                const auto info = pauseLabel(picked.name, 12) + " " + pauseLabel(db_.className(picked.classId), 12)
-                                + " HP " + std::to_string(picked.hp) + " MP " + std::to_string(picked.mp);
-                textAt(69, 223, pauseLabel(info, int(300 * uiScale / 6)), kInkGold);
+                const auto info = pauseLabel(picked.name, 14) + " " + pauseLabel(db_.className(picked.classId), 14)
+                                + "  HP " + std::to_string(picked.hp) + "  MP " + std::to_string(picked.mp);
+                textAt(48, 248, info, kInkGold);
             }
-            r.drawText(ox + 70.0f * uiScale, oy + 236.0f * uiScale, 1, reserveRows.count == 0 ? "A / B: CLOSE" : "A: SWAP  LEFT/RIGHT: SLOT  B: CLOSE", {196, 181, 155, 255});
+            r.drawText(ox + 48.0f * uiScale, oy + 264.0f * uiScale, 1,
+                       vp_.showControllerHints
+                           ? (reserveRows.count == 0 ? "A / B: CLOSE" : "A: SWAP  LEFT/RIGHT: SLOT  B: CLOSE")
+                           : (reserveRows.count == 0 ? "Tap Close" : "Tap mercenary to swap"),
+                       {196, 181, 155, 255});
         }
     } else if (pauseTab_ == 4) {
-        // Quest list on parchment. Only details cover the list.
-        panel(R(58, 31, 121, 19), !pauseQuestShowCompleted_);
-        panel(R(181, 31, 204, 19), pauseQuestShowCompleted_);
-        r.drawText(ox + 68.0f * uiScale, oy + 36.0f * uiScale, 1,
-                   "ACTIVE (" + std::to_string(quests_.active.size()) + ")",
+        const auto questTex=getSheetTex(r,sprites_.questSheet());
+        auto bulletin=[&](PauseUiRect row,bool selected,const QuestMetaInfo& meta,bool done,const std::string& progress) {
+            auto box=RP(row);
+            ironPanel(r,box,false,selected);
+            if(questTex) r.drawTexture(questTex,done?Rect{376,389,12,15}:Rect{356,389,10,15},
+                R(row.x+10.0f,row.y+11.0f,done?12.0f:10.0f,15.0f),false,{255,255,255,255});
+            if(meta.isMainQuest) badge(r,R(row.x+28.0f,row.y+9.0f,40.0f,19.0f),"MAIN");
+            const float tx=meta.isMainQuest?(row.x+74.0f):(row.x+30.0f);
+            textAt(tx,row.y+14.0f,pauseLabel(meta.title,int((row.x+row.w-94.0f-tx)*uiScale/6)),selected?brightGold:warmText);
+            keycap(r,R(row.x+row.w-86.0f,row.y+9.0f,78.0f,19.0f),progress);
+        };
+        panel(R(10, 34, 130, 20), !pauseQuestShowCompleted_);
+        panel(R(146, 34, 150, 20), pauseQuestShowCompleted_);
+        if(questTex) r.drawTexture(questTex,{142,428,39,39},R(14,34,19,19),false,{255,255,255,255});
+        r.drawText(ox + 38.0f * uiScale, oy + 40.0f * uiScale, 1,
+                   "Active (" + std::to_string(quests_.active.size()) + ")",
                    !pauseQuestShowCompleted_ ? kInkGold : kInkLight);
-        r.drawText(ox + 188.0f * uiScale, oy + 36.0f * uiScale, 1,
-                   "COMPLETED (" + std::to_string(quests_.completed.size()) + ") [L/R]",
+        r.drawText(ox + 156.0f * uiScale, oy + 40.0f * uiScale, 1,
+                   "Completed (" + std::to_string(quests_.completed.size()) + ")",
                    pauseQuestShowCompleted_ ? kInkGold : kInkLight);
-        auto drawQuestDetailBox = [&](const QuestMetaInfo& meta, const std::vector<std::string>& objLines, bool isComp) {
-            r.drawRect(R(54, 30, 334, 216), {34, 24, 16, 255});
-            r.drawBorder(R(54, 30, 334, 216), 1, kInkGold);
-            panel(R(57, 33, 328, 25), true);
-            r.drawText(ox + 78.0f * uiScale, oy + 44.0f * uiScale, 1, pauseLabel(meta.title, 36), kInkGold);
-            const int columns = std::max(8, int(260 * uiScale / 6));
-            std::vector<std::string> lines;
-            auto append = [&](const std::string& description) {
-                auto part = wrapDialogLines(description, columns, static_cast<int>(description.size()) + 1);
-                lines.insert(lines.end(), part.begin(), part.end());
+        textAt(344, 40, vp_.showControllerHints ? "Press L/R to switch" : "Tap tab to switch", Color{196,181,155,255});
+        ironPanel(r,R(10,60,460,232),false);
+        const int columns=std::max(10,int(324*uiScale/6));
+        auto& layout=journalLayout_;
+        auto prepareDetail=[&](const QuestMetaInfo& meta,const std::vector<std::string>& objLines,bool isComp) {
+            layout.id=meta.questId;
+            layout.main=meta.isMainQuest;
+            layout.language=languageId_;
+            layout.columns=columns;
+            layout.completed=isComp;
+            layout.title=pauseLabel(meta.title,int(193*uiScale/6));
+            const auto rw=db_.questRewards(meta.questId,party_[0].classId);
+            layout.reward=std::to_string(rw.gold)+" G  "+std::to_string(rw.exp)+" EXP";
+            layout.lines.clear();
+            auto append=[&](const std::string& value) {
+                auto part=wrapDialogLines(value,columns,int(value.size())+1);
+                for(auto& line:part) layout.lines.push_back(std::move(line));
             };
-            if (isComp) append("[COMPLETED]");
-            else for (const auto& objective : objLines) append(objective);
-            const size_t rewardStart = lines.size();
-            const auto rw = db_.questRewards(meta.questId, party_[0].classId);
-            append("Reward: " + std::to_string(rw.gold) + "G  " + std::to_string(rw.exp) + " EXP");
-            const size_t notesStart = lines.size();
-            append(meta.summary);
-            const float step = std::max(11.0f, 13 * uiScale);
-            const int visible = std::max(1, int(136 * uiScale / step));
+            if(isComp) append("[COMPLETED]");
+            else for(const auto& objective:objLines) append(objective);
+            layout.notesStart=layout.lines.size();
+            append(meta.summary.empty() && isComp?meta.completeSummary:meta.summary);
+        };
+        auto drawQuestDetailBox=[&]() {
+            const auto& lines=layout.lines;
+            const auto notesStart=layout.notesStart;
+            const auto scroll=R(44,32,392,260);
+            ironPanel(r,scroll,true);
+            badge(r,R(62,45,86,17),layout.main?"MAIN QUEST":"SIDE QUEST");
+            textAt(156,50,layout.title,brightGold);
+            ironInset(r,R(62,68,340,146),false);
+            ironPanel(r,R(62,222,340,24),false);
+            textAt(72,230,"Completion Rewards",brightGold);
+            if(tUi1) r.drawTexture(tUi1,{3,36,17,11},R(210,229,17,11),false,{255,255,255,255});
+            centerLabel(r,R(232,223,164,22),layout.reward,warmText);
+            const float step = std::max(12.0f, 14 * uiScale);
+            const int visible = std::max(1, int(138 * uiScale / step));
             pauseQuestMaxScroll_ = std::max(0, int(lines.size()) - visible);
             const int first = std::min(pauseQuestScroll_, pauseQuestMaxScroll_);
-            r.setClip(R(76, 60, 268, 140));
+            r.setClip(R(66,72,332,138));
             for (int i = first; i < std::min(int(lines.size()), first + visible); ++i) {
                 const auto index = static_cast<size_t>(i);
-                const Color ink = index < rewardStart ? (isComp ? Color{120,235,145,255} : kInkLight)
-                                : index < notesStart ? kInkGold : kInkLight;
-                r.drawText(ox + 78 * uiScale, oy + 62 * uiScale + (i - first) * step, 1, lines[index], ink);
+                float y=oy+74*uiScale+(i-first)*step;
+                if(index<notesStart) r.drawRect({ox+66*uiScale,y-1,332*uiScale,step},{32,44,38,255});
+                r.drawText(ox+70*uiScale,y,1,lines[index],index<notesStart?positiveInk:warmText);
             }
             r.clearClip();
             // Geometric arrows also work on builds without a caret glyph.
             auto arrow = [&](float y, bool up) {
-                panel(R(348, y, 20, 22), true);
+                panel(R(408, y, 20, 22), true);
                 for (int j = 0; j < 5; ++j)
-                    r.drawRect(R(357-j, y + (up ? 8+j : 12-j), 2+2*j, 1.5f), kInkGold);
+                    r.drawRect(R(417-j, y + (up ? 8+j : 12-j), 2+2*j, 1.5f), kInkGold);
             };
             if (first > 0) arrow(108, true);
-            if (first < pauseQuestMaxScroll_) arrow(168, false);
-            drawSelection(R(210.0f, 210.0f, 72.0f, 24.0f));
-            r.drawText(ox + 238.0f * uiScale, oy + 217.0f * uiScale, 1, "OK", {255, 245, 220, 255});
+            if (first < pauseQuestMaxScroll_) arrow(154, false);
+            ironPanel(r,RP(questDetailOk),false,true);
+            centerLabel(r,RP(questDetailOk),vp_.showControllerHints?"OK (A)":"Close",warmText);
         };
         if (!pauseQuestShowCompleted_) {
             if (quests_.active.empty()) {
-                r.drawText(ox + 150.0f * uiScale, oy + 128.0f * uiScale, 1, "No active quests.", kInkDark);
+                r.drawText(ox + 150.0f * uiScale, oy + 128.0f * uiScale, 1, "No active quests.", mutedText);
             } else {
                 const int qStart = pauseQuestFirst(pauseCursor_);
                 const size_t qEnd = std::min(quests_.active.size(), static_cast<size_t>(qStart) + kPauseQuestRows);
-                for (size_t i = static_cast<size_t>(qStart); i < qEnd; ++i) {
+                for (size_t i = static_cast<size_t>(qStart); !pauseDetailOpen_ && i < qEnd; ++i) {
                     const auto& q = quests_.active[i];
                     QuestMetaInfo meta = db_.questMeta(q.questId);
                     const auto row = pauseQuestRow(static_cast<int>(i) - qStart);
-                    drawListRow(row, static_cast<int>(i) == pauseCursor_);
-                    const bool done = q.complete;
-                    const Color ink = done ? Color{255, 226, 120, 255} : kInkLight;
-                    textAt(73, row.y + 11, done ? "!" : "?", kInkGold);
-                    if (meta.isMainQuest) textAt(85, row.y + 11, "MAIN", kInkGold);
-                    const float titleX = meta.isMainQuest ? 115.0f : 87.0f;
-                    const int chars = int((362 - titleX) * uiScale / 6);
-                    textAt(titleX, row.y + 11, pauseLabel(meta.title, chars - (done ? 7 : 0)) +
-                           (done ? " [DONE]" : ""), ink);
-                    textAt(369, row.y + 11, ">", kInkGold);
+                    std::string progress=q.complete?"DONE":"Active";
+                    if(!meta.objectives.empty() && q.objProgress.size()>0) {
+                        const auto& obj=meta.objectives[0];
+                        int n=(meta.completeType==4 || meta.completeType==3 || obj.completionEventId>=0)
+                            ? q.objProgress[0] : inventory_.itemCount(obj.targetId);
+                        if(meta.completeType==0) n=q.complete?1:0;
+                        if((meta.completeType==3 || meta.completeType==4) && n==0 && meta.objectives.size()==1) n=q.progress;
+                        progress=(q.complete?"DONE ":"")+std::to_string(std::min(n,std::max<int>(1,obj.requiredCount)))+"/"+std::to_string(std::max<int>(1,obj.requiredCount));
+                    }
+                    bulletin(row,int(i)==pauseCursor_,meta,q.complete,progress);
                 }
                 if (pauseDetailOpen_ && pauseCursor_ < static_cast<int>(quests_.active.size())) {
                     const auto& q = quests_.active[pauseCursor_];
-                    QuestMetaInfo meta = db_.questMeta(q.questId);
-                    std::vector<std::string> objs;
-                    for (size_t oi = 0; oi < std::min<size_t>(meta.objectives.size(), q.objProgress.size()); ++oi) {
-                        const auto& obj = meta.objectives[oi];
-                        std::string nm = (meta.completeType == 4) ? db_.monsterName(obj.targetId) :
-                        (meta.completeType == 3 || meta.completeType == 0) ? db_.npcName(obj.targetId) : db_.itemName(obj.targetId);
-                        if (nm.empty() || nm == meta.title) nm = "Progress";
-                        uint16_t cur = (meta.completeType == 4 || meta.completeType == 3 || obj.completionEventId >= 0) ? q.objProgress[oi] : static_cast<uint16_t>(inventory_.itemCount(obj.targetId));
-                        objs.push_back(nm.substr(0, 24) + " " + std::to_string(cur) + "/" + std::to_string(std::max<int>(1, obj.requiredCount)));
+                    if(layout.id!=q.questId || layout.completed!=pauseQuestShowCompleted_ ||
+                       layout.columns!=columns || layout.language!=languageId_) {
+                        QuestMetaInfo meta = db_.questMeta(q.questId);
+                        std::vector<std::string> objs;
+                        for (size_t oi = 0; oi < std::min<size_t>(meta.objectives.size(), q.objProgress.size()); ++oi) {
+                            const auto& obj = meta.objectives[oi];
+                            std::string nm = (meta.completeType == 4) ? db_.monsterName(obj.targetId) :
+                            (meta.completeType == 3 || meta.completeType == 0) ? db_.npcName(obj.targetId) : db_.itemName(obj.targetId);
+                            if (nm.empty() || nm == meta.title) nm = "Progress";
+                            uint16_t cur = (meta.completeType == 4 || meta.completeType == 3 || obj.completionEventId >= 0) ? q.objProgress[oi] : static_cast<uint16_t>(inventory_.itemCount(obj.targetId));
+                            if(meta.completeType==0) cur=q.complete?1:0;
+                            if((meta.completeType==3 || meta.completeType==4) && !cur && meta.objectives.size()==1) cur=q.progress;
+                            objs.push_back(nm + " " + std::to_string(std::min<int>(cur,std::max<int>(1,obj.requiredCount))) + "/" + std::to_string(std::max<int>(1, obj.requiredCount)));
+                        }
+                        if (meta.completeType == 2 && meta.endNpcId >= 0) {
+                            objs.push_back("To " + db_.npcName(meta.endNpcId));
+                            if (meta.targetMapId >= 0) objs.push_back(db_.mapName(meta.targetMapId));
+                        }
+                        prepareDetail(meta, objs, false);
                     }
-                    if (meta.completeType == 2 && meta.endNpcId >= 0) {
-                        objs.push_back("To " + db_.npcName(meta.endNpcId));
-                        if (meta.targetMapId >= 0) objs.push_back(db_.mapName(meta.targetMapId));
-                    }
-                    drawQuestDetailBox(meta, objs, false);
+                    drawQuestDetailBox();
                 }
             }
         } else {
-            if (completedQuestScratch_.size() != quests_.completed.size()) {
-                completedQuestScratch_.assign(quests_.completed.begin(), quests_.completed.end());
-                std::sort(completedQuestScratch_.begin(), completedQuestScratch_.end());
-            }
-            const auto& comp = completedQuestScratch_;
+            const auto& comp=completedJournalIds();
             if (comp.empty()) {
-                r.drawText(ox + 138.0f * uiScale, oy + 128.0f * uiScale, 1, "No completed quests.", kInkDark);
+                r.drawText(ox + 138.0f * uiScale, oy + 128.0f * uiScale, 1, "No completed quests.", mutedText);
             } else {
                 const int qStart = pauseQuestFirst(pauseCursor_);
                 const size_t qEnd = std::min(comp.size(), static_cast<size_t>(qStart) + kPauseQuestRows);
-                for (size_t i = static_cast<size_t>(qStart); i < qEnd; ++i) {
+                for (size_t i = static_cast<size_t>(qStart); !pauseDetailOpen_ && i < qEnd; ++i) {
                     QuestMetaInfo meta = db_.questMeta(comp[i]);
                     const auto row = pauseQuestRow(static_cast<int>(i) - qStart);
-                    drawListRow(row, static_cast<int>(i) == pauseCursor_);
-                    const bool done = true;
-                    const Color ink = done ? Color{255, 226, 120, 255} : kInkLight;
-                    textAt(73, row.y + 11, done ? "!" : "?", kInkGold);
-                    if (meta.isMainQuest) textAt(85, row.y + 11, "MAIN", kInkGold);
-                    const float titleX = meta.isMainQuest ? 115.0f : 87.0f;
-                    const int chars = int((362 - titleX) * uiScale / 6);
-                    textAt(titleX, row.y + 11, pauseLabel(meta.title, chars - (done ? 7 : 0)) +
-                           (done ? " [DONE]" : ""), ink);
-                    textAt(369, row.y + 11, ">", kInkGold);
+                    bulletin(row,int(i)==pauseCursor_,meta,true,"DONE");
                 }
                 if (pauseDetailOpen_ && pauseCursor_ < static_cast<int>(comp.size())) {
-                    QuestMetaInfo meta = db_.questMeta(comp[pauseCursor_]);
-                    drawQuestDetailBox(meta, {}, true);
+                    if(layout.id!=comp[pauseCursor_] || layout.completed!=pauseQuestShowCompleted_ ||
+                       layout.columns!=columns || layout.language!=languageId_) {
+                        QuestMetaInfo meta = db_.questMeta(comp[pauseCursor_]);
+                        prepareDetail(meta, {}, true);
+                    }
+                    drawQuestDetailBox();
                 }
             }
         }
     } else {
         // SYSTEM (with < Slot N > touch switcher + slot summary preview)
-        const std::string slotNum = std::to_string(pauseSaveSlot_ + 1);
+        const std::string slotNum = pauseSaveSlot_ == kAutoSaveSlot ? "AUTO" : ("S" + std::to_string(pauseSaveSlot_ + 1));
         const SaveSlotSummary& sum = saveSlotSummaries_[static_cast<size_t>(std::clamp(pauseSaveSlot_, 0, 3))];
         const std::string sumLabel = sum.exists
             ? ("Lv." + std::to_string(sum.heroLevel) + " " + pauseLabel(db_.mapName(static_cast<uint16_t>(sum.mapId)), 11))
@@ -7969,23 +8629,51 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                 r.drawText(ox + 84 * uiScale, oy + 109 * uiScale, 1, sumLabel, kInkLight);
             drawButton(RP(systemCancel));
             drawButton(RP(systemConfirm), true);
-            r.drawText(ox + 103 * uiScale, oy + 162 * uiScale, 1, "B: CANCEL", kInkLight);
-            r.drawText(ox + 255 * uiScale, oy + 162 * uiScale, 1, "A: CONFIRM", kInkLight);
+            r.drawText(ox + 103 * uiScale, oy + 162 * uiScale, 1, vp_.showControllerHints ? "B: CANCEL" : "CANCEL", kInkLight);
+            r.drawText(ox + 255 * uiScale, oy + 162 * uiScale, 1, vp_.showControllerHints ? "A: CONFIRM" : "CONFIRM", kInkLight);
             return;
         }
         static constexpr const char* rootLabels[] = {"SAVE", "HELP", "SETTINGS", "MAIN MENU"};
         const bool slots = systemPage_ == SystemPage::Slots;
         if (systemPage_ != SystemPage::Root)
             textAt(199, 32, slots ? "SAVE / LOAD" : "SETTINGS", kInkCrimson);
-        if (slots) textAt(103, 149, "LEFT / RIGHT: SLOT    A: SELECT", kInkDark);
-        for (int s = 0; s < systemRowCount(); ++s) {
-            const auto row = pauseSysRowRect(s);
-            const bool sel = s == pauseCursor_;
-            drawListRow(row, sel);
-            if (systemPage_ == SystemPage::Root) {
-                for (float side : {row.x+14, row.x+row.w-18})
-                    r.drawRect(R(side, row.y+row.h/2-2, 4, 4), sel ? kInkGold : Color{158,112,68,255});
+        if (slots) textAt(103, 149, vp_.showControllerHints ? "LEFT / RIGHT: SLOT    A: SELECT" : "Tap < > to choose slot", mutedText);
+        const bool root=systemPage_==SystemPage::Root;
+        const auto plates=root?getSheetTex(r,sprites_.titleSheet()):TextureHandle{};
+        if(root) {
+            ironPanel(r,R(14,42,264,240),false);
+            ironPanel(r,R(288,42,178,240));
+            const auto gear=getSheetTex(r,sprites_.mainMenuSheet());
+            if(gear) r.drawTexture(gear,{243,331,45,45},R(298,52,18,18),false,{255,255,255,255});
+            textAt(320,57,"Current Settings",brightGold);
+            r.drawRect(R(296,74,162,1),brass);
+            if(systemDisplay_.preset>=0) {
+                const auto& display=systemDisplay_;
+                textAt(300,90,display.preset==2?"Display  3:2 480x320":display.preset==1?"Display  Zoom H:192":"Display  512x384",warmText);
+                textAt(300,114,display.smooth?"Filter   Smooth":"Filter   Crisp",warmText);
+                textAt(300,138,display.fps?"FPS      ON":"FPS      OFF",warmText);
+            } else {
+                textAt(300,90,audioMuted_?"Audio    OFF":"Audio    ON",warmText);
+                textAt(300,114,pauseLabel(sumLabel,22),warmText);
+                textAt(300,138,"Filter   Crisp",warmText);
             }
+            textAt(300,162,"Speed    "+std::to_string(gameSpeed_)+"x",warmText);
+            textAt(300,186,languageId_?"Language Francais":"Language English",warmText);
+            textAt(300,210,"Save     "+slotNum,brightGold);
+        }
+        for (int s = 0; s < systemRowCount(); ++s) {
+            const auto row = pauseSysRowRect(s,root);
+            const bool sel = s == pauseCursor_;
+            if(root && plates) {
+                r.drawTexture(plates,sourceRect(sel?carnia::wood:carnia::stone),RP(row),false,{255,255,255,255});
+                if(sel) {
+                    r.drawBorder(RP(row),1,focusTeal);
+                    centerLabel(r,R(row.x,row.y+1,row.w,row.h),rootLabels[s],paperInk);
+                }
+                centerLabel(r,RP(row),rootLabels[s],sel?Color{255,247,228,255}:Color{43,26,16,255});
+                continue;
+            }
+            drawListRow(row, sel);
             std::string label;
             if (slots) {
                 label = std::string(s == 0 ? "Save" : "Load") + " (Slot " + slotNum + ": " + sumLabel + ")";
@@ -7997,7 +8685,7 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             } else if (systemPage_ == SystemPage::Settings) {
                 switch (s) {
                 case 0: label = "Game Speed: " + std::to_string(gameSpeed_) + "x"; break;
-                case 1: label = "Display: Cycle Preset"; break;
+                case 1: label = vp_.hasSecondScreen ? "Display: Cycle Preset" : "Display: Widescreen"; break;
                 case 2: label = languageId_ == 0 ? "Language: English" : "Language: Francais"; break;
                 case 3: label = audioMuted_ ? "Audio: OFF" : "Audio: ON"; break;
                 }
@@ -8012,16 +8700,33 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             const float cx = ox + (row.x + right) * uiScale * 0.5f;
             const float cy = oy + (row.y + row.h * 0.5f) * uiScale;
             r.drawText(std::round(cx - 3.0f * scale * label.size()), std::round(cy - 4 * scale),
-                       scale, label, sel ? Color{255,252,222,255} : kInkLight);
+                       scale, label, slots && s==1 && !sum.exists ? Color{145,133,117,255} : sel ? Color{255,252,222,255} : kInkLight);
         }
         if (systemPage_ != SystemPage::Root) {
             drawButton(RP(systemBack));
-            textAt(systemBack.x + 40, systemBack.y + 9, "B: BACK", kInkLight);
+            textAt(systemBack.x + 40, systemBack.y + 9, vp_.showControllerHints ? "B: BACK" : "BACK", kInkLight);
         }
     }
 }
 
 bool GameApp::saveSlot(int slot0to3) {
+    if (!canManualSaveSlot(slot0to3)) return false;
+    return writeSlotInternal(slot0to3);
+}
+
+void GameApp::autoSave(bool force) {
+    if (mode_ == AppMode::Title || mode_ == AppMode::ClassSelect || mode_ == AppMode::GameOver) return;
+    if (!force && autoSaveCooldownSec_ > 0.0f) {
+        pendingAutoSave_ = true;
+        return;
+    }
+    if (writeSlotInternal(kAutoSaveSlot)) {
+        autoSaveCooldownSec_ = 15.0f;
+        pendingAutoSave_ = false;
+    }
+}
+
+bool GameApp::writeSlotInternal(int slot0to3) {
     legacyExportFailed_ = false;
     if (slot0to3 < 0 || slot0to3 >= 4) return false;
     NativeSaveState st;
@@ -8072,6 +8777,8 @@ bool GameApp::loadSlot(int slot0to3) {
     party_ = st.party;
     absentStoryMembers_ = std::move(st.absentStoryMembers);
     pendingQuestItems_ = std::move(st.pendingQuestItems);
+    pendingQuestItems_.erase(std::remove_if(pendingQuestItems_.begin(), pendingQuestItems_.end(),
+        [](uint16_t id) { return GameDatabase::isBackpackItem(id); }), pendingQuestItems_.end());
     retryGrantSec_ = 0.0f;
     partyPresent_ = st.partyPresent;
     inventory_ = st.inventory;
@@ -8205,27 +8912,11 @@ FocusOverlayRect GameApp::getTopCursorOverlay() const {
     FocusOverlayRect fo{};
     const float vw = static_cast<float>(vp_.logicalW);
     const float vh = static_cast<float>(vp_.logicalH);
-    if (mode_ == AppMode::Title) {
-        const float sc = vh / 320.0f;
-        if (titleSavePickerOpen_) {
-            const float pw = std::round(260.0f * sc);
-            const float ph = std::round(170.0f * sc);
-            const float px = std::floor((vw - pw) * 0.5f);
-            const float py = std::floor((vh - ph) * 0.5f);
-            const float sy = py + (36.0f + static_cast<float>(titleSaveSlot_) * 26.0f) * sc - 3.0f;
-            return {true, px + pw * 0.5f, sy + 10.0f * sc, pw - 32.0f * sc, 20.0f * sc};
-        }
-        const float btnW = std::round(210.0f * sc);
-        const float btnH = std::round(46.0f * sc);
-        const float btnY = std::floor((kTitleFirstY + static_cast<float>(titleCursor_) * 52.0f) * sc);
-        return {true, vw * 0.5f, btnY + btnH * 0.5f, btnW, btnH};
-    }
-    if (mode_ == AppMode::ClassSelect) {
-        const float uiSc = vh / 320.0f;
-        const float logW = vw / uiSc;
-        const float slotStep = (logW - 36.0f) / 6.0f;
-        const float bx = 18.0f + static_cast<float>(selectedClassId_) * slotStep + (slotStep - 52.0f) * 0.5f;
-        return {true, (bx + 26.0f) * uiSc, (244.0f + 25.0f) * uiSc, 52.0f * uiSc, 50.0f * uiSc};
+    if (mode_ == AppMode::Title || mode_ == AppMode::ClassSelect) {
+        const FrontLayout front(vw,vh);
+        const Rect b = mode_ == AppMode::ClassSelect ? front.podium(selectedClassId_) :
+                       titleSavePickerOpen_ ? front.slot(titleSaveSlot_) : front.button(titleCursor_);
+        return {true,b.x+b.w/2,b.y+b.h/2,b.w,b.h};
     }
     if (mode_ == AppMode::Cutscene && !events_.choices.empty()) {
         const auto& popup = dialogChoiceLayout();
@@ -8300,13 +8991,13 @@ FocusOverlayRect GameApp::getTopCursorOverlay() const {
         return makeF(pausePartyRow(pauseCursor_));
     }
     if (pauseTab_ == 4) {
-        if (pauseDetailOpen_) return makeF({210.0f, 210.0f, 72.0f, 24.0f});
+        if (pauseDetailOpen_) return makeF(questDetailOk);
         const size_t qCount = pauseQuestShowCompleted_ ? quests_.completed.size() : quests_.active.size();
         if (qCount == 0) return fo;
         const int qStart = pauseQuestFirst(pauseCursor_);
         return makeF(pauseQuestRow(pauseCursor_ - qStart));
     }
-    return makeF(pauseSysRowRect(std::clamp(pauseCursor_, 0, systemRowCount() - 1)));
+    return makeF(pauseSysRowRect(std::clamp(pauseCursor_, 0, systemRowCount() - 1),systemPage_==SystemPage::Root));
 }
 
 void GameApp::setWorldMapFocus(int nodeId) {
@@ -8341,6 +9032,7 @@ bool GameApp::triggerWorldMapWarp() {
             }
             map_.snapCamera(party_[activePartyIdx_].pos, vp_);
             populateMapEntities(node.targetMapId);
+            autoSave(false);
             mode_ = AppMode::Gameplay;
             return true;
         }
@@ -8458,7 +9150,7 @@ void GameApp::advanceCutsceneDialog() {
 }
 
 void GameApp::skipCutscene() {
-    if (mode_ != AppMode::Cutscene || !events_.canSkipDialog()) return;
+    if (mode_ != AppMode::Cutscene || !events_.choices.empty() || !events_.canSkipDialog()) return;
     panRemaining_ = 0.0f;
     snapCutsceneActorsToTargets();
     auto cb = makeEventCallbacks();
@@ -8478,6 +9170,8 @@ void GameApp::cancelNpcChatIfAllowed() {
 void GameApp::setLanguage(int langId) {
     languageId_ = langId;
     fonts_.loadLanguage(resDir_, langId);
+    if (!classPreviews_[0].name.empty()) prepareClassLabels();
+    refreshSaveSlotSummaries();
     monsterInfoCache_.clear();
     cachedNpcBadgeStateHash_ = 0;
     cachedNpcQuestBadge_.clear();
@@ -8489,19 +9183,14 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
     const float vh = static_cast<float>(vp_.logicalH);
 
     if (mode_ == AppMode::Title) {
-        const float sc = vh / 320.0f;
+        const FrontLayout front(vw,vh);
         if (titleSavePickerOpen_) {
-            const float pw = std::round(316.0f * sc);
-            const float ph = std::round(182.0f * sc);
-            const float px = std::floor((vw - pw) * 0.5f);
-            const float py = std::floor((vh - ph) * 0.5f);
-            if (!Rect{px, py, pw, ph}.contains(lx, ly)) {
+            if (!front.picker().contains(lx,ly)) {
                 titleSavePickerOpen_ = false;
                 return true;
             }
             for (int s = 0; s < 4; ++s) {
-                const float sy = py + (34.0f + static_cast<float>(s) * 30.0f) * sc - 3.0f;
-                if (Rect{px + 14.0f * sc, sy, pw - 28.0f * sc, 25.0f * sc}.contains(lx, ly)) {
+                if (front.slot(s).contains(lx,ly)) {
                     if (titleSaveSlot_ == s && slotExists(s)) {
                         if (loadSlot(s)) titleSavePickerOpen_ = false;
                     } else {
@@ -8512,12 +9201,8 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             }
             return true;
         }
-        const float btnW = std::round(210.0f * sc);
-        const float btnH = std::round(46.0f * sc);
-        const float btnX = std::floor((vw - btnW) * 0.5f);
         for (int b = 0; b < 2; ++b) {
-            const float btnY = std::floor((kTitleFirstY + static_cast<float>(b) * 52.0f) * sc);
-            if (Rect{btnX, btnY, btnW, btnH}.contains(lx, ly)) {
+            if (front.button(b).contains(lx,ly)) {
                 if (b == 1 && !anySaveExists()) return true;
                 titleCursor_ = b;
                 if (b == 1) {
@@ -8538,25 +9223,18 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
     }
 
     if (mode_ == AppMode::ClassSelect) {
-        const float uiSc = vh / 320.0f;
-        const float logW = vw / uiSc;
-        const float cxMid = logW * 0.5f;
-        auto R = [&](float x, float y, float w, float h) -> Rect {
-            return {x * uiSc, y * uiSc, w * uiSc, h * uiSc};
-        };
-        if (R(logW - 45.0f, 4.0f, 42.0f, 40.0f).contains(lx, ly)) {
+        const FrontLayout front(vw,vh);
+        if (front.back().contains(lx,ly)) {
             titleSavePickerOpen_ = false;
             mode_ = AppMode::Title;
             return true;
         }
-        if (R(cxMid - 38.0f, 194.0f, 76.0f, 32.0f).contains(lx, ly)) {
+        if (front.confirm().contains(lx,ly)) {
             startNewGame(selectedClassId_);
             return true;
         }
-        const float slotStep = (logW - 36.0f) / 6.0f;
         for (int i = 0; i < 6; ++i) {
-            const float bx = 18.0f + static_cast<float>(i) * slotStep + (slotStep - 52.0f) * 0.5f;
-            if (R(bx, 244.0f, 52.0f, 50.0f).contains(lx, ly)) {
+            if (front.podium(i).contains(lx,ly)) {
                 selectClass(i);
                 return true;
             }
@@ -8650,7 +9328,7 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
         auto R = [&](float x, float y, float w, float h) -> Rect {
             return {ox + x * sc, oy + y * sc, w * sc, h * sc};
         };
-        if (R(372.0f, 267.0f, 58.0f, 19.0f).contains(lx, ly) || !R(36.0f, 20.0f, 408.0f, 280.0f).contains(lx, ly)) {
+        if (R(365,267,65,19).contains(lx, ly) || !R(36,16,408,286).contains(lx, ly)) {
             shop_.close();
             mode_ = AppMode::Gameplay;
             return true;
@@ -8660,7 +9338,7 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
         const float tabW = isStor ? 184.0f : 122.0f;
         for (int t = 0; t < tabCount; ++t) {
             const float tx = 50.0f + static_cast<float>(t) * (tabW + 6.0f);
-            if (R(tx, 46.0f, tabW, 18.0f).contains(lx, ly)) {
+            if (R(tx, 46.0f, tabW, 19.0f).contains(lx, ly)) {
                 shop_.setTabMode(t);
                 return true;
             }
@@ -8765,14 +9443,14 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             return R(pr.x, pr.y, pr.w, pr.h);
         };
         if (dropCount_ > 0) {
-            if (RP(dropCancel).contains(lx, ly) || RP(pauseCloseBtn()).contains(lx, ly)) dropCount_ = 0;
+            if (RP(dropCancel).contains(lx, ly) || RP(pauseFooterBackRect()).contains(lx, ly)) dropCount_ = 0;
             else if (RP(dropLess).contains(lx, ly)) adjustDropCount(-1);
             else if (RP(dropMore).contains(lx, ly)) adjustDropCount(1);
             else if (RP(dropConfirm).contains(lx, ly)) confirmDrop();
             return true;
         }
         if (pauseTab_ == 5 && pauseDetailOpen_) {
-            if (RP(systemCancel).contains(lx, ly) || RP(pauseCloseBtn()).contains(lx, ly)) pauseDetailOpen_ = false;
+            if (RP(systemCancel).contains(lx, ly) || RP(pauseFooterBackRect()).contains(lx, ly)) pauseDetailOpen_ = false;
             else if (RP(systemConfirm).contains(lx, ly)) activateSystemRow();
             return true;
         }
@@ -8781,15 +9459,20 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             playSfxById(0);
             return true;
         }
-        if (pauseTab_ == 2 && pauseSkillAction_ >= 0 &&
-            (RP(pauseCloseBtn()).contains(lx, ly) || R(47, 30, 350, 163).contains(lx, ly))) {
-            if (RP(pauseCloseBtn()).contains(lx, ly) || R(321, 39, 65, 25).contains(lx, ly))
-                pauseSkillAction_ = -1;
+        if (pauseTab_ == 2 && pauseSkillAction_ >= 0 && RP(pauseFooterBackRect()).contains(lx, ly)) {
+            pauseSkillAction_ = -1;
+            playSfxById(0);
             return true;
         }
-        if (RP(pauseCloseBtn()).contains(lx, ly)) {
+        if (RP(pauseFooterBackRect()).contains(lx, ly)) {
             if (pauseTab_ == 4 && pauseDetailOpen_) {
                 pauseDetailOpen_ = false;
+                playSfxById(0);
+                return true;
+            }
+            if (pauseTab_ == 5 && (pauseDetailOpen_ || systemPage_ != SystemPage::Root)) {
+                if (pauseDetailOpen_) pauseDetailOpen_ = false;
+                else leaveSystemPage();
                 playSfxById(0);
                 return true;
             }
@@ -8797,7 +9480,7 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             playSfxById(1);
             return true;
         }
-        if (pauseTab_ == 4 && pauseDetailOpen_ && !R(54, 30, 334, 216).contains(lx, ly))
+        if (pauseTab_ == 4 && pauseDetailOpen_ && !R(44, 32, 392, 260).contains(lx, ly))
             return true;
         for (int t = 0; t < 6; ++t) {
             if (RP(pauseTabHitRect(t)).contains(lx, ly)) {
@@ -8806,15 +9489,23 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
                 return true;
             }
         }
-        for (int i = 0; i < 3; ++i) {
-            const PauseUiRect tr = pausePartyTabRect(i);
-            if (partyPresent_[i] && RP(tr).contains(lx, ly)) {
-                setMenuCharIdx(i);
-                playSfxById(0);
-                return true;
+        int partyCountTouch = 0;
+        for (int i = 0; i < 3; ++i) if (partyPresent_[i]) ++partyCountTouch;
+        const int ci = (menuCharIdx_ >= 0 && menuCharIdx_ < 3 && partyPresent_[menuCharIdx_]) ? menuCharIdx_ : activePartyIdx_;
+        if (partyCountTouch > 1 && pauseTab_ <= 2) {
+            if (RP(pauseCharSwitchRect(pauseTab_, false)).contains(lx, ly)) {
+                for (int step = 1; step <= 3; ++step) {
+                    const int prev = (ci + 3 - step) % 3;
+                    if (partyPresent_[prev]) { setMenuCharIdx(prev); playSfxById(0); return true; }
+                }
+            }
+            if (RP(pauseCharSwitchRect(pauseTab_, true)).contains(lx, ly)) {
+                for (int step = 1; step <= 3; ++step) {
+                    const int next = (ci + step) % 3;
+                    if (partyPresent_[next]) { setMenuCharIdx(next); playSfxById(0); return true; }
+                }
             }
         }
-        const int ci = (menuCharIdx_ >= 0 && menuCharIdx_ < 3 && partyPresent_[menuCharIdx_]) ? menuCharIdx_ : activePartyIdx_;
         if (pauseTab_ == 0) {
             for (int s = 0; s < 5; ++s) {
                 if (party_[ci].statPoints > 0 && RP(pauseStatPlusRect(s)).contains(lx, ly)) {
@@ -8830,14 +9521,11 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
         } else if (pauseTab_ == 1) {
             for (int page = 0; page < Inventory::kBagPages; ++page) {
                 if (!RP(pauseBagPageRect(page)).contains(lx, ly)) continue;
-                pauseBagPage_ = page;
-                pauseDetailOpen_ = true;
-                pauseCursor_ = page * Inventory::kBagPageSize;
-                playSfxById(0);
+                selectPauseBag(page);
                 return true;
             }
             // Footer action buttons
-            if (R(54.0f, 232.0f, 76.0f, 18.0f).contains(lx, ly)) {
+            if (RP(equipUseRect()).contains(lx, ly)) {
                 if (pauseDetailOpen_) {
                     const int raw = inventory_.bagIndexForCell(pauseCursor_);
                     if (raw >= 0 && pauseShowUse(inventory_.bag[raw].itemId)) useOrEquipBagIndexForChar(raw, ci);
@@ -8846,7 +9534,7 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
                 }
                 return true;
             }
-            if (pauseDetailOpen_ && R(136.0f, 232.0f, 54.0f, 18.0f).contains(lx, ly)) {
+            if (pauseDetailOpen_ && RP(equipDropRect()).contains(lx, ly)) {
                 adjustDropCount(1);
                 return true;
             }
@@ -8884,22 +9572,38 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             const auto& activeSkills = db_.activeSkillsForClass(static_cast<uint8_t>(party_[ci].classId));
             const auto& passiveSkills = db_.passiveSkillsForClass(static_cast<uint8_t>(party_[ci].classId));
             const auto& listForPane = pauseSkillPane_ == 0 ? activeSkills : passiveSkills;
-            if (pauseCursor_ < static_cast<int>(listForPane.size())) {
+            if (pauseSkillAction_ >= 0) {
+                if (RP(pauseSkillBindCancelRect()).contains(lx, ly)) {
+                    pauseSkillAction_ = -1;
+                    playSfxById(0);
+                    return true;
+                }
+                if (RP(pauseShortcutPageRect()).contains(lx, ly)) {
+                    toggleShortcutPage();
+                    playSfxById(0);
+                    return true;
+                }
+                for (int i = 0; i < 6; ++i) {
+                    if (!RP(pauseSkillActionRect(i)).contains(lx, ly)) continue;
+                    if (pauseCursor_ >= 0 && pauseCursor_ < static_cast<int>(listForPane.size())) {
+                        assignSkillToShortcut(listForPane[pauseCursor_].actId, i);
+                    }
+                    return true;
+                }
+                if (!R(10, 208, 460, 84).contains(lx, ly)) {
+                    pauseSkillAction_ = -1;
+                }
+                return true;
+            }
+            if (pauseCursor_ >= 0 && pauseCursor_ < static_cast<int>(listForPane.size())) {
                 const auto actId = listForPane[pauseCursor_].actId;
-                if (RP(pauseSkillActionRect(6)).contains(lx, ly)) {
+                if (RP(pauseSkillLearnRect()).contains(lx, ly)) {
                     playSfxById(learnOrUpgradeSkill(ci, actId) ? 16 : 2);
                     return true;
                 }
-                if (bindingSkillIndex() >= 0) {
-                    if (RP(pauseShortcutPageRect()).contains(lx, ly)) {
-                        toggleShortcutPage();
-                        return true;
-                    }
-                    for (int i = 0; i < 6; ++i) {
-                        if (!RP(pauseSkillActionRect(i)).contains(lx, ly)) continue;
-                        playSfxById(assignSkillToShortcut(actId, i) ? 1 : 2);
-                        return true;
-                    }
+                if (RP(pauseSkillBindBtnRect()).contains(lx, ly)) {
+                    openSkillBindMode();
+                    return true;
                 }
             }
             for (int p = 0; p < 2; ++p) {
@@ -8920,7 +9624,7 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
                     playSfxById(0);
                     return true;
                 }
-                if (mercenaries_.occupiedCount() > 0 && R(226.0f, 38.0f, 84.0f, 18.0f).contains(lx, ly)) {
+                if (mercenaries_.occupiedCount() > 0 && R(278.0f, 44.0f, 96.0f, 18.0f).contains(lx, ly)) {
                     toggleReserveTarget();
                     playSfxById(0);
                     return true;
@@ -8945,19 +9649,19 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
                 return true;
             }
             if (RP(pauseReserveRow).contains(lx, ly)) {
-                pauseCursor_ = 3;
-                pauseMercPickerOpen_ = true;
-                pauseMercCursor_ = 0;
+                openPartyReserve();
                 playSfxById(1);
                 return true;
             }
             for (int i = 0; i < 3; ++i) {
-                if (partyPresent_[i] && RP(pausePartyAi(i)).contains(lx, ly)) {
-                    setMenuCharIdx(i);
-                    int nextAi = (static_cast<int>(party_[i].aiMode) + 1) % 4;
-                    party_[i].aiMode = static_cast<PartyAiMode>(nextAi);
-                    playSfxById(0);
-                    return true;
+                if (partyPresent_[i]) {
+                    for (int mode = 0; mode < 4; ++mode) {
+                        if (RP(pausePartyAiPill(i, mode)).contains(lx, ly)) {
+                            party_[i].aiMode = static_cast<PartyAiMode>(mode);
+                            playSfxById(0);
+                            return true;
+                        }
+                    }
                 }
                 if (RP(pausePartyRow(i)).contains(lx, ly)) {
                     if (partyPresent_[i]) {
@@ -8975,30 +9679,28 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             }
         } else if (pauseTab_ == 4) {
             if (pauseDetailOpen_) {
-                if (R(344.0f, 104.0f, 28.0f, 28.0f).contains(lx, ly)) {
+                if (pauseQuestScroll_>0 && R(404.0f, 104.0f, 28.0f, 28.0f).contains(lx, ly)) {
                     pauseQuestScroll_ = std::max(0, pauseQuestScroll_ - 2);
                     return true;
                 }
-                if (R(344.0f, 164.0f, 28.0f, 28.0f).contains(lx, ly)) {
+                if (pauseQuestScroll_<pauseQuestMaxScroll_ && R(404.0f, 150.0f, 28.0f, 28.0f).contains(lx, ly)) {
                     pauseQuestScroll_ = std::min(pauseQuestMaxScroll_, pauseQuestScroll_ + 2);
                     return true;
                 }
-                if (R(210.0f, 210.0f, 72.0f, 24.0f).contains(lx, ly)) {
+                if (RP(questDetailOk).contains(lx, ly)) {
                     pauseDetailOpen_ = false;
                     playSfxById(0);
                     return true;
                 }
                 return true;
             }
-            if (R(58, 31, 121, 19).contains(lx, ly)) {
-                pauseQuestShowCompleted_ = false;
-                pauseCursor_ = 0;
+            if (R(10, 34, 130, 20).contains(lx, ly)) {
+                selectJournalEntry(false,0);
                 playSfxById(0);
                 return true;
             }
-            if (R(181, 31, 204, 19).contains(lx, ly)) {
-                pauseQuestShowCompleted_ = true;
-                pauseCursor_ = 0;
+            if (R(146, 34, 150, 20).contains(lx, ly)) {
+                selectJournalEntry(true,0);
                 playSfxById(0);
                 return true;
             }
@@ -9019,7 +9721,7 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
                 return true;
             }
             for (int s = 0; s < systemRowCount(); ++s) {
-                if (!RP(pauseSysRowRect(s)).contains(lx, ly)) continue;
+                if (!RP(pauseSysRowRect(s,systemPage_==SystemPage::Root)).contains(lx, ly)) continue;
                 pauseCursor_ = s;
                 if (systemPage_ == SystemPage::Slots) {
                     for (int direction : {-1, 1}) {
