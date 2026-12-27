@@ -12,10 +12,6 @@ inline uint16_t readU16LE(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
 
-inline int16_t readI16LE(const uint8_t* p) {
-    return static_cast<int16_t>(readU16LE(p));
-}
-
 inline uint32_t readU24LE(const uint8_t* p) {
     return static_cast<uint32_t>(p[0]) |
            (static_cast<uint32_t>(p[1]) << 8) |
@@ -287,6 +283,27 @@ bool MemoryText::parse(const std::vector<uint8_t>& data) {
 const std::string& MemoryText::get(size_t index) const {
     static const std::string kEmpty;
     return index < strings.size() ? strings[index] : kEmpty;
+}
+
+bool extractMapFromPack(const std::vector<uint8_t>& packData, int mapId, std::vector<uint8_t>& outMapBytes) {
+    outMapBytes.clear();
+    if (mapId < 0 || packData.size() < 5) return false;
+    const uint32_t count = readU32LE(packData.data());
+    if (static_cast<uint32_t>(mapId) >= count) return false;
+    const size_t base = 5 + static_cast<size_t>(count) * 3;
+    if (base > packData.size()) return false;
+    const uint32_t start = (mapId == 0) ? 0u : readU24LE(&packData[5 + static_cast<size_t>(mapId - 1) * 3]);
+    const uint32_t end = readU24LE(&packData[5 + static_cast<size_t>(mapId) * 3]);
+    if (end < start || base + end > packData.size()) return false;
+    const uint8_t* ptr = &packData[base + start];
+    const size_t len = end - start;
+    if (len == 0) return false;
+    if (len > 1 && ptr[0] == 0x00) {
+        outMapBytes.assign(ptr + 1, ptr + len);
+    } else {
+        outMapBytes.assign(ptr, ptr + len);
+    }
+    return !outMapBytes.empty();
 }
 
 bool GameDat::parse(const std::vector<uint8_t>& data) {

@@ -1,0 +1,29 @@
+# Android Beta 0.1
+
+**0.1.0-beta** · `android-v0.1.0-beta` · ARM64 · Android 7.0+ · OpenGL ES 2.0
+
+First Android prerelease of the native engine. Download **Inotia3-Android-0.1.0-beta-arm64-v8a.apk** and its **.sha256** file. On first launch, select **IMPORT APK / ZIP** and supply your own original game data.
+
+**APK SHA-256** `87106d6622242e0b783f6d006f0b12da3c54b35b3bc4fddfa7136208561ff456`
+
+## Highlights
+
+- The brown pixel-art HUD pairs a floating thumbstick with attack and skill buttons. Compact party indicators show HP and MP.
+- MENU pauses play. Inspect items, equipment and skills for different party members. SYS groups save management, control options and Settings.
+- The minimap opens a local map with exits, NPCs, quest markers and a pin you can clear by tapping it again.
+- Choose 4× or 5× integer world scaling while keeping the HUD at its own size. The default is 5×. Display options include 60 and 120 FPS targets.
+- Small maps extend into shaded stone or forest terrain. Defeated enemies briefly break into fading pixels.
+- Continue and load handle affected older Ameli checkpoints. Quest and boss checkpoints write to the active manual slot once gameplay is safe.
+
+## Before updating
+
+Save manually and keep a backup if available. Package `com.inotia3.engine` uses version code **2**, following development builds marked `0.2.0-native` with code 1. This private beta uses the project testing certificate. Install in place only over builds signed with the same key. If Android reports a signature conflict, preserve the existing installation and saves.
+
+## Known limits
+
+- Hardware checks used development builds on one Infinix X6873 at 2720 × 1224. The packaged release build has separate build, unit and signature checks.
+- Frame rate depends on the display, device load and thermal conditions. Added map margins are scenery. Some edges may repeat or show seams.
+- The mob effect was checked locally with Deep Forest Wolf. Device combat, all boss effects and every quest route remain unverified.
+- Automatic checkpoints can overwrite the bound slot. Save manually before leaving the app.
+
+[Android guide](https://github.com/JRMIA15/Inotia-3-Remake/blob/android-v0.1.0-beta/targets/android_phone/README.md) · [Porting notes](https://github.com/JRMIA15/Inotia-3-Remake/blob/android-v0.1.0-beta/PORTING_NOTES.md)

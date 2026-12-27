@@ -21,7 +21,8 @@ public:
         int buyPrice = 0;
     };
 
-    bool open(uint16_t npcId, bool isStallNpc, const GameDatabase& db);
+    bool open(uint16_t npcId, bool isStallNpc, const GameDatabase& db,
+              int heroLevel = 1, int mapLevel = 1, uint32_t* rngSeed = nullptr);
     bool openStorage(uint16_t npcId);
     void close();
 

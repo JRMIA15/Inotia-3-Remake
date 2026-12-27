@@ -16,6 +16,7 @@ void TileRenderer::shutdown() {
     minimapRen_ = nullptr;
     cachedMapPtr_ = nullptr;
     cachedTilesPtr_ = nullptr;
+    cachedMapId_ = -1;
     minimapW_ = 0;
     minimapH_ = 0;
 }
@@ -23,11 +24,13 @@ void TileRenderer::shutdown() {
 void TileRenderer::renderMinimapBottom(SDL_Renderer* ren, const MapData& map,
                                        int mmX, int mmY, int mmScale,
                                        int camX, int camY, int viewW, int viewH,
-                                       int playerTileX, int playerTileY, bool showPlayer) {
+                                       int playerTileX, int playerTileY, bool showPlayer,
+                                       int mapId) {
     if (!ren || map.width <= 0 || map.height <= 0) return;
 
     const uint16_t* tilesPtr = map.baseLayer.empty() ? nullptr : map.baseLayer.data();
     const bool cacheMiss = !minimapTex_ || minimapRen_ != ren ||
+                           cachedMapId_ != mapId ||
                            cachedMapPtr_ != &map || cachedTilesPtr_ != tilesPtr ||
                            minimapW_ != map.width || minimapH_ != map.height;
     if (cacheMiss) {
@@ -60,6 +63,7 @@ void TileRenderer::renderMinimapBottom(SDL_Renderer* ren, const MapData& map,
             minimapRen_ = ren;
             cachedMapPtr_ = &map;
             cachedTilesPtr_ = tilesPtr;
+            cachedMapId_ = mapId;
             minimapW_ = map.width;
             minimapH_ = map.height;
         }

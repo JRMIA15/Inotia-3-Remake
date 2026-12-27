@@ -12,9 +12,16 @@ class AndroidRender2D final : public native::IRender2D {
 public:
     explicit AndroidRender2D(Gpu2dRenderer& r) : r_(r) {}
 
-    void setScale(float scaleX, float scaleY) { setTransform(0.0f, 0.0f, scaleX, scaleY); }
     void setTransform(float offsetX, float offsetY, float scaleX, float scaleY) {
-        ox_ = offsetX; oy_ = offsetY; sx_ = scaleX; sy_ = scaleY;
+        baseX_ = ox_ = offsetX; baseY_ = oy_ = offsetY;
+        baseSx_ = sx_ = scaleX; baseSy_ = sy_ = scaleY;
+    }
+    void setUniformWorldScale(bool enabled) override { sx_=enabled?baseSy_:baseSx_; }
+    void setMenuScale(float scale, float cx, float cy) override {
+        ox_ = baseX_ + baseSx_ * cx * (1.f - scale);
+        oy_ = baseY_ + baseSy_ * cy * (1.f - scale);
+        sx_ = baseSx_ * scale;
+        sy_ = baseSy_ * scale;
     }
     void onContextLost() { texDims_.clear(); }
 
@@ -36,6 +43,7 @@ public:
 private:
     struct Dim { int w = 1, h = 1; };
     Gpu2dRenderer& r_;
+    float baseX_ = 0.f, baseY_ = 0.f, baseSx_ = 1.f, baseSy_ = 1.f;
     float ox_ = 0.0f;
     float oy_ = 0.0f;
     float sx_ = 1.0f;

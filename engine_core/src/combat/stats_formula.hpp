@@ -76,7 +76,7 @@ struct ComputedStats {
     int hpRegen = 1;
     int mpRegen = 1;
     int hitPermille = 950;
-    BaseStats effectivePrimary{};
+    BaseStats effectivePrimary{0, 0, 0, 0, 0, 0};
 };
 
 /// 1:1 with CAL_Calculate @0x73db0 / CAL_GetType @0x73d54 (RPN formula evaluator).

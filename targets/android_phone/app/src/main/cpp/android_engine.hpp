@@ -1,6 +1,7 @@
 #pragma once
 
 #include "android_hud.hpp"
+#include "frame_clock.hpp"
 #include "android_render2d.hpp"
 #include "game_app.hpp"
 #include "gpu_2d_renderer.hpp"
@@ -10,6 +11,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 namespace inotia3::android {
 
@@ -46,9 +48,16 @@ public:
         if (cbs_.onStopAmbient) cbs_.onStopAmbient();
     }
     void playSfx(const std::string& filename) override {
-        int id = nextSfx_++;
-        if (nextSfx_ > 200) nextSfx_ = 10;
-        if (cbs_.onCreate) cbs_.onCreate(id, filename, false);
+        auto it = sfxIds_.find(filename);
+        int id = 0;
+        if (it != sfxIds_.end()) {
+            id = it->second;
+        } else {
+            id = nextSfx_++;
+            if (nextSfx_ > 73) nextSfx_ = 10;
+            sfxIds_[filename] = id;
+            if (cbs_.onCreate) cbs_.onCreate(id, filename, false);
+        }
         if (cbs_.onPlay) cbs_.onPlay(id, 1);
     }
     void setVolume(int bgmVol, int sfxVol) override {
@@ -60,6 +69,7 @@ private:
     const AudioCallbacks& cbs_;
     bool bgmCreated_ = false;
     int nextSfx_ = 10;
+    std::unordered_map<std::string, int> sfxIds_;
 };
 
 class AndroidEngine {
@@ -70,7 +80,7 @@ public:
     void onSurfaceCreated();
     void onSurfaceChanged(int w, int h, int safeL, int safeT, int safeR, int safeB, float density = 2.0f);
     void onContextLost();
-    void onDrawFrame();
+    int onDrawFrame(int targetFps, int savedScale);
 
     void onTouch(int pointerId, int action, float x, float y);
     void onKey(int androidKeyCode, bool down);
@@ -98,6 +108,8 @@ private:
     int screenW_ = 1280, screenH_ = 720;
     int safeL_ = 0, safeT_ = 0, safeR_ = 0, safeB_ = 0;
     float density_ = 2.0f;
+    int markerMap_ = -1;
+    double nextMarkersMs_ = 0;
     unsigned saveRevision_ = 0;
     double quickDeadlineMs_ = 0;
     int pendingQuickSlot_ = -1;
@@ -110,9 +122,9 @@ private:
     float dpadX_ = 0.0f, dpadY_ = 0.0f;
     float analogX_ = 0.0f, analogY_ = 0.0f;
     bool atkQueued_ = false;
+    bool btnAHeld_ = false;
     bool backQueued_ = false;
     bool pauseActionXQueued_ = false;
-    bool btnBHeld_ = false;
     bool menuQueued_ = false;
     bool prevTabQueued_ = false;
     bool autoBattleQueued_ = false;
@@ -120,7 +132,9 @@ private:
     std::array<bool, 6> slotQueued_{};
     bool pageQueued_ = false;
 
-    double lastFrameMs_ = 0.0;
+    FrameClock frameClock_;
+    double sampleStartMs_ = 0;
+    int frames_ = 0, renderFps_ = 0;
     void refreshSaveSlots();
     void syncViewportTransform();
     void showToast(const std::string& msg, float sec = 1.8f);

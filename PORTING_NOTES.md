@@ -1,5 +1,51 @@
 # PORTING_NOTES.md — Inotia 3: Children of Carnia (Cleanroom C++17 Rebuild)
 
+## Android Beta 0.1
+
+[Release notes](CHANGELOG.md) | [Install and build](targets/android_phone/README.md) | [Phone UI](DESIGN.md)
+
+The beta uses package `com.inotia3.engine`, version `0.1.0-beta`, code **2** and tag `android-v0.1.0-beta`. Earlier entries below are a chronological development log. Their prototype controls, fixed-height viewport and dedicated Android AUTO slot descriptions are historical.
+
+| Area | Current implementation | Evidence and limits |
+| --- | --- | --- |
+| Android | ARM64, API 24+, GLES 2.0. User-provided APK or ZIP on first launch. | The importer unit test covers resources without the legacy library. The game runs in `libinotia3_android.so`. |
+| Timing and display | `frame_clock.hpp` handles frame deltas. Kotlin persists the requested 60/120 FPS and 4x/5x world scale. HUD and menu coordinates remain independent. | Physical pixel steps sampled at 2720 x 1224 on Infinix X6873. Earlier short 120 FPS measurements are specific to that device and build. |
+| Touch UI | Separate MENU and SYS, per-member gear and skills, local map pins, world map and a two-quad pixel thumbstick. | Device checks covered representative panels, S3 reload and HUD. Screen coverage is incomplete. |
+| Checkpoints | `queueCheckpoint` defers writes to `processCheckpoint` for the bound manual slot. The active hero must be alive, in gameplay and clear of events and active bosses. | Temporary saves exercised boss and quest callbacks, ordinary kills and deletion. Legacy exports remain separate from the I3NS v2 native save. |
+| World | Margin painting uses local terrain, cliff transitions, trees and shaded stone. Rendering preserves authored collision and events. | Sacred Tree Ground and Carnian Inn checked on hardware. Other areas may show seams. |
+| Combat | Defeat retires the target immediately. The cached frame dissolves for 420 ms or 620 ms for bosses. Quest substitutions retain their NPC. | Local Deep Forest Wolf render checked at 15 ms intervals. Boss visuals and exact legacy timing remain UNVERIFIED. |
+
+### Release qualification
+
+The Android release build is separate from the debug builds exercised on the Infinix. Use the private beta signing identity for compatible updates. The release contains the engine and UI only. Keep imported files, device backups, signing material and local QA captures outside source control and release assets.
+
+The staged source snapshot passed the native suite, the RG DS Plus ARM64 cross-build, Android release importer test and Gradle release lint and assembly. No RG DS hardware or signed APK installation was part of this release check. The Infinix runs the earlier development build.
+
+The signed APK passed zip alignment and Android signature verification (v2 and v3). Its signing certificate matches the development APK. The manifest identifies version code 2, API 24 minimum, target 34 and a non-debuggable release. The sole native library is the ARM64 engine. The archive check found no original game data, save files or keystores.
+
+## Engineering history
+
+## Batch 1 Fixes (Pre-Compile): Story/Quest Softlocks, `EVTSYSTEM_Process` 1:1 Opcodes, & Map 214–220
+
+- **Map 214–220 Pack Fallback (`map.dat.jpg`):**
+  - `engine_core/src/shared_assets/asset_formats.hpp/.cpp`: Added `extractMapFromPack()` parsing `u32 count`, `u8 pad`, `count × u24_le endOffsets`, skipping leading `0x00` chunk prefix.
+  - `engine_core/src/world/world_map.hpp/.cpp`: Cached `map.dat.jpg` lazily when `m<id>.dat.jpg` is absent; added `refreshMapName()`.
+- **`GameDatabase` Helpers:**
+  - `engine_core/src/shared_assets/game_database.hpp/.cpp`: Added `reloadMemoryTextForLanguage()`, `isSpecialNpc()` (`NPCINFOBASE[+2] & 0x04`), `isStoryCompanionNpc()` (`& 0x02`), `portalStoneLanding()` (`T86 PORTALINFOBASE`), `randomBossCandidates()` (`MONDATABASE` `(r[27] & 0x40) && int8(r[32]) >= 0`); fixed `isInnNpc()` to accept `fid == 0` (`"Break Time"`).
+- **`QuestManager` & Journal Parity:**
+  - `engine_core/src/story/quest_manager.cpp`: Removed `meta.endNpcId < 0` wildcard in `onTalkNpc()`; stopped `onEnterMap()` from prematurely completing `completeType 5/6/7` (`QUESTSYSTEM_IsComplete @0x9a88c`).
+  - `engine_core/src/core/game_app.hpp/.cpp` & `targets/rgds_plus/src/native_hud_adapter.cpp`: Added `visibleActiveQuestIndices()` filtering hidden `flags & 0x20` quests (`QUESTSYSTEM_GetUserQuestSize @0x9a768`), fixed `completedJournalIds()` FNV-1a cache key, fixed Gold `?` for `completeType == 0` + `!n.alive` overhead badge skip, added Touch Up/Down list scroll arrows in Pause Tab 4 (`pauseQuestListUp`/`pauseQuestListDown`).
+- **`EVTSYSTEM_Process @0x87b44` 1:1 Opcodes & Faction:**
+  - `engine_core/src/combat/entity.hpp`: Added `Entity::faction` (`CHAR+0x211`: `0=Friendly, 1=Hostile, 2=Neutral`) and `isHostileTo()`.
+  - `engine_core/src/story/event_vm.hpp/.cpp`: Added `hasMatchingNpcEvent()`, fixed `op=2` swapped protagonist speaker + `NAMEHIDESYSTEM` `"???"`, `op=5/6/8/73` zero-distance/tile `(0,0)`, `op=15/16` French localization, `op=19/20/28` true no-ops, `op=22` `CHAR_RemoveEffect`, `op=46` screen flash, `op=47` floor item spawn, `op=53` actor faction, `op=56` negative damage `CHAR_AddLife(target, -param32)`, `op=63/64` `NAMEHIDESYSTEM`, `op=70` `CHARSYSTEM_ProduceRandomBoss`, `op=71` safe no-op (`UNVERIFIED`), `op=75` game-clear flag (`UNVERIFIED` popup).
+- **`GameApp` Story, Combat 30% HP, Party Swap, WorldMap Warp, & Save Load:**
+  - `engine_core/src/core/game_app.cpp`: Decoupled `op=54/55` (`enterEventPartyBlock`/`exitEventPartyBlock`) from Lasiel; generalized `op=49` (`swapMainPlayer`) for `283/39/177/178/0`; implemented `PARTY_IncludeEvent`/`ExcludeEvent` special-NPC eviction & Wait Room handling; fixed `op=33/34/35/39` for persistent `actorType == 1` monsters & EV395 Lydia `60` removal; fixed `op=25` tile-targeted hate, `op=57/58` `onActorEquip` (`668 -> 940/939`), `op=67` target-scoped `max(1, heroLv - 2)`, `op=9 (newState == 3)` reward turn-in; added `checkMonsterLowHpTrigger()` (`CHAR_AddLife @0x78550` 30% HP capture + `type=6` event); unified all 3 WorldMap warp paths into `triggerWorldMapWarp()` + `canWorldMapWarp()` using `T86 PORTALINFOBASE` / portal stone; fixed `interactNearestNpc` brace-less `if` & full-bag fallthrough; reordered `loadSlot()` to restore `events_` before `restoreDeliveries`; guarded `mode_ = AppMode::Cutscene` with `if (events_.active)`; reset `events_` & `portalCooldownSec_` in `init()`.
+- **New `UNVERIFIED` Items (Batch 1):**
+  - `op=70` clear-tier difficulty global at `0x84eb4` in `CHARSYSTEM_ProduceRandomBoss`.
+  - `op=71` ending portrait overlay objects (`EventObjectSystem_Add @0x88bd2`).
+  - `op=75` clear-data `POPUPMSG_CreateYesNO` dialog (`@0x88d52`).
+- **Build Status:** **NOT compiled yet** (awaiting explicit user approval per `inotia3-rgds-porting` No Auto-Compile guardrail).
+
 ## Phases 1-6 Parity & Fixes Summary (Pre-Compile)
 
 ### Phase 1: Stats/HP/MP/EXP (#19), Backpack/Equip (#14), Pause Menu (#4), Out-of-Combat Regen (QoL #1)
@@ -222,7 +268,7 @@ Workspace menggunakan 3 pilar bersih tanpa dependensi runtime ke `libgame.so`:
 - **Android (`arm64-v8a` via Docker):**
   ```powershell
   docker build -f "d:\Inotia 3\targets\android_phone\Dockerfile.android" -t inotia3-android "d:\Inotia 3\targets\android_phone"
-  docker run --rm -v "d:/Inotia 3:/work" -v inotia3-gradle-cache:/root/.gradle -w /work/targets/android_phone inotia3-android gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --max-workers=2
+  docker run --rm -v "d:/Inotia 3:/work" -v inotia3-debug-signing:/root/.android -v inotia3-gradle-cache:/root/.gradle -w /work/targets/android_phone inotia3-android gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --max-workers=2
   ```
 
 ### Status Workspace Saat Ini
@@ -865,3 +911,254 @@ Source review only. No Gradle, compilation, tests, device runs or deployment. Af
   - **Open Parity/i18n Note:** Toggling `French` updates the `Language: Francais` indicator badge, while System Menu & Pause Menu UI chrome strings (`EQUIP`/`SKILL`/`QUEST`/buttons) remain in English (and `Language: Francais` lacks cedilla `ç`).
 - **Verification Gate:** `git diff --check` exit 0, `inotia3_native_check.exe resources\assets\common\game_res` exit 0.
 - **RG DS+ (`inotia3_rgds.aarch64`):** **NOT compiled yet** (awaiting explicit user approval).
+
+
+## Batch 2 — Combat, Stats, Boss AI, Economy/Drops, Mercenaries, Inventory, Consumables, Collision, Sprites & Save System (1:1 `libgame.so` Parity)
+
+- **Status:** Code edits applied cleanly, **NOT compiled yet** (awaiting explicit user approval per No Auto-Compile guardrail).
+- **Verified `libgame.so` Functions & Addresses Matched:**
+  - `CHAR_InitializeFromBuff @0x7990c` (`BUFFUNITBASE` type `1` `UTIL_Calculate` op, type `5` threat modify, type `6` dispel buff)
+  - `CHAR_UpdateAttrFromEquip @0x744d8` & `CHAR_Act_M_DD @0x7df40` (`a[16]` Magic Resistance permille vs `a[15]` Magic Defense)
+  - `CHAR_UseItem @0x7d41c` (revive scrolls `347` 10%, `647` 100%, `880` 100%; `366`/`1075` SP; `830` `CHAR_InitializeSkill @0x7c514`; `831` `CHAR_InitializeStatus @0x7c5bc`; `878` `CHAR_ProcessFreeWill @0x7ca3c`; `879` `CHAR_ProcessSiegeBomb @0x7d3a0` 160px/16 targets/10000 dmg; `949` `CHAR_ProcessLuckPotion @0x76bd8`; `943..947` `ITEMSYSTEM_IsSuperPotion @0x8ed40`; `1076` `CHAR_UseExitPotion @0x79480`; party-wide `ITEMRECOVERBASE` with `0/0 -> 0xFFFF` full heal; party-wide `ITEMBUFFBASE`)
+  - `CHARSYSTEM_DropItem @0x84624` (all 5 `DROPINFOBASE` slots: Money, `MakeEquip`, `MakeMisc` grouped weighted selector, `MakeUnique`, Fixed `MONSTERDROPBASE`)
+  - `DEALSYSTEM_MakeSale @0x85a08` (`cat = r[2]` weapon/armor/acc filter for `mode == 1`, plus `mode == 3/4/5` random shop stock)
+  - `ITEM_GetPrice @0x8e258` (`clsFlags & 0x01` equip pricing including rings/necklaces, `grade` & `enchantLevel` scaling)
+  - `SPR_Create @0xa0564` / `SPR_SetPalette @0xa06ac` (opt-in `overrideEmbeddedPal` when `externalPalId >= 0` or `slotPalId >= 0`)
+- **Modified Files:**
+  - `engine_core/src/combat/entity.hpp`, `engine_core/src/combat/stats_formula.hpp`, `engine_core/src/combat/stats_formula.cpp`
+  - `engine_core/src/shared_assets/game_database.hpp`, `engine_core/src/shared_assets/game_database.cpp`
+  - `engine_core/src/rpg/shop_mixture.hpp`, `engine_core/src/rpg/shop_mixture.cpp`
+  - `engine_core/src/rpg/inventory.hpp`, `engine_core/src/rpg/inventory.cpp`
+  - `engine_core/src/rpg/mercenary_manager.hpp`, `engine_core/src/rpg/mercenary_manager.cpp`
+  - `engine_core/src/rpg/native_save.hpp`, `engine_core/src/rpg/native_save.cpp`
+  - `engine_core/src/world/collision.cpp`
+  - `engine_core/src/assets/sprite_pack.hpp`, `engine_core/src/assets/sprite_pack.cpp`
+  - `engine_core/src/core/game_app.cpp`
+  - `targets/rgds_plus/src/native_hud_adapter.cpp`
+- **Remaining `UNVERIFIED` Items:**
+  - `GroundDrop` carries base item ID only; equipment grade & options are rolled on pickup (`addItemStack`) instead of at drop time.
+  - `CHAR_UseExitPotion` return-town global offset (currently warps to nearest visited map with `portalStoneLanding`, fallback map `10` Carnia Village).
+  - `CHAR_ProcessSuperPotion` soft-cap check against `CONSTBASE[0x12..0x13]`.
+
+## Batch 3 — UI, UX, Render & Platform Shell Fixes (RG DS Plus & Android, Pre-Compile)
+
+- **Status:** Code edits applied cleanly across `engine_core/`, `targets/rgds_plus/`, and `targets/android_phone/`, **NOT compiled yet** (awaiting explicit user approval per No Auto-Compile guardrail).
+- **Modified Files:**
+  - `engine_core/src/shared_assets/bitmap_font_data.cpp` — Added missing 5×8 ASCII glyphs (`"`, `$`, `;`, `@`, `^`, `~`).
+  - `engine_core/src/assets/sprite_pack.cpp` — Fixed rotated off-center `rSpan` calculation (`std::hypot(maxXDist, maxYDist)`).
+  - `engine_core/src/core/game_app.hpp`, `engine_core/src/core/game_app.cpp` — Added `isFriendly` summon HP bars, moved `drawBossInternalDarkness` after Y-sorted drawList, `imgFontDigitCache_` leak fix on context loss, `drawEffects(2)`, centered combat callouts & crit digit styles, `Shop`/`Mixture`/`WorldMap`/`GameOver` notifications, `Cutscene` dialog before choice popup, `PauseMenu` layout/touch/scaling/overwrite fixes, and full `exportHudSnapshot()` parity (`lowMp`, real `skillLevel`/`evalActManaCost`, multi-objective quest progress, NPC quest markers).
+  - `targets/rgds_plus/src/input_rgds.hpp`, `targets/rgds_plus/src/input_rgds.cpp` — Destructor cleanup, device path dedup, always drain `evTop_`.
+  - `targets/rgds_plus/src/audio_manager.cpp` — Main-thread single-SFX-per-frame decode to eliminate `Mix_LoadWAV` race & double-decode.
+  - `targets/rgds_plus/src/tile_renderer.hpp`, `targets/rgds_plus/src/tile_renderer.cpp` — `cachedMapId_` ABA pointer reuse fix.
+  - `targets/rgds_plus/src/rgds_render2d.cpp`, `targets/rgds_plus/src/dual_screen.cpp` — `du == 32768` alignment guard, `flipH` clamping, cursor outline fix, `flipPending` check.
+  - `targets/rgds_plus/src/main_rgds.cpp`, `targets/rgds_plus/src/native_hud_adapter.cpp`, `targets/rgds_plus/src/hud_bottom.cpp` — Auto-save on quit, backlight wake, combo leakage & overlay/reserve-swap fixes, `sCachedMarkers` invalidation, weapon `DMG` display, removed nonexistent `LUK ??`, `Sell value:` label, `GameOverDeck` focus highlight.
+  - `targets/android_phone/app/src/main/java/com/inotia3/engine/GameGLSurfaceView.kt`, `MainActivity.kt`, `AndroidAudioEngine.kt`, `AssetImporter.kt` — Thread-safe insets & touch queueing (fixes Reimport deadlock), gamepad axes/triggers, lifecycle cleanup (`OnBackPressedCallback`, `showImporter()`, `onDestroy()`), `synchronized(lock)` audio fixes & `MediaPlayer` leak fix, path traversal & `.import_ok` cleanup.
+  - `targets/android_phone/app/src/main/cpp/jni_bridge.cpp`, `android_engine.hpp`, `android_engine.cpp`, `android_hud.hpp`, `android_hud.cpp`, `android_render2d.cpp`, `gpu_2d_renderer.cpp` — `gBridgeMtx` guard, hold-to-attack & stuck joystick reset, Android Back/Y mapping, `loadSlot` reset, DPI-scaled toast & `dialogControlsBottom()`, `recomputeLayout` medallion overlap fix, `handleSystem`/`renderSystemModal` field-gating & Language selection fix, `resetPointers()` on Title SYS/Cutscene SKIP, `SYS` gear icon padding, non-ASCII UTF-8 handling.
+- **Note:** All Batch 1–3 edits remain uncompiled pending user approval.
+
+## Batch 4 — Dead Code Removal, RAM/FPS Hot-Path Optimizations & Full 3-Target Verification Build
+
+- **Status:** **COMPILED & VERIFIED** across host x86 `inotia3_native_check`, RG DS Plus `aarch64`, and Android `arm64-v8a` Debug APK.
+- **Core (`engine_core/`):**
+  - `sprite_pack.hpp/.cpp` — Lazy-loaded `portraits_[0..8]` (~9 MB startup RAM saved), removed unused `optionSheet_` (~1 MB saved), removed 0-caller `decodeFirstValidBitmap`, `packByName`, `decodeEffectFrame`, `decodeImgFontDigit`.
+  - `shop_mixture.cpp` — Eliminated 6×/frame `Inventory` deep heap copy in `MixtureSession::canCraft()` with zero-allocation bag slot accounting.
+  - `inventory.hpp/.cpp` — Removed unused `computeGearBonuses`; fixed `depositToStorage()` default `stackable = true` when `database_ == nullptr` (matches `addItem()`).
+  - `game_database.hpp/.cpp` — Added O(1) `itemStaticOptsByItem_` index cache and `hasCostumePalettes_` short-circuit; removed unused `classAllSkills_`, `allSkillsForClass`, `reloadMemoryText`, `npcEquipmentFromAbility`, `weaponAnimMaskForItem`, `imagePackName`, `monsterDropsFor`, `mapHasBossWarning`.
+  - `game_app.hpp/.cpp` — Added `npcInfoCache_`/`npcAbilityCache_` & `monsterLabelScratch_` (cleared on language switch); skipped overhead NPC quest badge hashing/decoding during `Cutscene`; removed unreachable `pauseSkillAction_ >= 0` branches, unused fields (`bossWarn*`, `detail*`, `SystemDisplay::swapped`, `PortalCluster::flags`), `onLightParchment` branch, and `folio()` wrapper; fixed `swapMainPlayer(2, 283)` order so `enterLasielPrologue()` always runs even after `onSpawnActor(2, 283)`; reset `hiddenActorNames_` in `startNewGame()`.
+  - `asset_formats.cpp` — Removed unused `readI16LE`.
+  - `tests/native_check.cpp` — Updated `[3/5]` prologue assertion to verify 1:1 `NAMEHIDESYSTEM_Add` (`op=63`): `party_[0]` is Lasiel (`refId == 283`) while dialog speaker is masked to `"???"` (`SYMBOLBASE[0x51]`, verified against `CHAR_GetName @0x73f28`).
+- **RG DS Plus (`targets/rgds_plus/src/`):**
+  - `ui_assets.hpp/.cpp`, `main_rgds.cpp` — Uploaded `botSkill_`/`botItem1_`/`botItem2_` directly from `SpritePack` (eliminated duplicate disk PNG decodes & 7 unused textures: `botWorldMap_`, `Wood`, `Stone`, `TL..BR`); removed unused `lastBotDrawMs`.
+  - `audio_manager.hpp/.cpp` — Removed dead preload worker thread/mutex/CV and 5 unused methods (`onSoundPause`, `onSoundResume`, `onSoundVolume`, `onSoundSetVolume`, `onSoundStopAll`).
+  - `hud_bottom.cpp` — Removed unreachable `!inPauseMenu` `MenuDeck` path and unused `menuQuickSlotRect`.
+  - `native_hud_adapter.cpp` — Fixed `app.quests()` -> `app.questManager()`; removed duplicate `hashMix(ch, inv.gold)`.
+  - `rgds_render2d.hpp/.cpp`, `bitmap_text.hpp/.cpp` — Removed unused `hasClip_`, `drawCentered`, `glyphColumns`.
+- **Android (`targets/android_phone/`):**
+  - `AssetImporter.kt` — Removed ~130 lines of dead XML/AXML parsing (`parseXmlTable`, `parsePlainPlistXml`, `parseAxmlStrings`, `AssetEntry`).
+  - `gpu_ui_assets.hpp/.cpp` — Uploaded skill/item sheets directly from `SpritePack` (removed duplicate disk decodes & CPU RGBA copies).
+  - `android_hud.hpp/.cpp`, `android_engine.cpp`, `android_render2d.hpp/.cpp` — Removed dead `btnAuto_`/`btnSpeed_`/`btnQuest_`, `backPressed`, `setScale()`; added `<cmath>` for `std::floor`/`std::ceil`.
+  - `gpu_2d_renderer.hpp/.cpp` — Removed `drawGameTexture`/`drawSword`; cached program/VBO/attrib setup in `beginFrame()`; added VBO chunking & empty-scissor clipping; batched `drawDashedRing()` (24 -> 1 draw call) and `drawBorder()` (4 -> 1 draw call).
+- **Verification Build Results:**
+  - **Host x86 `inotia3_native_check`:** `ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!` (`[1/5]` Assets OK incl. lazy `portrait=221x282`, `[2/5]` World OK, `[3/5]` Story OK `ev[0] speaker=???`, `[4/5]` Combat & I3NS v2 OK, `[5/5]` Quests OK).
+  - **RG DS Plus `aarch64`:** Built cleanly (0 errors, 0 warnings) -> `targets/rgds_plus/dist_bananaos/ports/inotia3/inotia3_rgds.aarch64` (`3.3M`).
+  - **Android (`arm64-v8a`):** `gradle :app:testDebugUnitTest :app:assembleDebug` -> `BUILD SUCCESSFUL in 52s` (0 errors, 0 warnings). (Note: run one quick incremental Android build if you want the 2 tiny post-check fixes in `swapMainPlayer`/`depositToStorage` packaged into the APK.)
+
+## Hotfix Post-Batch-4 — Android Lasiel Prologue & RG DS+ Basic Attack / Monster Attack Parity
+
+- **Status:** **COMPILED & VERIFIED** across host x86 `inotia3_native_check`, RG DS Plus `aarch64`, and Android `arm64-v8a` Debug APK.
+- **Root Causes & Fixes:**
+  1. **Android New Game shows Lucio instead of Lasiel:**
+     - `targets/android_phone/app/build/outputs/apk/debug/app-debug.apk` (`18:11:59`) was built 10 seconds before the `swapMainPlayer(2, 283)` ordering fix was saved in `game_app.cpp` (`18:12:09`). Rebuilding Android APK will ship the fix.
+     - Hardened `cb.onSpawnActor` (`game_app.cpp`) so `actorType == 2 && actorId == 283 && prologueBlockActive_` only repositions `party_[0]` and never prematurely stamps `hero.refId = 283` before `op=49` calls `enterLasielPrologue()`.
+  2. **RG DS+ Lasiel Basic Attack Freezes / 0 Damage & Monster Attack Bugs:**
+     - `Entity::faction` defaults to `1` (`Hostile`). Set `faction = 0` (`Ally`) explicitly in `startNewGame()`, `enterLasielPrologue()`, `exitLasielPrologue()`, `initStoryMember()`, `summonGolem()`, and `savedMainHero_` in `loadSlot()`. Set `faction = 2` (`Neutral`) on NPCs in `cb.onSpawnActor`, `cb.onMoveActor`, `populateMapEntities()`, and `handleMonsterKilled()`.
+     - Enforced symmetric `CHAR_IsHostile @0x79d98` (`isHostileTo`) in `selectMonsterTarget()`, `updateProjectiles()`, `explodeGolem()`, and all monster target loops inside `castShortcutSlot()` (MultiShot `62`, MissileStorm `99`, ArrowRain `68`, CrazyRush `14`, ShadowAttack `48`, PoisonKill `52` + spread, and generic single/AoE).
+     - Fixed monster melee attack animation duration (computed from `animationFrameCount()` at 10 fps instead of fixed `0.30f`), guarded `m.animTimer = 0.0f` during `isMoving` transitions when `m.attackAnimTimer > 0.0f`, and wired `playCombatHitSound(m, -1, 2, res.outcome)` (`CHAR_PlayHitSound @0x7dda0`).
+     - Aligned event-spawned monsters in `cb.onSpawnActor` and `cb.onMoveActor` with `spawnPersistentMonster()` (`isBoss`, `kind`, `faction`, `moveSpeedPx`, `atkDelaySec`).
+     - Replaced hardcoded `sprites_.characters()` with `sprites_.packById(ai.packId)` in `triggerAttack()`, `castShortcutSlot()`, and `cb.onActorAction`.
+     - Added `d > 0.001f` `NaN` guards in `lockedTargetMonsterId_` and `autoBattleEnabled_` auto-approach.
+     - Removed duplicate `eventCombatActive_ = false;` in `exitLasielPrologue()`.
+- **Modified Files:**
+  - `engine_core/src/core/game_app.cpp`
+  - `engine_core/tests/native_check.cpp` (added `[3/5]` assertions for Lasiel/Imp Pursuer `faction`/`isHostileTo`, basic attack damage + recovery to `CharState::Idle`, and monster melee attack activity)
+  - `PORTING_NOTES.md`
+- **Verification Build Results:**
+  - **Host x86 `inotia3_native_check`:** `ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!` (`[1/5]`–`[5/5]` incl. Lasiel `faction == 0`, Imp Pursuer `faction == 1`, `isHostileTo`, basic attack damage + `CharState::Idle` recovery, and monster melee attack activity).
+  - **RG DS Plus `aarch64`:** Built cleanly (0 errors, 0 warnings) -> `targets/rgds_plus/dist_bananaos/ports/inotia3/inotia3_rgds.aarch64` (`3,422,056 B`, `3.3M`).
+  - **Android (`arm64-v8a`):** `gradle :app:testDebugUnitTest :app:assembleDebug` -> `BUILD SUCCESSFUL in 49s` (0 errors, 0 warnings) -> `targets/android_phone/app/build/outputs/apk/debug/app-debug.apk` (`5,642,230 B`, now includes both `swapMainPlayer(2, 283)` Lasiel prologue fix and combat hotfixes).
+
+## Hotfix Post-Batch-4B — Lucio Initial Spawn on Map 3 (`EV[6]` / `op=49` `swapMainPlayer`)
+
+- **Status:** **COMPILED & VERIFIED** across host x86 `inotia3_native_check`, RG DS Plus `aarch64`, and Android `arm64-v8a` Debug APK.
+- **Device Check (SSH):** `root@192.168.31.185` (`Linux banana 7.2.7-banana aarch64`); confirmed `/roms/ports/inotia3/inotia3_rgds.aarch64` (`3,422,056 B`) running cleanly (`PID 489`) with no crash in `log.txt`.
+- **Root Cause (`EV[6]` + `libgame.so` `EVTSYSTEM_Process op=49 @0x87f8a` -> `PLAYER_SetMainPlayer @0x9998c`):**
+  - `EV[6]` `[87]` loads Map 3 (Carnia Village, `24×48`), `[90]` `op=41 (0, 0, 16, 37)` places the hero at walkable `(264, 600)`, then `[91]` `op=49 (0, 0)` calls `swapMainPlayer(0, 0)`.
+  - Previously `swapMainPlayer(0, 0)` ran `party_[0] = savedMainHero_;` without preserving `party_[0].pos` / `facing`, teleporting Lucio back to Map 10's saved tile `(7, 47)` = `(120, 760)` — which on Map 3 is a **solid wall (`attr=0x8`, blocked)**!
+  - Same bug affected `exitLasielPrologue()`, later `op=49 (0, 0)` swaps (Maps 31 & 92), and `op=49 (2, actorId)` swaps to Ameli/Haldeit/Candace (plus duplicate NPC clone in `npcs_`).
+- **Fixes Applied:**
+  - `engine_core/src/core/game_app.cpp`:
+    - `exitLasielPrologue()` and `swapMainPlayer(0, 0)` now preserve `party_[0].pos` / `prevPos` / `cutsceneTarget` / `facing` and snap the camera when `!cameraOverrideActive_`.
+    - `swapMainPlayer(2, actorId)` resolves target actor's positioned `pos` / `facing` from `npcs_` / `party_[1..2]` (1:1 `EVTSYSTEM_FindCharacter`) and snaps camera when `!cameraOverrideActive_`.
+    - `dedupePartyNpcs()` also removes NPCs matching `party_[0].refId` when `party_[0].refId != 0`.
+- **Verification Build Results:**
+  - **Host x86 `inotia3_native_check`:** `ALL STRICT CLEANROOM NATIVE CHECKS PASSED (ZERO libgame.so)!` (`[1/5]`–`[5/5]`).
+  - **RG DS Plus `aarch64`:** Built cleanly (0 errors, 0 warnings) -> `targets/rgds_plus/dist_bananaos/ports/inotia3/inotia3_rgds.aarch64` (`3,422,256 B`, `3.3M`).
+  - **Android (`arm64-v8a`):** `gradle :app:testDebugUnitTest :app:assembleDebug` -> `BUILD SUCCESSFUL in 58s` (0 errors, 0 warnings) -> `targets/android_phone/app/build/outputs/apk/debug/app-debug.apk` (`5,643,014 B`).
+
+## Android UI capture — 2026-12-26
+
+- USB ADB on Infinix X6873, com.inotia3.engine 0.2.0-native (1), 2720 x 1224, English, HUD 80%. Local gallery and CSV in `artifacts/android-ui-20261226-1948/galeri/`, with 72 original PNGs across eight categories. The ZIP is alongside the gallery. No build or engine changes.
+- Observed Title, ClassSelect, Gameplay, Cutscene, PauseMenu (six tabs), Shop, Mixture and WorldMap. Continue showed S1 Lucio Lv.1, West Carnian Forest, 193 G and S2/S3/AUTO empty before and after. No manual save, delete or transaction.
+- Review gallery #33–36 (unresolved skill values), #43 and #45 (quest totals). In `game_app.cpp`, the header counts `quests_.completed` while the tab counts `completedJournalIds()`.
+- UNVERIFIED examples include GameOver, Storage, filled reserves, branching choices, destructive confirmations, other screen sizes and original libgame.so parity. This review covers only the installed Android build.
+
+## Android UI prototype — Package A (2026-12-26)
+
+- Local-only design review in `artifacts/carnia-android/review.html` and `index.html`, portable archive `artifacts/Carnia-Paket-A.zip`. HTML/CSS/JS with isolated in-memory fixtures. 72 source captures and 9 additional scenarios, including the Unified Menu and a shortcut cooldown pause simulation.
+- Brave headless verified 405 layout samples across five landscape sizes and 31 interaction checks. See `qa/layout.json`, `qa/flows.json`, `qa/coverage.csv`, and `qa/sprites.csv`. Browser results only.
+- Native artwork mapping, exact engine behavior, safe insets, input, graphics recovery, performance, save compatibility and RG DS regression remain UNVERIFIED. No game source changes, native builds, deploys, or device saves in Package A. Awaiting design review before native work.
+
+### Package A pixel UI revision
+
+- Replaced ornate controls with the local 5x8-derived font and pixel-style panels. Inspect #33–36 for all six classes' skill views and #26–28 for equipment comparisons. The 96 summaries follow English MemoryText name order, with rank-scaled figures omitted. MP, cooldown, and equipment values remain prototype fixtures.
+- Rebuilt and verified the portable ZIP, 81 browser renders, 405 layout checks and 43 browser checks. No native changes or device operations.
+
+### Package A revision — brown theme and separate pause pages
+
+- Review #73, #83 and #84 for the three separate pause tabs. The full party HUD is #82. System > HUD & Controls offers three basic attack styles. Each active member retains individual demo HP and MP when the leader changes.
+- Class selection #05–10 displays all of map 134 and independent sprites. The offline helper in qa/stage.cpp read textures via a temporary Linux engine build using read-only mounts for source and game assets. No native source or APK changes.
+- Refreshed Carnia-Paket-A.zip and gallery. Brave passed 420 layout checks and 54 browser checks. Physical Android touch targets remain unverified.
+
+### Package A revision — inventory, compact party and dialogue
+
+- #26–32 share one bag route with equipped gear on the left and inventory on the right. #82 keeps leader vitals above two compact ally buttons. #60 and #64–68 restore anchored, tappable dialogue with portraits where appropriate. #76 covers the choice state.
+- Verified 420 layout samples, 64 browser checks and the rebuilt archive. Conversation backdrops and anchors are landscape fixtures. No native changes or device operations.
+
+### Package A revision — member selection
+
+- Open #85 for Irene’s armor and #86 for her skills, or load S1 for three demo party members. The gear and training screens share a portrait picker. Party shortcuts open the selected member directly. The leader remains unchanged until Make leader is pressed.
+- The bag is shared. Equipment, attributes, HP/MP, skill ranks, SP, pages, bindings and timers belong to individual demo members and persist in session snapshots. Portraits are static and demo classes and equipment rules require native verification.
+- Browser checks passed for 430 landscape samples and 77 interaction checks. Portable ZIP rebuilt and verified. No native or device changes.
+
+### Package B - native Android touch UI, pre-compile handoff
+
+- AndroidEngine opts into phone UI. Physical gamepad and RG DS retain the six-tab controls. Android pauses simulation time and keeps menu debounce and messages on UI time.
+- phone_pause.inl shares view and touch geometry for Character, Adventure and System. Gear and Skills share the inspected party member. Inspecting a member leaves the leader unchanged. Explicit Set Lead still swaps the active shortcut bar. Assigning a companion skill edits Entity::storedShortcuts. No save layout changes. The attack icon choice is per session.
+- Native item comparison uses equippedItems, itemComputedStats, canEquipItem and the same dual-wield target as useOrEquipBagIndexForChar. Skill text, SP rules and costs use the class database. HUD uses actual portrait slices and HP/MP. Class selection fits map 134 separately from world zoom. Dialogue bubbles unchanged.
+- Added native_check touch coverage for paused cooldown, companion selection, B1 binding isolation and Back. Pre-compile only. UNVERIFIED on device and against original libgame.so for new UI transitions, skill wording, edge case equipment and gameplay frame time. Android application ID com.inotia3.engine, Infinix X6873 connected. Do not clear or uninstall.
+
+### Package B - Android verification completed
+
+- User approved native and debug builds, device testing, then reinstallation after removing the old app. The prior install used a different temporary debug certificate. Rebuilt with persistent Docker volume inotia3-debug-signing mounted at /root/.android. Keep this volume for future updates. Build command above updated. Subsequent adb install -r succeeded on Infinix X6873.
+- Restored the two pre-update save files, checked both byte-for-byte, and restored 464 local game resources. Loaded S1, Lucio, Rogue Lv.1, West Carnian Forest. No slot was manually saved or deleted by the test. Before-update backup and device screenshots are local in artifacts/carnia-android/native-b. The UI ZIP contains screenshots only.
+- English phone copy in phone_skill_text.hpp uses the reviewed descriptions for all 96 matching atlas slots and names. Other entries use database text. Updated the Party touch hint. Native checks passed with both gear swaps and B1 isolation on a second member, pause/back and all 96 English skill mappings. Gradle testDebugUnitTest and assembleDebug passed. Fresh launch, role picker, HUD, pause sections, gear, comparison, healing potion, active and passive descriptions and shortcut pages inspected on device.
+- Remaining checks: S1 has one party member, so no on-device companion HUD or three-member test. No RG DS hardware run, cutscene replay, frame timing benchmark or full parity claim against libgame.so. Attack icon selection resets on app restart.
+
+### Android follow-up - Ameli and pause scale
+
+- Reproduced the empty-name Lv.1 Barbarian in Carnia. S1 predates recruitment. Made an in-game checkpoint in the verified empty S2 and copied both slots to local ignored artifacts/carnia-android/ameli-check before update.
+- game_app.cpp/.hpp now initializes the join destination directly. Previous temporary slot restoration overwrote the same output references. event_vm.cpp/.hpp checks logged joins and departures (18 and 32). Load repair applies only to the pristine first anonymous ally with unambiguous Ameli (39) evidence and no conflicting reserve or absent member. No format change.
+- Centered Android pause at 0.75 using platform_ifaces.hpp and android_render2d.hpp. Touch uses the inverse transform. phone_pause.inl leaves the dimmer at full screen. Added native_check tests for recovery and scaled targets. Pre-compile, device appearance and recovery still UNVERIFIED.
+
+### Android follow-up - Ameli verification complete
+
+- Updated Infinix X6873 via adb install -r without uninstalling. First pass restored the actor during load but showed a blank Barbarian in Continue. GameApp::readSlotState now resolves eligible old records in memory before both Continue and loading. NativeSave::summarize reads the resolved state. Disk format and serialization unchanged.
+- Native checks passed with the original S2 checkpoint copy and the synthetic regression. Verified that listing does not change files, and that the repaired actor survives a save/load cycle in the isolated test directory. Android debug build and unit test task passed.
+- Final device run showed S2 Ameli Lv.2 Priest in Carnia (248 G), correct HUD and sprite, gear, portrait switching with Lucio and Prayer of Light / 1 SP. Centered 75 percent touch menu, navigation and Android Back checked. S1 and S2, both native and legacy saves, were byte-identical to the local backups after verification. Device screenshots under artifacts/carnia-android/ameli-check/*-final.png. Left S2 paused. New-game recruitment cutscene was not replayed on device.
+
+### Android performance audit - before build
+
+- Infinix X6873, 60 Hz Giant Forest, SurfaceFlinger BLAST layer, three short samples per condition. Idle 31.7 fps (22/163 intervals over 40 ms), walking 28.4 fps (33/144 intervals over 40 ms), p95 50 ms for both. Intervals stored in artifacts/carnia-android/perf. No device security settings changed.
+- Android ordered vertex submissions in gpu_2d_renderer, preserving blend, scissor and texture lifetime. android_render2d keeps fractional source coordinates. GameGLSurfaceView and android_engine avoid the previous per-pointer full HUD snapshots. GameApp scopes HUD data. Removed Android RUN control, boost and B hold path. Preserved normal speed, skill buffs and RG DS controls.
+- Audit found stale queued operations on background, walk animation reset during auto-pursuit, and a missing near-zero divisor guard for locked targets. Fixed in android_engine and game_app. Added scoped HUD checks. No save or asset layout change. git diff --check passed. UNVERIFIED until build and on-device retest. GL profiling via simpleperf unavailable.
+
+### Android performance audit - follow-up review
+
+- First install retained S1 to S3 and reached 60 fps during both short Giant Forest runs. SYS still selected S1 after Continue loaded S3. Synchronize the phone save cursor only after a successful load. No writes on selection or format changes.
+- The Android stick had a second, square threshold. Use the existing axial threshold radially on phone, keeping RG DS axial checks. Reject touch, key and analog events delivered while native pause is active. Regression checks cover slow turns, drift and isolated S3 selection on successful vs failed loads. Follow-up build and device verification pending.
+
+### Android performance audit - verification complete
+
+- Native suite passed twice with slow-turn and save target regressions, including one run with a copy of the Carnia S2. Gradle testDebugUnitTest and assembleDebug succeeded. Updated the Infinix X6873 over ADB with install -r and the existing signing key. No uninstall. Continue S3 now selects S3 in SYS without a manual selection. Verified RUN absent, Lucio Lv.3 and Ameli in Giant Forest. Checked gear, skills, pause, map and quest panels during the first pass.
+- Final SurfaceFlinger samples at 60 Hz, 3 trials per condition. Idle 60.1 fps, p95 16.8 ms, 0/311 over 40 ms. Walking 60.1 fps, p95 16.8 ms, 0/313 over 40 ms, max 17.1 ms. Combined patch results only, no isolated GPU attribution or long-session benchmark. Raw timings, screenshots and AUDIT.md stored locally in artifacts/carnia-android/perf.
+- S3 was empty before the approved in-game checkpoint. After both updates all six native and legacy files matched the pre-install backup byte for byte. Left S3 paused. No RG DS hardware tests. Remaining risks include quick quest journal truncation after 8 visible quests and async startup finishing after Activity pause. Neither was reproduced in S3.
+
+### Android motion and bronze UI - pre-build review
+
+- Traced Android camera snap to logical pixels at 711 x 320 followed by scaling to 2720 x 1224. Updated engine_types, world_map, game_app, android_engine and gpu_2d_renderer to snap to the output raster, stabilize ground extents and request precise UVs if supported. Direct map focus and shake remain intact. No collision, game speed or actor timing changes.
+- phone_pause.inl and carnia_glyphs.hpp add original pixel icons and a sunset vignette. android_hud and gpu_ui_assets add baked bronze bezels, inset bars and matching controls. SaveSlotSummary now reports the actual leader portrait to SYS. No changes to disk serialization. Native checks include 60 one-pixel steps at three display sizes. git diff --check clean. No new libgame.so validation or RG DS hardware run. Phone verification pending protection of unsaved progress.
+
+### Android motion - frame timing review
+
+- Initial bronze APK passed native checks twice and installed over the prior app after user opted to discard the unsaved session. S3, 253 G, Giant Forest. HUD, three pause sections, inventory, skills and SYS inspected. Presentation 59.9 fps while walking, p95 16.9 ms and max 33.5 ms. Slow pan reached single physical pixel steps. A short full-stick pan still varied from 6 to 9 pixels per frame.
+- frame_clock.hpp and android_engine now smooth short callback interval variation with a bounded phase error. Reset on lifecycle resume and long stalls. No delayed inputs, changed movement speeds or fixed refresh assumption. Darkened selected phone menu cells and shadowed gear labels for legibility. Rebuild and fresh pan verification pending.
+
+- Motion retest at 60.0 fps showed one 11 / 4 px displacement pair despite even presentation. Reviewed frame_clock.hpp. The initial 25 ms cutoff and 3 ms limit could pass through alternating late and early callbacks. Extended timing window to eight intervals with correction bounded to 0.75 mean interval or 12 ms, whichever is smaller. Added a local late-early pair test. No asset, collision or gameplay input changes. Final validation pending.
+
+### Android motion and bronze UI - device validation
+
+- User chose to discard the unsaved 257 G session and continue from the existing S3, Lucio Lv.3, Giant Forest, 253 G. Infinix X6873 updated in place. Final native and legacy files for S1, S2 and S3 matched the pre-install backup byte-for-byte. Left in pause with Ameli previewed.
+- Native checks twice, Android unit test task, debug APK and synthetic frame clock checks passed. Three native raster cases (1280 x 720, 2560 x 1080, 2720 x 1224). Phone at 60 Hz only. On final build, three walking samples total 300 intervals, 60.0 fps, median 16.7, p95 16.8, max 17.1 ms. In separate full-stick recordings, estimated horizontal background shifts by matching luminance samples in two regions. Initial bronze rightward pan varied 6-9 px, intermediate 4-11 px, final first step 5 px and next 14 steps 7-8 px. Excludes stationary camera at map bounds and pause overlay. Short uncontrolled samples, no guarantee of jitter-free behavior on other maps or during long play. Previous 9-step/s walking pose cadence preserved.
+- Confirmed actual Android rendering of S3 HUD, pause, inventory and equipment, character switch and Ameli skill details. Earlier bronze run also checked Adventure, System and S2 portrait. Evidence stored locally under artifacts/carnia-android/bronze (*-release.png, walk-release.json, pan-release.json). No RG DS device run.
+
+### Android target refresh, map margins and touch controls - pre-build
+
+- Infinix display reports modes 60, 90, 120 and 144 Hz at 1224 x 2720. Request a same-resolution game window and Surface rate, switch between 60 / 120 targets from Settings, remember preference, report measured render callback rate. No device setting changes. Android manifest, GameGLSurfaceView, NativeEngine, jni_bridge, android_engine, GameApp and phone menus.
+- WorldMap uses configured view height on Android. Extend static base tile colors into shaded non-playable margins as needed before feature and shadow passes. Render still uses original collision, spawn and portal data. RG DS retains previous fit. Phone widgets in phone_widgets.inl, phone_pause.inl, game_app and android_hud share raised bronze styling, title and confirmation screens. Added native tests for system touch actions and centered narrow camera.
+- Current S2 and S3 are both Lucio Lv.3, Giant Forest, 256 G. New backups in ignored artifacts/carnia-android/meridian/saves. git diff --check passed. No new original binary parity claims. Device frame rate, visual checks and build pending.
+- Device pre-final pass confirmed SurfaceFlinger at 120 Hz. Preview of map 150 revealed mirrored wall islands outside dark rooms. Added perimeter darkness check during ground baking only. Enlarged labels on large buttons and widened confirmation panel. No change to map files, event logic, slot format or RG DS input. Awaiting revalidation.
+
+### Android refresh, map edges and touch controls - validation on Infinix X6873
+
+- Native checks passed twice on final build. Gradle testDebugUnitTest and assembleDebug successful. Installed via adb install -r, left S3 paused with target 120. Compared native_slot1..3 and save0..2 with fresh pre-install copies after testing, all six identical.
+- SurfaceFlinger SurfaceView BLAST present times, S3 Giant Forest at 2720 x 1224, five short samples per condition. Walking input 517 intervals, idle input 503 intervals. Both 120.1 fps average, 8.3 ms median, 8.5 ms p95, 8.9 ms maximum. Counts include input command overhead. Short run only, no long-session thermal or all-map frame guarantee. Tested target toggle 120 to 60 and back on first APK. Final Settings showed 120 rendering.
+- Headless camera scan on 711 x 320 logical viewport, IDs 0 through 299, 221 loaded from loose assets and pack, all had view height 248. Horizontal padding required on 121, vertical on zero. Visually compared original fit vs padded render for Ruined Village (10) and indoor map 150. Corrected stray mirrored walls on dark room boundaries. Extensions are visual and can repeat outdoor textures. No RG DS hardware test.
+- Phone screenshots and frame samples under artifacts/carnia-android/meridian. Checked title, class selector, Continue, System, Settings, Save / Load, Return to title cancel and confirm, pause, HUD and inventory. Did not exercise every clickable state or write saves.
+
+### SYS, checkpoint saves and terrain continuity - pre-build
+
+- USB evidence from Sacred Tree Ground (map 1) shows repeated dark grass beyond the tree line. Backed up six current files under artifacts/carnia-android/grove/saves. S3 Lucio Lv.4, 262 G. Android viewport remains 248 world pixels high, fractional nearest sampling and physical pixel snapping retained.
+- Android HUD and engine, GameApp and phone_pause.inl move touch system navigation to SYS. WorldMap extends the cached terrain from matching base tile sequences and local tree sprites, with extra room for decoration and shadow passes. No collision, map files, or event coordinates changed. Visual approximation outside the map, no binary parity claim.
+- Quest reward and boss death hooks schedule a safe gameplay checkpoint on Android, bound to loaded manual slot or first manual save, independent of browsing. Keep original suspend behavior on handheld. Hide empty AUTO, retain recovery access to existing data. Added isolated native checks. Build, raster and device checks pending.
+- First tests passed. User approved saving current Lv.4 session to S3. Confirmed Saved Slot 3, backed up after-save separately. Tightened tree spacing rules and used observed tile ranges 507-573 to assemble missing roof columns on maps 10 and 68. Pending final visual check.
+- Infinix S3 pass verified forest, SYS return flows, settings and slot browsing. Isolated local copy completed quest 7 via event callback and saved after a simulated boss battle through tick. Final review raises save card height, labels Auto-fight explicitly, removes unreachable SYS quest overlay and avoids dry trees on reconstructed roofs.
+
+### SYS and grove - final device and local checks
+
+- Final Android debug build and unit test task passed, native checks passed twice. Used adb install -r after the second approved manual S3 save. Reloaded Lucio Lv.4, 262 G, Sacred Tree Ground southern path. Verified final SYS card spacing, attack selector and returned to the field with ATK restored. All six save files were byte-identical to the latest pre-update backup under artifacts/carnia-android/grove/latest-s3. Earlier snapshots remain separate.
+- On the preceding device pass checked settings, hardware back to SYS, cancel return, help, pause and adventure. Browsing S1 kept S3 as auto-save destination. No real quest or boss was completed on the device. In a disposable copy of Lv.4 S3 only, fired the quest 7 event callback and simulated boss defeat through the game tick, verified delayed writes and S3 reload. No AUTO or S1 created. Ordinary kills, deleting the target and interrupted dialogs covered in native checks.
+- Visual checks include USB captures of Sacred Tree Ground and local raster previews of village maps 10 and 68, forest, indoor and cave samples. Not all maps inspected. Additional scenery is non-playable. Infinix scale remains fractional nearest-neighbor with physical pixel snapping. No integer scaling option added.
+
+### Android menu, local map and integer scaling - pre-build
+
+- USB capture shows black bands and a vertical seam outside Carnian Inn. User approved a textured brown stone foundation with wall shadows, fullscreen 5x default plus 4x in Settings, S3 save at safe time and in-place device update. Prior six files backed up under artifacts/carnia-android/brass/saves.
+- Phone widgets, pause, GameApp and AndroidHud add padding, pixel glyphs, map labels, exits, NPCs, quest pins and touch actions. Marker data updated at most twice a second in normal gameplay. WorldMap and AndroidRender2D apply integer world scaling independently of menu scaling. Android engine, JNI and Kotlin pass and persist the choice. Exterior flood and chamfer shading run at texture bake. No edits to authored collision, triggers or save formats. Native test coverage for scale switch and physical dimensions. Exact legacy parity of new visuals is not claimed. Pending device and build tests.
+- First native audit caught diverging marker sets between Full and Map after adding ordinary NPCs. Unified mobile marker generation, kept original regression check. S3 manually saved at Carnian Inn 305 G with backup in brass/inn-s3.
+- Infinix 4x and 5x confirmed via RGB transition sampling at three physical regions in both axes. Map tap, list selection, pin, unpin and World map worked. Final pass adjusts World map footer, dimming behind reserve and quest details, and skill binding typography.
+- Final verification passed native checks with and without fixture data, Gradle testDebugUnitTest and assembleDebug. Updated Infinix X6873 in place without uninstall. Reopened S3 at Carnian Inn, confirmed persisted 4x and restored 5x and Sword. Three regions per 2720x1224 capture aligned to 4 and 5 physical pixels on both axes. Tested local pin, World map close, Reserve and quest detail. All six save files remained byte-identical to brass/inn-s3. Device evidence in artifacts/carnia-android/brass/*-final.png. Other devices and maps remain unverified.
+
+### Forest seam, mob defeat and Android thumbstick
+- Pre-build review. Infinix USB captures brass/edge-now and grove-check show the sides of Sacred Tree Ground. Inspected m1.dat.jpg (20x36 tiles) and MAP_LoadLayer placement logic. world_map.cpp uses terrain sampled beneath local trees, staggered clearings and contact shadows at bake time with stable world-based seed. Only padded margins receive additional scenery.
+- entity.hpp, game_app.hpp and game_app.cpp use the original cached sprite with timed fragment fade, separated from kill rewards and respawn. Skip quest NPC conversion. android_hud.cpp and gpu_ui_assets.cpp/.hpp use two atlas quads for the pixel stick sharing the existing attack bezel and skill socket. No save schema, AI, collision or input changes. UNVERIFIED against legacy libgame.so as the visuals and timing are custom. Whitespace checks clean. Pending build and device checks.
+- First build and native checks passed. S3 saved at Sacred Tree Ground, Lucio Lv.4, 310 G, backup in amber/saved-s3. In-place install and load succeeded. All six files match. Isolated local copy with Deep Forest Wolf passed hit, death, hide bars, reward revision and expiry checks. Southern 4x/5x review found a short, straight end to the first cliff strip. Follow-up pre-build review only changes the forest boundary to world-anchored pixel dithering and removes unused kBorder from android_hud.cpp. No gameplay code changed by the follow-up. Legacy effect timing remains UNVERIFIED.
+- Final build and testDebugUnitTest passed, native suite passed, isolated render checks included 15ms samples of the wolf defeat and both southern grove zooms. APNG preview in artifacts/carnia-android/amber/wolf-defeat.png. Reinstalled in place and reopened S3 on Infinix. All six save files verified byte-identical to amber/saved-s3. Untested on-device combat and remaining maps, no claims of full visual parity.

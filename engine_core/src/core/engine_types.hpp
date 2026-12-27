@@ -36,15 +36,23 @@ struct ViewportConfig {
     bool integerScale = true;
     bool hasSecondScreen = true;
     bool showControllerHints = true;
+    // World geometry snaps to the final raster. Menus retain logical coordinates.
+    float pixelsPerUnitX = 1.f;
+    float pixelsPerUnitY = 1.f;
 };
 
 struct InputSnapshot {
     float moveX = 0.0f; // [-1, 1]
     float moveY = 0.0f; // [-1, 1]
+
+    bool hasMoveInput(bool radial) const {
+        constexpr float threshold = 0.15f;
+        if (radial) return moveX * moveX + moveY * moveY > threshold * threshold;
+        return moveX > threshold || moveX < -threshold || moveY > threshold || moveY < -threshold;
+    }
     bool attack = false;
     bool back = false;
     bool pauseActionX = false;
-    bool sprint = false;
     bool menu = false;
     bool mapToggle = false;
     bool pageToggle = false;
@@ -136,7 +144,7 @@ struct HudQuestView {
 };
 
 struct HudMarkerView {
-    uint8_t kind = 0; // 0=portal, 1=quest_obj, 2=npc_avail, 3=npc_turnin
+    uint8_t kind = 0; // 0=portal, 1=turn-in, 2=available, 3=in progress, 4=NPC
     int tileX = 0;
     int tileY = 0;
     std::string label;
@@ -174,6 +182,8 @@ struct HudSkillView {
     int mpCost = 0;
     std::string name;
 };
+
+enum class HudScope { Full, Field, Map, Quests, Touch };
 
 struct HudSnapshot {
     AppMode mode = AppMode::Title;

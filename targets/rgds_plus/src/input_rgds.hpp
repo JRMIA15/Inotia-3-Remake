@@ -50,6 +50,7 @@ struct InputState {
 
 class InputRgds {
 public:
+    ~InputRgds() { shutdown(); }
     void init(bool useEvdevTouch = false);
     void shutdown();
     void poll(const DualScreen& screen, InputState& state);

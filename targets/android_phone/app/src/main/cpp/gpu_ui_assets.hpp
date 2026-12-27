@@ -23,6 +23,7 @@ public:
     void onContextLost();
 
     bool drawSocket(Gpu2dRenderer&,bool light,float x,float y,float size,uint8_t alpha) const;
+    void drawStick(Gpu2dRenderer&,float cx,float cy,float radius,float dx,float dy,bool down,uint8_t alpha) const;
     bool drawGear(Gpu2dRenderer&,float x,float y,float size,uint8_t alpha) const;
     bool drawAttackButton(Gpu2dRenderer& r, float x, float y, float size, bool pressed, uint8_t alpha) const;
     bool drawSkillIcon(Gpu2dRenderer& r, int iconIdx, float x, float y, float w, float h, bool dimmed = false, uint8_t opacity = 255) const;
@@ -42,8 +43,9 @@ private:
         GLuint tex = 0;
     };
 
+    const native::SpritePack* pack_ = nullptr;
     Sheet ornaments_;
-    std::array<native::PngiRecord,25> cuts_{};
+    std::array<native::PngiRecord,32> cuts_{};
     Sheet skill_;
     Sheet item1_;
     Sheet item2_;

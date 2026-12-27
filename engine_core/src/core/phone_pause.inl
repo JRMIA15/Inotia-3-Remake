@@ -1,0 +1,576 @@
+// Android touch menus. Included after the shared pause widgets in game_app.cpp.
+namespace {
+struct PhoneLayout {
+    float w, left, top, rail, mid, right, end;
+    explicit PhoneLayout(const ViewportConfig& vp)
+        : w(std::clamp(vp.logicalW-32,480,660)), left(std::floor((vp.logicalW-w)*.5f)),
+          top(std::floor((vp.logicalH-320)*.5f)), rail(std::floor(w*.18f)),
+          mid(std::floor(w*.41f)), right(rail+mid+10), end(w-right-6) {}
+    Rect at(float x,float y,float w,float h) const { return {left+x,top+y,w,h}; }
+    Rect option(int i) const { return at(23,49+i*44,w-46,40); }
+    Rect fileAction(int i) const { return at(24+i*(w-40)/2,163,(w-56)/2,48); }
+    Rect slotArrow(int dir) const { return at(dir<0?33:w-83,76,50,48); }
+    Rect confirmPanel() const { return at(w/2-224,60,448,200); }
+    Rect confirmAction(bool yes) const { return at(w/2+(yes?6:-204),199,198,44); }
+    Rect back() const { return at(9,7,66,25); }
+    Rect nav(int i) const { return at((w-480)/2+7+69*i,3,65,22); }
+    Rect section(int i) const { return at(148+(w-156)*i/2,17,(w-156)/2-3,38); }
+    Rect row(int i) const { return at(148,63+47*i,w-159,42); }
+    Rect resume() const { return at(10,255,128,38); }
+    Rect member(int i) const { return at(11+i*(rail-2)/3,46,(rail-2)/3-4,35); }
+    Rect cell(int i) const { return at(rail+12+mid/2*(i%2),78+49*(i/2),mid/2-5,45); }
+    Rect bagTab(int i) const {
+        const float step=end/Inventory::kBagPages;
+        return at(right+i*step,40,step-2,34);
+    }
+    Rect bag(int i) const { return at(right+end/4*(i%4),78+49*(i/4),end/4-4,45); }
+    Rect item() const { return at(w/2-177,52,354,216); }
+    Rect action(int i) const { return at(w/2-166+112*i,216,107,40); }
+    Rect pane(int i) const { return at(rail+12+mid*i/2,40,mid/2-5,33); }
+    Rect more() const { return at(right,84,end,112); }
+    Rect command(int i) const { return at(right+end*i/2,231,end/2-3,39); }
+    Rect bind(int i) const { return at(right+end/3*(i%3),112+55*(i/3),end/3-3,52); }
+    Rect footer(bool resume) const { return at(resume?w-91:7,279,84,35); }
+};
+
+void drawPhoneHeader(IRender2D& r,const PhoneLayout& l,const std::string& title) {
+    phoneButton(r,l.nav(0),"< Menu");
+    phoneButton(r,l.nav(1),"Gear");
+    phoneButton(r,l.nav(2),"Skills");
+    centerLabel(r,l.at((l.w-480)/2+215,1,139,26),title,brightGold);
+}
+constexpr int gearSlots[]={0,4,1,5,6,7,2,3};
+constexpr int phoneRows[]={3,3};
+constexpr int skillLinesPerPage=6;
+} // namespace
+
+void GameApp::openPhoneSystem(bool returnToTitle) {
+    if (!phoneUi_ || mode_!=AppMode::Gameplay) return;
+    setMode(AppMode::PauseMenu);
+    openPhonePage(5);
+    pauseCursor_=returnToTitle ? 3 : 2;
+    activateSystemRow();
+}
+
+void GameApp::openPhonePage(int tab) {
+    phoneHome_ = tab < 0;
+    phoneItem_ = pauseDetailOpen_ = pauseMercPickerOpen_ = false;
+    phoneTextPage_ = pauseSkillPane_ = pauseBagPage_ = pauseQuestScroll_ = 0;
+    pauseSkillAction_ = -1;
+    systemPage_ = SystemPage::Root;
+    setPauseTab(std::max(0,tab));
+    pauseCursor_ = tab == 3 ? menuCharIdx_ : 0;
+    if (tab >= 0) phoneSection_ = tab == 3 || tab == 4 ? 1 : 0;
+    playSfxById(0);
+}
+
+bool GameApp::touchPhonePause(float x, float y) {
+    const PhoneLayout l(vp_);
+    auto hit = [&](Rect b) { return b.contains(x,y); };
+    if (!phoneHome_ && pauseTab_==5 && !dropCount_) {
+        const bool slots=systemPage_==SystemPage::Slots;
+        if (pauseDetailOpen_) {
+            if (hit(l.confirmAction(false))) {
+                pauseDetailOpen_=false;
+                if (systemPage_==SystemPage::Root) { phoneSystemBack_=true; setMode(AppMode::Gameplay); }
+            } else if (hit(l.confirmAction(true))) activateSystemRow();
+            return true;
+        }
+        if(hit(l.back())) { phoneSystemBack_=true; setMode(AppMode::Gameplay); }
+        else if(systemPage_!=SystemPage::Settings && hit(l.footer(true))) setMode(AppMode::Gameplay);
+        else if(slots) {
+            for (int dir : {-1,1}) if(hit(l.slotArrow(dir))) {
+                selectSaveSlot((pauseSaveSlot_+dir+visibleSaveSlots())%visibleSaveSlots());
+                playSfxById(0);
+                return true;
+            }
+            for(int i=0;i<2;++i) if(hit(l.fileAction(i))) {
+                if(i==0?!canManualSaveSlot(pauseSaveSlot_):!slotExists(pauseSaveSlot_)) return true;
+                pauseCursor_=i;
+                activateSystemRow();
+                return true;
+            }
+        } else {
+            for(int i=0;i<systemRowCount();++i) if(hit(l.option(i))) {
+                pauseCursor_=i;
+                activateSystemRow();
+                break;
+            }
+        }
+        return true;
+    }
+    if (pauseConfirmation() || pauseMercPickerOpen_) return false;
+    if (phoneHome_) {
+        if (hit(l.resume())) setMode(AppMode::Gameplay);
+        for (int i=0;i<2;++i) if (hit(l.section(i))) {
+            phoneSection_=i;
+            playSfxById(0);
+            return true;
+        }
+        for (int i=0;i<phoneRows[phoneSection_];++i) if (hit(l.row(i))) {
+            if (phoneSection_==0) {
+                constexpr int tabs[]={1,2,0};
+                openPhonePage(tabs[i]);
+            } else if (phoneSection_==1) {
+                if (i==2) openWorldMap();
+                else openPhonePage(i==0 ? 4 : 3);
+            }
+            return true;
+        }
+        return true;
+    }
+    const int ci=menuCharIdx_;
+    if (ci<0 || ci>=3 || !partyPresent_[ci]) {
+        setMenuCharIdx(activePartyIdx_);
+        openPhonePage(-1);
+        return true;
+    }
+    const auto& m=party_[ci];
+    if (phoneItem_) {
+        const int raw=pauseDetailOpen_ ? inventory_.bagIndexForCell(pauseCursor_) : -1;
+        const auto id=raw>=0 ? inventory_.bag[raw].itemId :
+            (!pauseDetailOpen_ && pauseCursor_>=0 && pauseCursor_<8 ? inventory_.equipped[ci][pauseCursor_] : 0);
+        if (!id || hit(l.action(0)) || !hit(l.item())) phoneItem_=false;
+        else if (hit(l.action(1)) && raw>=0 && !db_.isQuestItem(id)) {
+            phoneItem_=false;
+            adjustDropCount(1);
+        } else if (hit(l.action(2)) && pauseShowUse(id) && !db_.isQuestItem(id)) {
+            if (raw>=0 && db_.itemEquipSlot(id)>=0 &&
+                !db_.canEquipItem(id,m.level,m.classId,nullptr,preferredEquipSlot(ci,id))) return true;
+            phoneItem_=false;
+            if (raw>=0) useOrEquipBagIndexForChar(raw,ci);
+            else unequipFromPause(ci,pauseCursor_);
+        }
+        return true;
+    }
+    if (pauseTab_!=1 && pauseTab_!=2) {
+        for (int i=0;i<3;++i) if (hit(l.nav(i))) {
+            openPhonePage(i==0 ? -1 : i);
+            return true;
+        }
+        return false;
+    }
+    if (hit(l.back())) {
+        if (pauseSkillAction_>=0) pauseSkillAction_=-1;
+        else openPhonePage(-1);
+        return true;
+    }
+    if (hit(l.footer(false))) { openPhonePage(3-pauseTab_); return true; }
+    if (hit(l.footer(true))) { setMode(AppMode::Gameplay); return true; }
+    for (int i=0;i<3;++i) if (partyPresent_[i] && hit(l.member(i))) {
+        setMenuCharIdx(i);
+        if (pauseTab_==2) selectPauseSkill(pauseSkillPane_,0);
+        phoneTextPage_=0;
+        playSfxById(0);
+        return true;
+    }
+    if (pauseTab_==1) {
+        for (int i=0;i<8;++i) if (hit(l.cell(i))) {
+            selectEquipSlot(gearSlots[i]);
+            phoneItem_=inventory_.equipped[ci][gearSlots[i]]!=0;
+        }
+        for (int i=0;i<Inventory::kBagPages;++i) if (hit(l.bagTab(i))) selectPauseBag(i);
+        for (int i=0;i<Inventory::kBagPageSize;++i) if (hit(l.bag(i))) {
+            pauseBagPage_=pauseBagPage();
+            pauseCursor_=pauseBagPage_*Inventory::kBagPageSize+i;
+            pauseDetailOpen_=true;
+            phoneItem_=inventory_.bagIndexForCell(pauseCursor_)>=0;
+        }
+        return true;
+    }
+    const auto& skills=pauseSkillPane_ ? db_.passiveSkillsForClass(m.classId) : db_.activeSkillsForClass(m.classId);
+    if (pauseSkillAction_>=0) {
+        if (hit(l.command(0))) pauseSkillAction_=-1;
+        else if (hit(l.command(1))) phoneBindPage_=6-phoneBindPage_;
+        else if (bindingSkillIndex()>=0)
+            for (int i=0;i<6;++i) if (hit(l.bind(i))) assignSkillToShortcut(skills[pauseCursor_].actId,i);
+        return true;
+    }
+    for (int i=0;i<2;++i) if (hit(l.pane(i))) {
+        selectPauseSkill(i,0);
+        phoneTextPage_=0;
+        return true;
+    }
+    for (int i=0;i<std::min(8,int(skills.size()));++i) if (hit(l.cell(i))) {
+        selectPauseSkill(pauseSkillPane_,i);
+        phoneTextPage_=0;
+        return true;
+    }
+    if (pauseCursor_>=0 && pauseCursor_<int(skills.size())) {
+        const auto& sk=skills[pauseCursor_];
+        if (hit(l.command(0))) learnOrUpgradeSkill(ci,sk.actId);
+        else if (hit(l.command(1)) && !sk.isPassive) openSkillBindMode();
+        else if (hit(l.more())) {
+            const int pages=std::max(1,(int(tomeLines_.size())+skillLinesPerPage-1)/skillLinesPerPage);
+            phoneTextPage_=(phoneTextPage_+1)%pages;
+        }
+    }
+    return true;
+}
+
+bool GameApp::renderPhonePause(IRender2D& r) const {
+    if (dropCount_>0 || (!phoneHome_ && pauseTab_!=1 && pauseTab_!=2 && pauseTab_!=5)) return false;
+    const PhoneLayout l(vp_);
+    const int ci=menuCharIdx_>=0 && menuCharIdx_<3 && partyPresent_[menuCharIdx_] ? menuCharIdx_ : activePartyIdx_;
+    const auto& m=party_[ci];
+    const auto number=[](int v) { return std::to_string(v); };
+    if (!phoneHome_ && pauseTab_==5) {
+        const bool slots=systemPage_==SystemPage::Slots;
+        const bool root=systemPage_==SystemPage::Root;
+        const auto& save=saveSlotSummary(pauseSaveSlot_);
+        const std::string slot=pauseSaveSlot_==kAutoSaveSlot?"Auto":"S"+number(pauseSaveSlot_+1);
+        const std::string info=save.exists?save.heroName+" Lv."+number(save.heroLevel)+"   /   "+
+            db_.mapName(static_cast<uint16_t>(save.mapId)):"Empty slot";
+        if (pauseDetailOpen_) {
+            const Rect box=l.confirmPanel();
+            ironPanel(r,box);
+            phoneTrim(r,box);
+            phoneGlyph(r,root?phone_art::Gate:phone_art::Tome,box.x+box.w/2-13,box.y+16);
+            centerLabel(r,{box.x,box.y+47,box.w,26},root?"Return to title?":
+                (pauseCursor_==0?"Overwrite ":"Load ")+slot+"?",brightGold,2);
+            divider(r,box.x+box.w/2,box.y+79,box.w*.42f);
+            centerLabel(r,{box.x+8,box.y+88,box.w-16,18},root?"Unsaved progress will be lost.":info,
+                        root?dangerInk:warmText);
+            centerLabel(r,{box.x+10,box.y+107,box.w-20,18},root?"Your saved slots will stay intact.":
+                (pauseCursor_==0?"This replaces the previous save.":"Unsaved progress will be lost."),mutedText);
+            phoneButton(r,l.confirmAction(false),"Cancel");
+            phoneButton(r,l.confirmAction(true),root?"Return to title":pauseCursor_==0?"Overwrite":"Load",false,true,true);
+            return true;
+        }
+        ironPanel(r,l.at(0,2,l.w,316));
+        r.drawBorder(l.at(2,4,l.w-4,312),1,{169,109,59,255});
+        phoneTrim(r,l.at(0,2,l.w,316));
+        phoneButton(r,l.back(),"< Back");
+        centerLabel(r,l.at(82,9,l.w-164,24),slots?"Save / Load":root?"System":"Settings",brightGold,2);
+        divider(r,l.left+l.w/2,l.top+44,l.w*.45f);
+        if (slots) {
+            ironInset(r,l.at(23,59,l.w-46,82));
+            centerLabel(r,l.at(30,70,l.w-60,22),"Slot "+slot,brightGold,2);
+            centerLabel(r,l.at(30,101,l.w-60,19),info,warmText);
+            phoneButton(r,l.slotArrow(-1),"<");
+            phoneButton(r,l.slotArrow(1),">");
+            phoneButton(r,l.fileAction(0),"Save",pauseCursor_==0,canManualSaveSlot(pauseSaveSlot_));
+            phoneButton(r,l.fileAction(1),"Load",pauseCursor_==1,save.exists);
+            centerLabel(r,l.at(12,222,l.w-24,28),canManualSaveSlot(pauseSaveSlot_)?
+                "Choose a slot with the arrows.":"Auto-save is read only.",mutedText);
+        } else {
+            const std::string labels[]={"Game speed","Frame rate","Language","Audio","Pixel scale"};
+            const std::string values[]={number(gameSpeed_)+"x",number(targetFps_)+" FPS",
+                languageId_?"Francais":"English",audioMuted_?"Off":"On",number(phonePixelScale())+"x"};
+            const char* roots[]={"Save / Load","Help","Settings","Return to title"};
+            constexpr phone_art::Glyph icons[]={phone_art::Spark,phone_art::Gear,phone_art::Globe,phone_art::Tome,phone_art::Scale};
+            for(int i=0;i<systemRowCount();++i) {
+                const auto b=l.option(i);
+                phoneButton(r,b,"",i==pauseCursor_);
+                phoneGlyph(r,icons[i],b.x+11,b.y+6);
+                const std::string label=root?roots[i]:labels[i];
+                r.drawText(b.x+54,b.y+12,2,label,{34,16,9,255});
+                r.drawText(b.x+54,b.y+11,2,label,warmText);
+                if(!root) {
+                    const Rect value{b.x+b.w-163,b.y+6,128,26};
+                    ironInset(r,value);
+                    centerLabel(r,value,values[i],brightGold,2);
+                }
+                r.drawText(b.x+b.w-24,b.y+11,2,">",brightGold);
+            }
+        }
+        if(!root && !slots) {
+            const std::string rate=renderFps_ ? number(renderFps_)+" FPS" : "Measuring...";
+            centerLabel(r,l.at(16,268,l.w-32,20),"Rendering   "+rate,brightGold);
+            centerLabel(r,l.at(16,286,l.w-32,17),"4x shows more terrain. 5x enlarges sprites.",mutedText);
+        } else phoneButton(r,l.footer(true),"Resume >");
+        return true;
+    }
+    const Rect screen{0,0,float(vp_.logicalW),float(vp_.logicalH)};
+    ironPanel(r,l.at(0,2,l.w,316));
+    r.drawRect(l.at(4,6,l.w-8,308),{47,29,22,255});
+    r.drawBorder(l.at(2,4,l.w-4,312),1,{169,109,59,255});
+    phoneTrim(r,l.at(0,2,l.w,316));
+    const Rect portrait=phoneHome_ ? l.at(10,56,128,187) : l.at(7,40,l.rail,230);
+    ironPanel(r,portrait,false);
+    const float cx=portrait.x+portrait.w*.5f, base=portrait.y+portrait.h-66;
+    const auto cs=getPartySprite(r,ci,0,0,0);
+    const float horizon=portrait.y+(phoneHome_ ? 4.f : 44.f);
+    phoneScenery(r,{portrait.x+3,horizon,portrait.w-6,base-horizon+3});
+    divider(r,cx,base+4,portrait.w*.44f);
+    phoneTrim(r,portrait);
+    if (cs.tex && cs.w>0 && cs.h>0) {
+        const float reach=std::max({1.f,float(cs.ax),float(cs.w-cs.ax)});
+        const float scale=std::min({3.f,(portrait.w-8)/(2*reach),106.f/cs.h});
+        const auto shadow=getSheetTex(r,sprites_.shadowSprite());
+        if (shadow) r.drawTexture(shadow,{0,0,16,12},{cx-20,base-8,40,16},false,{255,255,255,160});
+        r.drawTexture(cs.tex,{0,0,float(cs.w),float(cs.h)},
+                      {std::round(cx-cs.ax*scale),std::round(base-cs.ay*scale),std::round(cs.w*scale),std::round(cs.h*scale)},
+                      false,{255,255,255,255});
+    }
+    centerLabel(r,{portrait.x,base+6,portrait.w,20},m.name,brightGold,m.name.size()*12+14<=portrait.w?2:1);
+    centerLabel(r,{portrait.x,base+27,portrait.w,17},db_.className(m.classId),warmText);
+    centerLabel(r,{portrait.x,base+44,portrait.w,16},"Lv."+number(m.level),mutedText);
+    if (phoneHome_) {
+        centerLabel(r,l.at(10,15,128,35),"PAUSED",brightGold,2);
+        divider(r,l.left+74,l.top+48,50);
+        phoneButton(r,l.resume(),"Resume >",true);
+        const char* sections[]={"Character","Adventure"};
+        for (int i=0;i<2;++i) {
+            const auto b=l.section(i);
+            phoneButton(r,b,sections[i],i==phoneSection_);
+            if(i==phoneSection_) divider(r,b.x+b.w/2,b.y+b.h-6,b.w*.33f);
+        }
+        const char* labels[][3]={{"Inventory & Equipment","Skills","Status"},
+                                 {"Quest journal","Party & reserves","World map"}};
+        for (int i=0;i<phoneRows[phoneSection_];++i) {
+            Rect b=l.row(i);
+            phoneButton(r,b,"");
+            ironInset(r,{b.x+6,b.y+5,33,32});
+            phoneGlyph(r,static_cast<phone_art::Glyph>(phoneSection_*3+i),b.x+10,b.y+8);
+            const char* label=labels[phoneSection_][i];
+            const int sc=(b.w-75>=12.f*std::strlen(label))?2:1;
+            r.drawText(b.x+49,b.y+22-4*sc,sc,label,{32,15,10,255});
+            r.drawText(b.x+49,b.y+20-4*sc,sc,label,warmText);
+            r.drawText(b.x+b.w-23,b.y+13,2,">",brightGold);
+        }
+        {
+            divider(r,l.left+148+(l.w-159)/2,l.top+215,(l.w-180)/2);
+            const auto info=l.at(148,230,l.w-159,64);
+            ironInset(r,info);
+            const float half=info.w*.5f;
+            centerLabel(r,{info.x,info.y+6,half,17},"Location",mutedText);
+            centerLabel(r,{info.x,info.y+24,half,32},map_.mapName(),brightGold,
+                        12*map_.mapName().size()+22<=half?2:1);
+            r.drawRect({info.x+half,info.y+10,1,info.h-20},brass);
+            centerLabel(r,{info.x+half,info.y+6,half,17},"Gold",mutedText);
+            centerLabel(r,{info.x+half,info.y+24,half,32},number(inventory_.gold)+" G",brightGold,2);
+        }
+        return true;
+    }
+    const bool gear=pauseTab_==1;
+    phoneButton(r,l.back(),"< Back");
+    centerLabel(r,l.at(78,4,l.w-156,28),gear?"Inventory & Equipment":"Skills",brightGold,2);
+    centerLabel(r,l.at(l.w-80,5,75,26),gear ? number(inventory_.gold)+" G" : number(m.skillPoints)+" SP",brightGold);
+    divider(r,l.left+l.w/2,l.top+34,l.w*.49f);
+    for (int i=0;i<3;++i) if (partyPresent_[i]) {
+        const auto& member=party_[i];
+        const Rect b=l.member(i);
+        phoneButton(r,b,"",i==ci);
+        const RgbaImage* sheet=nullptr;
+        PngiRecord piece{};
+        if (sprites_.getMiniPortraitSlice(member.portraitIdx,sheet,piece) && sheet && piece.w && piece.h) {
+            const auto tex=getSheetTex(r,*sheet);
+            const float fit=std::min((b.w-10)/piece.w,(b.h-10)/piece.h);
+            const float w=piece.w*fit, h=piece.h*fit;
+            if (tex) r.drawTexture(tex,{float(piece.x),float(piece.y),float(piece.w),float(piece.h)},
+                {b.x+(b.w-w)/2,b.y+b.h-6-h,w,h},false,{255,255,255,255});
+        } else centerLabel(r,b,member.name,warmText);
+    }
+    phoneButton(r,l.footer(false),gear?"Skills":"Gear");
+    phoneButton(r,l.footer(true),"Resume >");
+    auto footer=l.at(94,280,l.w-188,32);
+    auto cellLabel=[&](Rect b,const std::string& title,const std::string& sub,Color color) {
+        const size_t chars=static_cast<size_t>((b.w-41)/6);
+        const auto name=pauseLabel(title,chars);
+        r.drawText(b.x+34,b.y+12,1,name,{26,13,8,255});
+        r.drawText(b.x+34,b.y+11,1,name,color);
+        r.drawText(b.x+34,b.y+27,1,pauseLabel(sub,chars),{227,207,172,255});
+    };
+    if (gear) {
+        const int page=pauseBagPage(), first=page*Inventory::kBagPageSize;
+        const bool quest=page==Inventory::kBagPages-1;
+        centerLabel(r,l.at(l.rail+10,40,l.mid-4,34),"Gear    ATK "+number(m.stats.physDmg)+"   DEF "+number(m.stats.physDef),brightGold);
+        const auto ui=getSheetTex(r,sprites_.ui1Sheet());
+        for (int i=0;i<8;++i) {
+            const auto b=l.cell(i);
+            const int slot=gearSlots[i];
+            phoneButton(r,b,"",!pauseDetailOpen_ && slot==pauseCursor_);
+            const auto id=inventory_.equipped[ci][slot];
+            const Rect icon{b.x+7,b.y+10,23,23};
+            if (id) drawItemIconScaled(r,id,icon);
+            else if (ui) r.drawTexture(ui,{394.f+35*(slot%2),2.f+35*(slot/2),32,32},icon,false,{240,206,153,180});
+            cellLabel(b,GameDatabase::equipSlotLabel(slot),id?db_.itemName(id):"Empty",id?brightGold:warmText);
+        }
+        for (int i=0;i<Inventory::kBagPages;++i)
+            phoneButton(r,l.bagTab(i),i==Inventory::kBagPages-1?"Quest":"Bag "+number(i+1),page==i);
+        for (int i=0;i<Inventory::kBagPageSize;++i) {
+            const Rect b=l.bag(i);
+            const int raw=inventory_.bagIndexForCell(first+i);
+            phoneButton(r,b,"",pauseDetailOpen_ && first+i==pauseCursor_);
+            if (raw<0) {
+                r.drawRect(insetRect(b,3),{38,24,20,255});
+                r.drawBorder(insetRect(b,5),1,{62,41,29,255});
+                continue;
+            }
+            r.drawRect(insetRect(b,4),{31,18,12,88});
+            const auto& item=inventory_.bag[raw];
+            drawItemIconScaled(r,item.itemId,{b.x+(b.w-32)/2,b.y+6,32,32});
+            if (item.count>1) {
+                Rect qty{b.x+b.w-31,b.y+b.h-18,26,12};
+                r.drawRect(qty,{20,13,8,235});
+                centerLabel(r,qty,"x"+number(item.count),warmText);
+            }
+        }
+        const auto capacity=quest?Inventory::kQuestSlots:Inventory::kNormalSlots;
+        centerLabel(r,footer,unequipErrorTime_>0?"Inventory full":number(inventory_.usedSlots(quest))+
+            " / "+number(capacity)+" slots used    Tap an item for details",unequipErrorTime_>0?dangerInk:mutedText);
+        if (phoneItem_) {
+            r.drawRect(screen,{8,5,3,183});
+            drawPhoneItem(r,ci,l.item());
+        }
+        return true;
+    }
+
+    phoneButton(r,l.pane(0),"Active",!pauseSkillPane_);
+    phoneButton(r,l.pane(1),"Passive",pauseSkillPane_);
+    const auto& skills=pauseSkillPane_ ? db_.passiveSkillsForClass(m.classId) : db_.activeSkillsForClass(m.classId);
+    for (int i=0;i<std::min(8,int(skills.size()));++i) {
+        const Rect b=l.cell(i);
+        const auto& sk=skills[i];
+        const int lv=m.skillLevel(sk.actId);
+        phoneButton(r,b,"",pauseCursor_==i);
+        drawSkillIconScaled(r,sk.iconId,{b.x+7,b.y+10,23,23},lv?Color{255,255,255,255}:Color{186,177,161,255});
+        cellLabel(b,sk.name,lv?"Lv."+number(lv)+"/"+number(sk.maxLevel):"Req Lv."+number(sk.unlockLevel),
+                  pauseCursor_==i?brightGold:warmText);
+    }
+    ironPanel(r,l.at(l.right,40,l.end,186),false);
+    phoneTrim(r,l.at(l.right,40,l.end,186));
+    if (pauseCursor_<0 || pauseCursor_>=int(skills.size())) {
+        centerLabel(r,footer,"No skills available",mutedText);
+        return true;
+    }
+    const auto& sk=skills[pauseCursor_];
+    const auto& bar=ci==activePartyIdx_ ? inventory_.shortcuts : m.storedShortcuts;
+    const int lv=m.skillLevel(sk.actId);
+    drawSkillIconScaled(r,sk.iconId,l.at(l.right+6,46,30,30));
+    centerLabel(r,l.at(l.right+36,44,l.end-39,18),sk.name,brightGold);
+    centerLabel(r,l.at(l.right+36,62,l.end-39,15),std::string(sk.isPassive?"Passive":"Active")+"   Lv."+number(lv)+"/"+number(sk.maxLevel),mutedText);
+    divider(r,l.left+l.right+l.end/2,l.top+81,l.end*.46f);
+    if (pauseSkillAction_>=0) {
+        const std::string page=phoneBindPage_?"B":"A";
+        centerLabel(r,l.at(l.right,83,l.end,26),"Choose a slot for "+m.name,brightGold);
+        for (int i=0;i<6;++i) {
+            const auto& entry=bar[phoneBindPage_+i];
+            Rect b=l.bind(i);
+            phoneButton(r,b,"",entry.kind==1 && entry.id==sk.actId);
+            Rect icon{b.x+(b.w-28)/2,b.y+5,28,28};
+            if (entry.kind==1) {
+                const int atlas=db_.skillAtlasIndexForAct(entry.id);
+                if (atlas>=0) drawSkillIconScaled(r,atlas,icon);
+            } else if (entry.kind==2) drawItemIconScaled(r,entry.id,icon);
+            centerLabel(r,{b.x,b.y+32,b.w,14},page+number(i+1),warmText);
+        }
+        phoneButton(r,l.command(0),"Cancel");
+        phoneButton(r,l.command(1),"Page "+page+" >");
+        centerLabel(r,footer,"Tap a slot to replace its shortcut",mutedText);
+        return true;
+    }
+    const int cols=int((l.end-18)/6);
+    const char* summary=languageId_==0 ? phoneSkillSummary(sk.iconId,sk.name) : nullptr;
+    const auto* description=summary ? summary : sk.description.c_str();
+    if (tomeColumns_!=cols || tomeDescription_!=description) {
+        tomeColumns_=cols;
+        tomeDescription_=description;
+        tomeLines_=wrapDialogLines(tomeDescription_,cols,32);
+    }
+    const int pages=std::max(1,(int(tomeLines_.size())+skillLinesPerPage-1)/skillLinesPerPage);
+    const int page=phoneTextPage_%pages;
+    const Rect body=l.more();
+    r.drawText(body.x+8,body.y+6,1,pages==1?"Effect":"Effect   "+number(page+1)+"/"+number(pages)+"   Tap for more",positiveInk);
+    for (int i=0;i<skillLinesPerPage;++i) {
+        const int line=page*skillLinesPerPage+i;
+        if (line>=int(tomeLines_.size())) break;
+        r.drawText(body.x+8,body.y+23+13*i,1,tomeLines_[line],warmText);
+    }
+    std::string info="Always active when learned";
+    if (!sk.isPassive) {
+        const int tenth=int(std::round(sk.cooldownSec*10));
+        info=number(db_.evalActManaCost(sk.actId,std::max(1,lv)))+" MP   "+number(tenth/10)+
+            (tenth%10?"."+number(tenth%10):"")+"s cooldown";
+    }
+    centerLabel(r,l.at(l.right,199,l.end,20),info,mutedText);
+    const auto reason=skillUpgradeBlock(ci,sk.actId,sk.maxLevel);
+    phoneButton(r,l.command(0),reason.empty() ? (lv?"Upgrade 1 SP":"Learn 1 SP") : reason,reason.empty(),reason.empty());
+    std::string binding="Bind slot";
+    if (!sk.isPassive) {
+        for (int i=0;i<Inventory::kShortcutSlots;++i) if (bar[i].kind==1 && bar[i].id==sk.actId) {
+            binding=std::string("Bound ")+(i<6?"A":"B")+number(i%6+1);
+            break;
+        }
+        phoneButton(r,l.command(1),binding,false,true,false,1);
+    }
+    centerLabel(r,footer,m.name+"   "+number(m.skillPoints)+" SP available"+(!summary && sk.variableEffect?"   N varies by level":""),mutedText);
+    return true;
+}
+
+void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
+    const PhoneLayout l(vp_);
+    const auto& m=party_[ci];
+    ItemStack item{};
+    if (pauseDetailOpen_) {
+        const int raw=inventory_.bagIndexForCell(pauseCursor_);
+        if (raw<0) return;
+        item=inventory_.bag[raw];
+    } else {
+        if (pauseCursor_<0 || pauseCursor_>=Inventory::kEquipSlots) return;
+        item=inventory_.equippedItems[ci][pauseCursor_];
+        item.itemId=inventory_.equipped[ci][pauseCursor_];
+    }
+    const auto id=item.itemId;
+    const bool quest=db_.isQuestItem(id);
+    const auto num=[](int n){return std::to_string(n);};
+    auto line=[&](float y,const std::string& text,Color ink) {
+        centerLabel(r,{box.x+7,box.y+y,box.w-14,18},text,ink);
+    };
+    ironPanel(r,box);
+    phoneTrim(r,box);
+    drawItemIconScaled(r,id,{box.x+14,box.y+10,36,36});
+    centerLabel(r,{box.x+52,box.y+9,box.w-64,19},formatItemDisplayName(item,db_),brightGold);
+    centerLabel(r,{box.x+52,box.y+28,box.w-64,18},m.name+"  /  "+db_.className(m.classId)+" Lv."+num(m.level),warmText);
+    divider(r,box.x+box.w/2,box.y+51,box.w*.46f);
+    int slot=pauseDetailOpen_ ? db_.itemEquipSlot(id) : pauseCursor_;
+    const bool gear=slot>=0 && slot<Inventory::kEquipSlots;
+    bool usable=pauseShowUse(id) && !quest;
+    if (gear) {
+        const int preferred=pauseDetailOpen_ ? preferredEquipSlot(ci,id) : -1;
+        if (preferred>=0) slot=preferred;
+        std::string reason;
+        if (pauseDetailOpen_ && !db_.canEquipItem(id,m.level,m.classId,&reason,preferred)) usable=false;
+        auto stats=[&](const ItemStack& st) {
+            int lo=0,hi=0,def=0,mdf=0;
+            if (st.itemId) db_.itemComputedStats(st.itemId,st.hasCustomRoll()?st.grade:2u,
+                st.hasCustomRoll()?st.enchantLevel:0u,lo,hi,def,mdf);
+            return "DMG "+num(lo)+"-"+num(hi)+"   DEF "+num(def)+"   MDF "+num(mdf);
+        };
+        line(57,std::string(GameDatabase::equipSlotLabel(slot))+"   Requires Lv."+num(db_.itemReqLevel(id))+
+             (item.optionCount?"   Options "+num(item.optionCount):""),mutedText);
+        line(80,stats(item),brightGold);
+        if (pauseDetailOpen_) {
+            ItemStack old=inventory_.equippedItems[ci][slot];
+            old.itemId=inventory_.equipped[ci][slot];
+            line(101,old.itemId?"Worn: "+formatItemDisplayName(old,db_):"Nothing equipped in this slot",warmText);
+            if (old.itemId) line(119,stats(old),mutedText);
+        } else line(109,"Equipped by "+m.name+"   /   Unequip to return to bag",warmText);
+        line(139,reason.empty()?"Base values before bonus effects":reason,reason.empty()?mutedText:dangerInk);
+    } else {
+        const auto rec=db_.itemRecoverInfo(id);
+        std::string effect="Use this item to apply its effect.";
+        if (quest) effect="Keep this item for a quest.";
+        else if (db_.isMercenarySoulItem(id)) effect="Recruit a mercenary.";
+        else if (db_.isRecipeBookItem(id)) effect="Learn a crafting recipe.";
+        else if (db_.isSkillBookItem(id) || id==1075) effect="Grant 1 skill point to "+m.name+".";
+        else if (id==830) effect="Reset skills and refund spent skill points.";
+        else if (id==831) effect="Reset allocated attributes.";
+        else if (id==878) effect="Cleanse party debuffs.";
+        else if (id==879) effect="Damage nearby enemies.";
+        else if (id==1076) effect="Leave this area and return to town.";
+        else if (id==347 || id==647 || id==kResurrectionScrollItemId)
+            effect="Revive "+m.name+" with "+(id==347?"10%":"100%")+" HP.";
+        else if (rec.type) {
+            const auto amount=rec.maxVal==0 && rec.minVal==0 ? std::string("all") :
+                num(rec.minVal)+(rec.maxVal>rec.minVal?"-"+num(rec.maxVal):"");
+            effect="Restore "+amount+(rec.type==2?" MP":rec.type==3?" HP and MP":" HP")+" to living allies.";
+        }
+        line(66,quest?"Quest item":"Inventory   x"+num(item.count),brightGold);
+        line(98,effect,warmText);
+    }
+    phoneButton(r,l.action(0),"Cancel");
+    if (pauseDetailOpen_ && !quest) phoneButton(r,l.action(1),"Drop",false,true,true);
+    if (usable) phoneButton(r,l.action(2),!pauseDetailOpen_?"Unequip":gear?"Equip":"Use",true);
+}

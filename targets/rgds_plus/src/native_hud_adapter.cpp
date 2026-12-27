@@ -215,6 +215,7 @@ void buildNativeHudState(const native::GameApp& app,
     uint64_t qh = 14695981039346656037ULL;
     for (const auto& aq : app.questManager().active) {
         QuestMetaInfo meta = db.questMeta(aq.questId);
+        if ((meta.flags & 0x20u) != 0u) continue;
         LiveQuestEntry qe;
         qe.questId = aq.questId;
         const auto reward = db.questRewards(aq.questId, party[0].classId);
@@ -325,13 +326,17 @@ void buildNativeHudState(const native::GameApp& app,
     }
     outParty.questStateHash = qh;
 
-    // Cached Map Markers (only rebuild unordered_map portal clusters when map or quest state changes)
+    // Cached Map Markers (keyed on map, quest state, language, and NPC count)
     static int sCachedMapId = -1;
+    static int sCachedLangId = -1;
+    static size_t sCachedNpcCount = 0;
     static uint64_t sCachedQuestHash = 0;
     static std::vector<LiveMapMarker> sCachedMarkers;
     static std::string sCachedOffMapHint;
     static uint64_t sCachedMarkersHash = 0;
-    if (sCachedMapId == outParty.mapId && sCachedQuestHash == outParty.questStateHash && !sCachedMarkers.empty()) {
+    if (sCachedMapId == outParty.mapId && sCachedLangId == app.languageId() &&
+        sCachedNpcCount == app.npcs().size() && sCachedQuestHash == outParty.questStateHash &&
+        !sCachedMarkers.empty()) {
         outParty.mapMarkers = sCachedMarkers;
         outParty.offMapQuestHint = sCachedOffMapHint;
         outParty.mapMarkersHash = sCachedMarkersHash;
@@ -361,7 +366,10 @@ void buildNativeHudState(const native::GameApp& app,
             outParty.mapMarkers.push_back(std::move(mk));
         }
 
+        auto getQsMarker = [&app](uint16_t q) { return app.questManager().questState(q); };
         for (const auto& npc : app.npcs()) {
+            if (!npc.alive) continue;
+            bool added = false;
             for (const auto& q : outParty.quests) {
                 if (q.endNpcId == static_cast<int16_t>(npc.refId)) {
                     LiveMapMarker mk;
@@ -375,16 +383,34 @@ void buildNativeHudState(const native::GameApp& app,
                     hashMix(mh, mk.refId);
                     hashMix(mh, static_cast<uint64_t>(mk.kind));
                     outParty.mapMarkers.push_back(std::move(mk));
+                    added = true;
                     break;
                 }
             }
+            if (!added && db.hasQuestOfferedByNpc(npc.refId, getQsMarker)) {
+                LiveMapMarker mk;
+                mk.kind = MapMarkerKind::QuestNpcAvailable;
+                mk.tileX = static_cast<int>(npc.pos.x) / 16;
+                mk.tileY = static_cast<int>(npc.pos.y) / 16;
+                mk.refId = npc.refId;
+                mk.questLinked = true;
+                mk.title = npc.name;
+                mk.detail = "New Quest";
+                hashMix(mh, mk.refId);
+                hashMix(mh, static_cast<uint64_t>(mk.kind));
+                outParty.mapMarkers.push_back(std::move(mk));
+            }
         }
-        if (!outParty.quests.empty() && outParty.quests[0].targetMapId >= 0 &&
-            outParty.quests[0].targetMapId != outParty.mapId && !outParty.quests[0].targetMapName.empty()) {
-            outParty.offMapQuestHint = "Quest in " + outParty.quests[0].targetMapName;
+        for (const auto& q : outParty.quests) {
+            if (q.targetMapId >= 0 && q.targetMapId != outParty.mapId && !q.targetMapName.empty()) {
+                outParty.offMapQuestHint = "Quest in " + q.targetMapName;
+                break;
+            }
         }
         outParty.mapMarkersHash = mh;
         sCachedMapId = outParty.mapId;
+        sCachedLangId = app.languageId();
+        sCachedNpcCount = app.npcs().size();
         sCachedQuestHash = outParty.questStateHash;
         sCachedMarkers = outParty.mapMarkers;
         sCachedOffMapHint = outParty.offMapQuestHint;
@@ -587,11 +613,12 @@ void buildNativeHudState(const native::GameApp& app,
             : (comp.shopTab == 0 ? static_cast<int>(shObj.catalogCount()) : comp.bagCount);
         if (comp.shopCursor >= 0 && comp.shopCursor < comp.shopCount) {
             uint16_t itemId = 0;
-            uint8_t optCnt = 0, ench = 0;
+            uint8_t optCnt = 0, ench = 0, grade = 2;
             if (comp.shopIsStorage) {
                 const auto& st = (comp.shopTab == 0) ? inv.bag[static_cast<size_t>(comp.shopCursor)]
                                                      : inv.storage[static_cast<size_t>(comp.shopCursor)];
                 itemId = st.itemId; optCnt = st.optionCount; ench = st.enchantLevel;
+                grade = st.hasCustomRoll() ? st.grade : 2u;
             } else if (comp.shopTab == 0) {
                 const auto& slot = shObj.catalogSlot(static_cast<size_t>(comp.shopCursor));
                 itemId = slot.itemId;
@@ -599,15 +626,16 @@ void buildNativeHudState(const native::GameApp& app,
             } else {
                 const auto& st = inv.bag[static_cast<size_t>(comp.shopCursor)];
                 itemId = st.itemId; optCnt = st.optionCount; ench = st.enchantLevel;
+                grade = st.hasCustomRoll() ? st.grade : 2u;
                 comp.shopSelectedPrice = (comp.shopTab == 1)
-                    ? db.itemSellPrice(itemId, optCnt, ench)
+                    ? db.itemSellPrice(itemId, optCnt, ench, grade)
                     : (itemId == 34u ? native::ShopSession::kRepairFlatPrice : 0);
             }
             if (itemId > 0) {
                 int d = 0, md = 0;
                 int pwr = db.itemBasePower(itemId, d, md);
                 if(!comp.shopIsStorage && comp.shopTab==2)
-                    comp.shopSellValue=db.itemSellPrice(itemId,optCnt,ench);
+                    comp.shopSellValue=db.itemSellPrice(itemId,optCnt,ench,grade);
                 const auto recovery = db.itemRecoverInfo(itemId);
                 if (recovery.type && (recovery.minVal || recovery.maxVal)) {
                     comp.shopUse = std::string("Restore ") + std::to_string(recovery.minVal);
@@ -657,7 +685,6 @@ void buildNativeHudState(const native::GameApp& app,
         hashMix(ch,comp.shopSellValue);
         hashMix(ch,comp.shopCanEnchant);
         hashMix(ch,comp.shopCompareEquipped.itemId);
-        hashMix(ch,inv.gold);
         hashMix(ch, static_cast<uint64_t>(inv.gold));
     } else if (app.mode() == native::AppMode::Mixture) {
         const auto& mx = app.mixture();
@@ -683,11 +710,14 @@ void buildNativeHudState(const native::GameApp& app,
         hashMix(ch, static_cast<uint64_t>(comp.mixCursor));
         hashMix(ch, static_cast<uint64_t>(comp.mixCount));
         hashMix(ch, comp.mixCanCraft ? 1ULL : 0ULL);
+        for (int i = 0; i < comp.mixIngCount; ++i) {
+            hashMix(ch, static_cast<uint64_t>(comp.mixIngredients[static_cast<size_t>(i)].have));
+        }
     } else if (app.mode() == native::AppMode::WorldMap) {
         comp.worldFocusNode = app.worldMapFocusNode();
         const auto foc = db.worldMapNode(static_cast<uint8_t>(comp.worldFocusNode));
         comp.worldFocusName = foc.name.empty() ? ("Region " + std::to_string(comp.worldFocusNode)) : foc.name;
-        comp.worldCanWarp = app.isMapVisited(foc.targetMapId);
+        comp.worldCanWarp = app.canWorldMapWarp(foc.targetMapId);
         const size_t nCnt = db.worldMapNodeCount();
         for (size_t i = 0; i < nCnt; ++i) {
             const auto node = db.worldMapNode(static_cast<uint8_t>(i));

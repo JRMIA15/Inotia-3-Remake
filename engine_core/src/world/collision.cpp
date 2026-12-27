@@ -105,19 +105,21 @@ Vec2 CollisionGrid::moveWithSlide(Vec2 pos, Vec2 delta) const {
             }
         }
     }
-    Vec2 tryY = clampToMap({next.x, pos.y + delta.y});
-    if (isWalkable(tryY.x, tryY.y) && !isBlockedByMapFeature(next, tryY)) {
-        next.y = tryY.y;
-    } else if (std::abs(delta.y) > 0.01f && std::abs(delta.x) <= 0.01f) {
-        // 1:1 CHAR_MoveAsBlock corner-assist nudging when pushing purely vertically
-        const float nudge = std::min(6.0f, std::abs(delta.y) * 1.25f);
-        for (float sx : {-nudge, nudge}) {
-            Vec2 alt = clampToMap({next.x + sx, pos.y + delta.y});
-            if (isWalkable(alt.x, alt.y) && !isBlockedByMapFeature(next, alt)) {
-                Vec2 stepX = clampToMap({next.x + sx, pos.y});
-                if (!isBlockedByMapFeature(next, stepX)) {
-                    next.x = stepX.x;
-                    break;
+    if (std::abs(delta.y) > 0.0001f) {
+        Vec2 tryY = clampToMap({next.x, next.y + delta.y});
+        if (isWalkable(tryY.x, tryY.y) && !isBlockedByMapFeature(next, tryY)) {
+            next.y = tryY.y;
+        } else if (std::abs(delta.y) > 0.01f && std::abs(delta.x) <= 0.01f) {
+            // 1:1 CHAR_MoveAsBlock corner-assist nudging when pushing purely vertically
+            const float nudge = std::min(6.0f, std::abs(delta.y) * 1.25f);
+            for (float sx : {-nudge, nudge}) {
+                Vec2 alt = clampToMap({next.x + sx, next.y + delta.y});
+                if (isWalkable(alt.x, alt.y) && !isBlockedByMapFeature(next, alt)) {
+                    Vec2 stepX = clampToMap({next.x + sx, next.y});
+                    if (!isBlockedByMapFeature(next, stepX)) {
+                        next.x = stepX.x;
+                        break;
+                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 #include "android_render2d.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace inotia3::android {
 
@@ -8,6 +9,7 @@ native::TextureHandle AndroidRender2D::createTexture(int w, int h, const uint8_t
     if (w <= 0 || h <= 0 || !rgba) return 0;
     GLuint tex = 0;
     glGenTextures(1, &tex);
+    if (!tex) return 0;
     glBindTexture(GL_TEXTURE_2D, tex);
     GLenum f = linearFilter ? GL_LINEAR : GL_NEAREST;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
@@ -22,6 +24,7 @@ native::TextureHandle AndroidRender2D::createTexture(int w, int h, const uint8_t
 
 void AndroidRender2D::destroyTexture(native::TextureHandle tex) {
     if (tex) {
+        r_.flush(); // Submit references before deleting or recycling this texture name.
         GLuint id = tex;
         glDeleteTextures(1, &id);
         texDims_.erase(tex);
@@ -32,14 +35,14 @@ void AndroidRender2D::drawTexture(native::TextureHandle tex, const native::Rect&
                                   bool flipH, native::Color tint, bool additive) {
     auto it = texDims_.find(tex);
     if (it == texDims_.end()) return;
-    int sx = flipH ? static_cast<int>(src.x + src.w) : static_cast<int>(src.x);
-    int sw = flipH ? -static_cast<int>(src.w) : static_cast<int>(src.w);
-    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    const float sx = flipH ? src.x + src.w : src.x;
+    const float sw = flipH ? -src.w : src.w;
+    if (additive) r_.setAdditive(true);
     r_.drawTextureRegion(tex, it->second.w, it->second.h,
-                         sx, static_cast<int>(src.y), sw, static_cast<int>(src.h),
+                         sx, src.y, sw, src.h,
                          ox_ + dst.x * sx_, oy_ + dst.y * sy_, dst.w * sx_, dst.h * sy_,
                          {tint.r, tint.g, tint.b, tint.a});
-    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (additive) r_.setAdditive(false);
 }
 
 void AndroidRender2D::drawTextureRotated(native::TextureHandle tex, const native::Rect& src,
@@ -47,13 +50,12 @@ void AndroidRender2D::drawTextureRotated(native::TextureHandle tex, const native
                                          float angleRad, native::Color tint, bool additive) {
     auto it = texDims_.find(tex);
     if (it == texDims_.end()) return;
-    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    if (additive) r_.setAdditive(true);
     r_.drawTextureRegionRotated(tex, it->second.w, it->second.h,
-                                static_cast<int>(src.x), static_cast<int>(src.y),
-                                static_cast<int>(src.w), static_cast<int>(src.h),
+                                src.x, src.y, src.w, src.h,
                                 ox_ + cx * sx_, oy_ + cy * sy_, dstW * sx_, dstH * sy_,
                                 angleRad, {tint.r, tint.g, tint.b, tint.a});
-    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (additive) r_.setAdditive(false);
 }
 
 void AndroidRender2D::drawRect(const native::Rect& dst, native::Color c) {
@@ -71,8 +73,8 @@ void AndroidRender2D::drawText(float x, float y, int scale, const std::string& t
 }
 
 void AndroidRender2D::setClip(const native::Rect& clip) {
-    r_.setScissor(static_cast<int>(ox_ + clip.x * sx_), static_cast<int>(oy_ + clip.y * sy_),
-                  static_cast<int>(clip.w * sx_), static_cast<int>(clip.h * sy_));
+    r_.setScissor(static_cast<int>(std::floor(ox_ + clip.x * sx_)), static_cast<int>(std::floor(oy_ + clip.y * sy_)),
+                  static_cast<int>(std::ceil(clip.w * sx_)), static_cast<int>(std::ceil(clip.h * sy_)));
 }
 
 void AndroidRender2D::clearClip() {

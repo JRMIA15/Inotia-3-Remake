@@ -31,7 +31,17 @@ public:
     bool init(const std::string& resDir, const std::string& saveDir,
               ViewportConfig vp, IAudioSink* audio = nullptr);
 
+    void enablePhoneUI() { phoneUi_ = true; map_.setExtendEdges(true); }
+    void setPhoneFrameRate(int target,int measured) { targetFps_ = target; renderFps_ = measured; }
+    void openPhoneSystem(bool returnToTitle);
+    void cyclePhoneAttack() { phoneAttack_ = (phoneAttack_ + 1) % 3; }
+    bool consumePhoneSystemBack() { bool b=phoneSystemBack_; phoneSystemBack_=false; return b; }
+    int checkpointSlot() const { return checkpointSlot_; }
+    int visibleSaveSlots() const { return phoneUi_ && !tomeLabels_[kAutoSaveSlot].present ? 3 : 4; }
+    int phoneAttackStyle() const { return phoneAttack_; }
     void setViewport(ViewportConfig vp);
+    void setPhonePixelScale(int factor);
+    int phonePixelScale() const { return map_.pixelScale(); }
     void setWorldViewHeight(float h);
     const ViewportConfig& viewport() const { return vp_; }
 
@@ -64,7 +74,7 @@ public:
     int gameSpeed() const { return gameSpeed_; }
     void setGameSpeed(int spd) { gameSpeed_ = (spd < 1) ? 1 : ((spd > 3) ? 3 : spd); }
 
-    HudSnapshot exportHudSnapshot() const;
+    HudSnapshot exportHudSnapshot(HudScope scope = HudScope::Full) const;
 
     const GameDatabase& database() const { return db_; }
     const SpritePack& sprites() const { return sprites_; }
@@ -91,6 +101,7 @@ public:
     int worldMapFocusNode() const { return worldMapFocusNode_; }
     bool isMapVisited(int mapId) const;
     bool storyAllowsTravel(int destMapId) const;
+    bool canWorldMapWarp(int destMapId) const;
     bool recruitMercenaryFromBag(int bagIdx);
     bool swapReserveMercenary(int reserveIdx, int partySlot1or2);
     bool reviveNearestTombstone();
@@ -170,8 +181,8 @@ public:
         return mode_ == AppMode::PauseMenu && (dropCount_ > 0 || (pauseTab_ == 5 && pauseDetailOpen_));
     }
     void executeSystemMenuAction(int idx);
-    void syncSystemDisplay(int preset,bool smooth,bool fps,bool swapped) {
-        systemDisplay_={preset,smooth,fps,swapped};
+    void syncSystemDisplay(int preset,bool smooth,bool fps,bool /*swapped*/) {
+        systemDisplay_={preset,smooth,fps};
     }
     void resetOutOfCombatTimer();
     void playSfxById(int16_t sfxId) const;
@@ -217,6 +228,7 @@ public:
     int selectedClassId() const { return selectedClassId_; }
     void selectClass(int id);
 
+    friend struct CheckpointTest;
     // Testing/debug helpers
     void killAllMonstersForTest();
     bool debugTriggerNpcTalk(uint16_t npcId);
@@ -295,12 +307,30 @@ private:
     enum class SystemPage { Root, Slots, Settings };
     struct SystemDisplay {
         int preset=-1;
-        bool smooth=false, fps=false, swapped=false;
+        bool smooth=false, fps=false;
     } systemDisplay_;
     SystemPage systemPage_ = SystemPage::Root;
-    int systemRowCount() const { return systemPage_ == SystemPage::Slots ? 2 : 4; }
+    int systemRowCount() const { return systemPage_ == SystemPage::Slots ? 2 :
+        (phoneTouch() && systemPage_ == SystemPage::Settings ? 5 : 4); }
     void activateSystemRow();
     void leaveSystemPage();
+    // Phone navigation is transient. Party inventories and shortcut bars remain authoritative.
+    bool phoneUi_ = false;
+    int targetFps_ = 120, renderFps_ = 0;
+    bool phoneSystemBack_ = false;
+    bool phoneHome_ = false;
+    bool phoneItem_ = false;
+    int phoneSection_ = 0;
+    int phoneAttack_ = 0;
+    int phoneBindPage_ = 0;
+    int phoneTextPage_ = 0;
+    static constexpr float phonePauseScale = 0.75f;
+    bool phoneTouch() const { return phoneUi_ && !vp_.showControllerHints; }
+    void openPhonePage(int tab);
+    bool touchPhonePause(float x, float y);
+    bool renderPhonePause(IRender2D& r) const;
+    int preferredEquipSlot(int ci, uint16_t itemId) const;
+    void drawPhoneItem(IRender2D& r, int ci, Rect box) const;
     int pauseTab_ = 0;
     int pauseSkillAction_ = -1; // -1 grid, 0..5 shortcut, 6 upgrade
     int pauseSkillPane_ = 0; // 0 = Active, 1 = Passive
@@ -309,9 +339,9 @@ private:
     int pauseSubCursor_ = 0;
     int pauseQuestScroll_ = 0;
     mutable int pauseQuestMaxScroll_ = 0; // Last rendered detail, shared by touch and D-pad.
-    mutable int tomeColumns_=0, detailColumns_=0;
-    mutable std::string tomeDescription_, detailBody_;
-    mutable std::vector<std::string> tomeLines_, detailLines_;
+    mutable int tomeColumns_=0;
+    mutable std::string tomeDescription_;
+    mutable std::vector<std::string> tomeLines_;
     int pauseBagPage_ = 0;
     int pauseSaveSlot_ = 0;
     bool legacyExportFailed_ = false;
@@ -374,6 +404,16 @@ private:
     bool eventCombatActive_ = false;
     bool prologueBlockActive_ = false;
     bool hasSavedMainHero_ = false;
+    bool hasSavedEventBlockParty_ = false;
+    std::array<Entity, 2> savedBlockParty_{};
+    std::array<bool, 2> savedBlockPresent_{};
+    std::array<std::array<uint16_t, Inventory::kEquipSlots>, 2> savedBlockEquip_{};
+    std::array<std::array<ItemStack, Inventory::kEquipSlots>, 2> savedBlockEquipItems_{};
+    float flashAlpha_ = 0.0f;
+    Color flashColor_{255, 255, 255, 255};
+    std::unordered_set<uint32_t> hiddenActorNames_;
+    bool gameCleared_ = false;
+    mutable uint64_t completedQuestHash_ = 0;
     int mapEffectMode_ = 0;
     uint32_t nextEntityId_ = 2000;
     Entity savedMainHero_{};
@@ -406,14 +446,14 @@ private:
     std::vector<PersistentNpcRecord> persistentNpcs_;
     std::unordered_set<uint64_t> hiddenMapActors_;
     std::unordered_set<uint16_t> defeatedEventMonsters_;
-    // Phase 13A/13B/13D state
-    bool bossWarnOpen_ = false;
-    MapPortal bossWarnPortal_{};
-    int bossWarnCursor_ = 0;
-    float bossWarnCooldown_ = 0.0f;
-    std::unordered_set<uint16_t> saveNoticeShownMaps_;
+    // Phase 13D auto-save state
     float autoSaveCooldownSec_ = 0.0f;
     bool pendingAutoSave_ = false;
+    // The SYS cursor only browses slots. A checkpoint follows the loaded game.
+    int checkpointSlot_ = -1;
+    void bindCheckpoint(int slot);
+    void queueCheckpoint();
+    void processCheckpoint();
     bool isBlockedBySolidNpc(Vec2 from, Vec2 to, const Entity* ignoreSelf = nullptr) const;
     Entity* findActivePartyByRefId(uint16_t npcRefId);
     void dedupePartyNpcs();
@@ -475,6 +515,8 @@ private:
         int visibleTop = 0;
         int mobLevel = 0;
         uint16_t lootItemId = 0;
+        bool isFriendly = false;
+        float dissolve = -1.0f;
     };
     mutable std::array<SaveSlotSummary, 4> saveSlotSummaries_{};
     struct TomeLabel {
@@ -489,6 +531,11 @@ private:
     mutable uint64_t cachedNpcBadgeStateHash_ = 0;
     mutable std::unordered_map<uint16_t, uint8_t> cachedNpcQuestBadge_;
     mutable std::unordered_map<uint16_t, MonsterDataInfo> monsterInfoCache_;
+    mutable std::unordered_map<uint16_t, NpcDataInfo> npcInfoCache_;
+    mutable std::unordered_map<uint16_t, NpcAbilityData> npcAbilityCache_;
+    mutable std::vector<Rect> monsterLabelScratch_;
+    const NpcDataInfo& cachedNpcInfo(uint16_t npcId) const;
+    const NpcAbilityData& cachedNpcAbility(uint16_t npcId) const;
     mutable std::vector<uint16_t> completedQuestScratch_;
     struct JournalLayout {
         int id=-1, language=-1, columns=0;
@@ -537,8 +584,15 @@ private:
     void executeBossSkill(Entity& boss, Entity& target, uint16_t actId, float dmgMult, bool isAoe, float aoeRadiusPx, bool stun);
     void drawBossInternalDarkness(IRender2D& r, const Entity& boss, const WorldView& wv) const;
     void onCutsceneEnded(float portalGraceSec = 0.8f);
+    void enterEventPartyBlock();
+    void exitEventPartyBlock();
+    void swapMainPlayer(uint8_t actorType, uint16_t actorId);
     void enterLasielPrologue();
     void exitLasielPrologue();
+    bool checkMonsterLowHpTrigger(Entity& m, int prevHp);
+    void applyQuestTurnInRewards(uint16_t questId, const QuestMetaInfo& meta, const QuestRewardInfo& rw);
+    std::vector<size_t> visibleActiveQuestIndices() const;
+    void spawnPersistentMonster(uint16_t monsterId, int tileX, int tileY, uint32_t entityId, int8_t actionPose);
     void restoreMapAudio();
     void advanceActionEffects(int slot, float dt, bool scripted);
     void applyWhirlPulse(Entity& pe);
@@ -558,7 +612,8 @@ private:
     void clearCombatPools();
     void drawItemIconScaled(IRender2D& r, uint16_t itemId, const Rect& dst, Color tint = {255, 255, 255, 255}) const;
     void drawSkillIconScaled(IRender2D& r, int atlasIdx, const Rect& dst, Color tint = {255, 255, 255, 255}) const;
-    static Color itemGradeColor(uint8_t grade, bool onLightParchment = false);
+    static Color itemGradeColor(uint8_t grade);
+    bool readSlotState(int slot, NativeSaveState& state) const;
     void refreshSaveSlotSummaries();
     void renderPauseMenu(IRender2D& r) const;
     bool findSpeakerWorldPos(uint8_t spkType, uint16_t spkId, Vec2& outPos) const;
@@ -584,7 +639,9 @@ private:
     TextureHandle getSheetTex(IRender2D& r, const RgbaImage& img) const;
     bool beginQuest(uint16_t id, bool scripted = false);
     bool investigateItem(int index);
-    bool initStoryMember(int slot, uint16_t actorId);
+    bool initStoryMember(int slot, uint16_t actorId, Entity& ally,
+                         std::array<uint16_t, Inventory::kEquipSlots>& equipment,
+                         std::array<ItemStack, Inventory::kEquipSlots>& items) const;
     std::vector<StoryMemberSnapshot> absentStoryMembers_;
     EventCallbacks makeEventCallbacks();
     std::string slotPath(int slot0to3) const;

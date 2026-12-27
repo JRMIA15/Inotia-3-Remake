@@ -12,9 +12,6 @@ public:
     static void draw(SDL_Renderer* ren, int x, int y, int scale, const std::string& text,
                      uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
 
-    static void drawCentered(SDL_Renderer* ren, int cx, int y, int scale, const std::string& text,
-                             uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
-
     static void drawShadowed(SDL_Renderer* ren, int x, int y, int scale, const std::string& text,
                              uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
 
@@ -22,7 +19,6 @@ public:
                                      uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255);
 
     static int measureWidth(const std::string& text, int scale);
-    static const uint8_t* glyphColumns(char c);
 };
 
 } // namespace inotia3

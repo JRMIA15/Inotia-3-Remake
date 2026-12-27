@@ -47,7 +47,6 @@ private:
     std::vector<uint8_t> fb_;
     native::TextureHandle nextTex_ = 1;
     std::unordered_map<native::TextureHandle, Tex> textures_;
-    bool hasClip_ = false;
     int clipX0_ = 0, clipY0_ = 0, clipX1_ = 512, clipY1_ = 384;
 
     void blendPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a);

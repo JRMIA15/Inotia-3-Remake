@@ -8,6 +8,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -19,7 +20,7 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private var glView: GameGLSurfaceView? = null
     private var nativeEngine: NativeEngine? = null
-    private var audioEngine: AndroidAudioEngine? = null
+    @Volatile private var audioEngine: AndroidAudioEngine? = null
     private val ioExec = Executors.newSingleThreadExecutor()
 
     private val pickArchive = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -29,7 +30,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContentView(R.layout.activity_importer)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.attributes.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -37,6 +37,18 @@ class MainActivity : AppCompatActivity() {
             window.attributes.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val view = glView
+                val eng = nativeEngine
+                if (view != null && eng != null) {
+                    view.queueEvent { eng.nativeOnKey(android.view.KeyEvent.KEYCODE_BACK, true) }
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
         hideSystemBars()
 
         if (AssetImporter.isReady(filesDir)) {
@@ -60,6 +72,10 @@ class MainActivity : AppCompatActivity() {
     private fun showImporter(statusMsg: String = "Select your legally owned Inotia 3 APK or pre-packed ZIP.", isRetry: Boolean = false) {
         glView?.onPause()
         glView = null
+        nativeEngine?.nativeShutdown()
+        nativeEngine = null
+        audioEngine?.release()
+        audioEngine = null
         setContentView(R.layout.activity_importer)
         val root = findViewById<View>(R.id.importerRoot)
         root?.setOnApplyWindowInsetsListener { v, insets ->
@@ -94,13 +110,16 @@ class MainActivity : AppCompatActivity() {
             val res = try {
                 contentResolver.openInputStream(uri)?.use { stream ->
                     AssetImporter.importFromStream(stream, filesDir) { msg ->
-                        runOnUiThread { status.text = msg }
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) status.text = msg
+                        }
                     }
                 } ?: AssetImporter.ImportResult(false, "Could not open selected file.")
             } catch (t: Throwable) {
                 AssetImporter.ImportResult(false, "Import error: ${t.message}")
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (res.success) {
                     startGameAsync()
                 } else {
@@ -119,6 +138,7 @@ class MainActivity : AppCompatActivity() {
         val btnImport = findViewById<Button>(R.id.btnImport)
         val progress = findViewById<ProgressBar>(R.id.progressBar)
         btnImport.isEnabled = false
+        btnImport.visibility = View.GONE
         progress.visibility = View.VISIBLE
         status.text = "Initializing Inotia 3 native engine..."
         hideSystemBars()
@@ -130,11 +150,13 @@ class MainActivity : AppCompatActivity() {
         ioExec.execute {
             try {
                 val audio = AndroidAudioEngine(resDir)
+                audioEngine = audio
                 val engine = NativeEngine(audio) {
                     runOnUiThread { showImporter("Select a new Inotia 3 APK or pre-packed ZIP.") }
                 }
                 val ok = engine.nativeInit(hleDir.absolutePath, resDir.absolutePath, saveDir.absolutePath)
                 if (!ok) {
+                    audioEngine = null
                     audio.release()
                     runOnUiThread {
                         showImporter("Failed to initialize game runtime. Please re-import assets.")
@@ -144,10 +166,10 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) {
                         engine.nativeShutdown()
+                        audioEngine = null
                         audio.release()
                         return@runOnUiThread
                     }
-                    audioEngine = audio
                     nativeEngine = engine
                     val view = GameGLSurfaceView(this, engine)
                     view.setOnApplyWindowInsetsListener { _, insets ->
@@ -162,6 +184,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     glView = view
                     setContentView(view)
+                    view.requestFocus()
+                    view.onResume()
                     hideSystemBars()
                 }
             } catch (t: Throwable) {
@@ -186,9 +210,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        glView?.onPause()
+        glView = null
         super.onDestroy()
         nativeEngine?.nativeShutdown()
+        nativeEngine = null
         audioEngine?.release()
+        audioEngine = null
         ioExec.shutdown()
     }
 }

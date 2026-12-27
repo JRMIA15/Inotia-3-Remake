@@ -348,7 +348,7 @@ int main(int argc, char** argv) {
     SdlAudioSink audioSink(audioMgr);
 
     UiAssets uiAssets;
-    uiAssets.init(resDir, screen.bottomRenderer());
+    uiAssets.init(screen.bottomRenderer());
 
     TileRenderer minimap;
     HudBottom hudBottom;
@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
     std::string statusToast;
     uint32_t toastUntilMs = 0;
     uint64_t lastBotHash = 0;
-    uint32_t lastBotDrawMs = 0, lastGrimoireSnapshotMs = 0;
+    uint32_t lastGrimoireSnapshotMs = 0;
     bool firstBotDraw = true;
     bool botRenderPending = true;
     bool prevSelect = false;
@@ -418,10 +418,14 @@ int main(int argc, char** argv) {
         InputState st{};
         input.poll(screen, st);
         if (st.quitRequested || (st.btnStart && st.btnSelect)) {
+            app.autoSave(true);
             running = false;
             break;
         }
 
+        if (st.audioWake || rawDt > 1.0) {
+            screen.ensureBacklightsAwake(true);
+        }
         audioMgr.update(st.audioWake || rawDt > 1.0, st.audioOutputRemoved);
 
         if (toastUntilMs > 0 && frameStart >= toastUntilMs) {
@@ -465,6 +469,7 @@ int main(int argc, char** argv) {
 
         // Conflict-free L1 / L2 / R1 / R2 + SELECT+R1 speed combo routing
         if (!app.pauseConfirmation() && st.btnR2Pressed) {
+            if (st.btnSelect) selectComboUsed = true;
             triggerSwapScreens();
         }
         bool speedComboTriggered = false;
@@ -490,10 +495,12 @@ int main(int argc, char** argv) {
             app.inventory().equipped[std::clamp(app.menuCharIdx(),0,2)][std::clamp(app.pauseCursor(),0,7)] != 0)
             in.attack=true;
         if(st.btnYPressed && !st.btnSelect && !app.pauseConfirmation() &&
-           app.mode()==native::AppMode::PauseMenu && app.pauseTab()==3)
-            app.openPartyReserve();
+           app.mode()==native::AppMode::PauseMenu && app.pauseTab()==3) {
+            if (app.reserveFocusRow() >= 0) in.back = true;
+            else app.openPartyReserve();
+        }
         in.pageToggle = (st.btnR1Pressed && !st.btnSelect && !speedComboTriggered);
-        in.prevTab = st.btnL1JustPressed;
+        in.prevTab = st.btnL1JustPressed && !st.btnSelect;
         in.autoBattleToggle = selectReleasedClean;
         in.cycleParty = st.btnL2Pressed;
         in.pauseActionX = st.btnXPressed && !st.btnSelect && !app.pauseConfirmation();
@@ -505,7 +512,7 @@ int main(int argc, char** argv) {
             in.castSlot[bindings.slotForY] = st.btnYPressed;
         }
         if (app.mode() == native::AppMode::Gameplay) {
-            in.castSlot[bindings.slotForR2] = in.castSlot[bindings.slotForR2] || st.btnL1JustPressed;
+            in.castSlot[bindings.slotForR2] = in.castSlot[bindings.slotForR2] || (st.btnL1JustPressed && !st.btnSelect);
         }
 
         const int mapIdBeforeTick = app.worldMap().mapId();
@@ -520,6 +527,9 @@ int main(int argc, char** argv) {
         const int paneBeforeInput = app.pauseSkillPane();
         const int skillActionBeforeInput = app.pauseSkillAction();
         const bool detailBeforeInput = app.pauseDetailOpen();
+        const int worldFocusBefore = app.worldMapFocusNode();
+        const int mixCursorBefore = app.mixture().cursor();
+        const int wipeCursorBefore = app.wipeOutCursor();
         const bool anyTouchEvent = (st.touchJustPressed || st.touchDown || st.touchJustReleased);
         // Swapped-aware touch routing: send touch to HudBottom ONLY if from the panel currently displaying HUD
         const bool touchHitsHudPanel = (!screen.isSwapped() && !st.touchFromPhysicalTop) ||
@@ -669,28 +679,30 @@ int main(int argc, char** argv) {
                     pendingQuickSlot = -1;
                     showToast("Slot 4 is reserved for Auto-Save");
                     hudMutated = true;
-                    continue;
-                }
-                const bool exists = app.slotExists(slot);
-                const bool confirmed = pendingQuickSlot == slot && pendingLoad == act.quickLoad &&
-                    static_cast<int32_t>(quickDeadline - frameStart) > 0;
-                pendingQuickSlot = -1;
-                const auto name = "Slot " + std::to_string(slot + 1);
-                if (act.quickLoad && !exists) {
-                    showToast(name + " is empty");
-                } else if (exists && !confirmed) {
-                    pendingQuickSlot = slot;
-                    pendingLoad = act.quickLoad;
-                    quickDeadline = frameStart + 3000u;
-                    showToast((act.quickLoad ? "Tap Load again: " : "Tap Save again to overwrite: ") + name, 3000u);
-                } else if (act.quickLoad) {
-                    showToast(app.loadSlot(slot) ? "Loaded " + name : "Load failed");
                 } else {
-                    const bool saved = app.saveSlot(slot);
-                    showToast(!saved ? "Save failed" : app.legacyExportFailed()
-                              ? "Saved locally. Legacy export failed" : "Saved " + name);
+                    const bool exists = app.slotExists(slot);
+                    const bool confirmed = pendingQuickSlot == slot && pendingLoad == act.quickLoad &&
+                        static_cast<int32_t>(quickDeadline - frameStart) > 0;
+                    pendingQuickSlot = -1;
+                    const auto name = (slot == 3) ? std::string("AUTO") : ("Slot " + std::to_string(slot + 1));
+                    if (act.quickLoad && !exists) {
+                        showToast(name + " is empty");
+                    } else if (exists && !confirmed) {
+                        pendingQuickSlot = slot;
+                        pendingLoad = act.quickLoad;
+                        quickDeadline = frameStart + 3000u;
+                        showToast((act.quickLoad ? "Tap Load again: " : "Tap Save again to overwrite: ") + name, 3000u);
+                    } else if (act.quickLoad) {
+                        const bool ok = app.loadSlot(slot);
+                        if (ok) hudBottom.resetSelectionState();
+                        showToast(ok ? "Loaded " + name : "Load failed");
+                    } else {
+                        const bool saved = app.saveSlot(slot);
+                        showToast(!saved ? "Save failed" : app.legacyExportFailed()
+                                  ? "Saved locally. Legacy export failed" : "Saved " + name);
+                    }
+                    hudMutated = true;
                 }
-                hudMutated = true;
             }
             if (act.deleteSave && app.slotExists(slot)) {
                 bool ok = app.deleteSlot(slot);
@@ -730,8 +742,22 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (hudBottom.overlayView() != BottomOverlayView::None && st.btnBPressed) {
+            hudBottom.closeOverlay();
+            in.back = false;
+            urgentBotDirty = true;
+        }
         const float simDt = std::min(0.1f, dt * static_cast<float>(app.gameSpeed()));
         app.tick(simDt, in, dt);
+        if (app.mode() != modeBeforeTick && hudBottom.overlayView() != BottomOverlayView::None) {
+            hudBottom.closeOverlay();
+            urgentBotDirty = true;
+        }
+        if (app.worldMapFocusNode() != worldFocusBefore ||
+            app.mixture().cursor() != mixCursorBefore ||
+            app.wipeOutCursor() != wipeCursorBefore) {
+            urgentBotDirty = true;
+        }
         syncSaveSlots();
         const int activeSaveSlot = app.selectedSaveSlot();
         // Keep the dialog hash current without rebuilding the party on every word.
@@ -846,7 +872,6 @@ int main(int argc, char** argv) {
             }
             screen.presentBottom(forceBotSwapFlush);
             lastBotHash = curHash;
-            lastBotDrawMs = frameStart;
             firstBotDraw = false;
             botRenderPending = false;
         }

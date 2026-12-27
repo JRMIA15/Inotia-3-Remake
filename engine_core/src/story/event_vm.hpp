@@ -49,6 +49,15 @@ struct EventCallbacks {
     std::function<void(uint8_t actorType, uint16_t actorId, uint8_t actionKind)> onActorAction;
     std::function<void(int effectType)> onMapEffect;
     std::function<void(bool fadeOut)> onFade;
+    std::function<void(uint32_t rgb)> onScreenFlash;
+    std::function<void(uint16_t itemId, int tileX, int tileY)> onSpawnMapItem;
+    std::function<void(uint8_t actorType, uint16_t actorId, uint8_t faction)> onSetActorFaction;
+    std::function<void(uint8_t actorType, uint16_t actorId, bool hide)> onSetActorNameHidden;
+    std::function<bool(uint8_t actorType, uint16_t actorId)> isActorNameHidden;
+    std::function<void(uint8_t actorType, uint16_t actorId)> onRemoveEffect;
+    std::function<void(int tileX, int tileY)> onSpawnRandomBoss;
+    std::function<void()> onGameClear;
+    std::function<uint16_t()> getMainPlayerRefId;
     std::function<void(uint16_t monId)> onActivateMonster;
     std::function<void(uint16_t questId, bool complete)> onQuestOp;
     std::function<void(uint16_t questId, uint8_t newState)> onSetQuestState;
@@ -110,9 +119,11 @@ public:
     std::unordered_set<uint16_t> flags;
     std::unordered_set<uint16_t> completedEvents;
 
+    uint16_t soleJoinedActor(const GameDatabase& db) const;
     void restoreActorVisibility(const GameDatabase& db, std::unordered_set<uint64_t>& hidden) const;
     void reset();
     bool checkAndTriggerEvents(const GameDatabase& db, const EventTriggerContext& ctx, const EventCallbacks& cb);
+    bool hasMatchingNpcEvent(const GameDatabase& db, int mapId, uint16_t npcId, const EventCallbacks& cb) const;
     bool triggerEventById(uint16_t evId, const GameDatabase& db, const EventCallbacks& cb);
     void startCutscene(const std::string& who, const std::string& text, bool canSkip = true,
                        uint8_t spkType = 255, uint16_t spkId = 0, int portraitIdx = -1);

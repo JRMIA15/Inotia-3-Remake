@@ -435,12 +435,10 @@ struct MonsterDropRoll {
 class GameDatabase {
 public:
     bool load(const std::string& resDir);
-    bool reloadMemoryText(const uint8_t* rawData, size_t len);
 
     const std::vector<CharClassInfo>& charClasses() const { return classes_; }
     const std::vector<SkillInfo>& activeSkillsForClass(uint8_t classId) const;
     const std::vector<SkillInfo>& passiveSkillsForClass(uint8_t classId) const;
-    const std::vector<SkillInfo>& allSkillsForClass(uint8_t classId) const;
     BuffEffectSummary evalPassiveSkillBonus(uint16_t actId, int skillLevel = 1) const;
     std::string className(int classId) const;
     const MapColorSet& mapColorSet(uint8_t colorSetId) const;
@@ -470,12 +468,12 @@ public:
                            int& outMinDmg, int& outMaxDmg, int& outDef, int& outMagDef) const;
     bool canEquipItem(uint16_t itemId, int charLevel, int classId, std::string* outReason = nullptr,
                       int targetSlot = -1) const;
-    int itemBasePrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
-    int itemBuyPrice(uint16_t itemId, bool isStallNpc = false, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
-    int itemSellPrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0) const;
+    int itemBasePrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0, uint8_t grade = 2) const;
+    int itemBuyPrice(uint16_t itemId, bool isStallNpc = false, uint8_t optionCount = 0, uint8_t enchantLevel = 0, uint8_t grade = 2) const;
+    int itemSellPrice(uint16_t itemId, uint8_t optionCount = 0, uint8_t enchantLevel = 0, uint8_t grade = 2) const;
     bool isItemSellable(uint16_t itemId) const;
     int16_t constBaseValue(uint16_t idx, int16_t fallback) const;
-    std::vector<uint16_t> dealItemsForNpc(uint16_t npcId) const;
+    std::vector<uint16_t> dealItemsForNpc(uint16_t npcId, int heroLevel = 1, int mapLevel = 1, uint32_t* rngSeed = nullptr) const;
     std::vector<uint8_t> npcFuncIds(uint16_t npcId) const;
     uint8_t npcFuncType(uint8_t funcId) const;
     std::string npcFuncLabel(uint8_t funcId) const;
@@ -545,15 +543,11 @@ public:
                             int8_t displayType, uint16_t displayInfo, uint32_t stateFlags) const;
     int16_t costumePaletteId(uint8_t slotGroup, int16_t variant, int classId, bool isNpc, uint8_t npcFlags = 0) const;
     NpcAbilityData npcAbilityData(uint16_t npcId) const;
-    void npcEquipmentFromAbility(uint16_t npcId, uint16_t& outWeapon, uint16_t& outArmor, uint16_t& outShield) const;
-    uint32_t weaponAnimMaskForItem(uint16_t weaponItemId) const;
-    std::string imagePackName(uint8_t packId) const;
     std::array<int16_t, 20> resolveCharacterCostume(uint16_t displayInfo,
                                                     uint16_t weaponItemId = 0,
                                                     uint16_t armorItemId = 0,
                                                     uint16_t shieldItemId = 0,
                                                     uint16_t headItemId = 0) const;
-    std::vector<std::pair<uint16_t, int>> monsterDropsFor(uint16_t monId) const;
     std::vector<MonsterDropEntry> monsterDropTable(uint16_t monId) const;
     std::vector<MonsterSkillEntry> monsterSkillsFor(uint16_t monId) const;
     std::string formulaText(uint16_t formulaIdx) const;
@@ -564,8 +558,6 @@ public:
     /// 1:1 CHARSYSTEM_DropItem @0x84624 (T71 DROPINFOBASE + T74 DROPMISCBASE + T73 MONSTERDROPBASE)
     void rollMonsterDrops(uint16_t monId, uint8_t monLevel, uint8_t monGrade, int itemChanceBonus,
                           std::vector<MonsterDropRoll>& out) const;
-    /// 1:1 GAMEPLAY_GoMapLink @0x6350a (MAPINFOBASE flags bit 0x01 / boss arena 0x20)
-    bool mapHasBossWarning(uint16_t mapId) const;
     const std::string& engineTextString(uint16_t id) const { return textEng_.get(id); }
     int itemAbilityLevel(uint16_t itemId) const;
     int itemGradeScale(int baseVal, uint8_t grade) const;
@@ -586,6 +578,11 @@ public:
     std::string textString(uint16_t id) const { return cleanGameText(textEn_.get(id)); }
     static std::string cleanGameText(const std::string& raw);
 
+    bool reloadMemoryTextForLanguage(const std::string& resDir, int langId);
+    bool isSpecialNpc(uint16_t npcId) const;
+    bool isStoryCompanionNpc(uint16_t npcId) const;
+    bool portalStoneLanding(int mapId, int& outTx, int& outTy) const;
+    std::vector<uint16_t> randomBossCandidates(int maxTier) const;
     const GameTable* table(TableId id) const;
 
 private:
@@ -595,10 +592,11 @@ private:
     std::vector<CharClassInfo> classes_;
     std::array<std::vector<SkillInfo>, 6> classSkills_;
     std::array<std::vector<SkillInfo>, 6> classPassiveSkills_;
-    std::array<std::vector<SkillInfo>, 6> classAllSkills_;
     std::unordered_map<uint16_t, uint16_t> skillAtlasByActId_;
     std::unordered_map<uint32_t, int8_t> portraitIconByKey_;
     std::unordered_map<uint16_t, std::vector<uint16_t>> questDropMonstersByItem_;
+    std::unordered_map<uint16_t, std::vector<ItemStaticOpt>> itemStaticOptsByItem_;
+    bool hasCostumePalettes_ = false;
     std::vector<BuffMetaInfo> buffMeta_;
     std::vector<BuffMetaInfo> stateMeta_;
     std::vector<MapColorSet> colorSets_;

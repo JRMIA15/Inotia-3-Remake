@@ -15,7 +15,6 @@ namespace inotia3::android {
 enum class AndroidModal {
     None,
     System,
-    Quest,
     Map,
     Help,
 };
@@ -29,12 +28,13 @@ struct AndroidViewport {
 
 struct AndroidHudAction {
     bool attackPressed = false;
-    bool backPressed = false;
     bool menuPressed = false;
     bool toggleAutoBattle = false;
     bool openWorldMap = false;
     bool togglePage = false;
-    bool cycleSpeed = false;
+    bool openSettings = false;
+    bool returnTitle = false;
+    bool cycleAttack = false;
     bool skipCutscene = false;
     bool reimportAssets = false;
     bool cycleLanguage = false;
@@ -63,7 +63,8 @@ public:
     }
     void setOpacityPercent(int pct);
     int opacityPercent() const { return opacityPct_; }
-    bool isRunActive() const { return runActive_; }
+    void setAttackStyle(int style) { attackStyle_ = style; }
+    bool isAttackHeld() const { return atkPointerId_ >= 0; }
 
     void setPhysicalGamepadActive(bool active) { gamepadActive_ = active; }
     bool isPhysicalGamepadActive() const { return gamepadActive_; }
@@ -74,8 +75,15 @@ public:
         inputTimeMs_ = now;
         if (now >= deleteDeadlineMs_) cancelDelete();
     }
+    void setMarkers(int mapId,std::vector<native::HudMarkerView> points);
+    void setCheckpointSlot(int slot) { checkpointSlot_=slot; }
+    void openSystem() { modal_=AndroidModal::System; cancelDelete(); resetPointers(); }
     void openHelp() { modal_ = AndroidModal::Help; deleteConfirmSlot_ = -1; resetPointers(); }
-    void closeModal() { modal_ = AndroidModal::None; deleteConfirmSlot_ = -1; }
+    void closeModal() {
+        modal_ = helpFromSystem_ && modal_ == AndroidModal::Help ? AndroidModal::System : AndroidModal::None;
+        helpFromSystem_ = false;
+        deleteConfirmSlot_ = -1;
+    }
     void resetPointers();
 
     float joyX() const { return joyX_; }
@@ -83,7 +91,7 @@ public:
     bool joyActive() const { return joyPointerId_ >= 0; }
 
     const AndroidViewport& gameViewport() const { return vp_; }
-    float dialogControlsBottom() const { return safeT_ + 4.0f * unit_; }
+    float dialogControlsBottom() const { return btnSkip_.y + btnSkip_.h + 4.0f * unit_; }
     float noticeLeft() const { return btnMenu_.x + btnMenu_.w + 6*unit_; }
     float noticeRight() const { return partyRects_[0].x - 6*unit_; }
     int logicalW() const { return logicalW_; }
@@ -130,7 +138,6 @@ private:
     int activeSlot_ = 0;
     double inputTimeMs_ = 0, deleteDeadlineMs_ = 0;
     int deleteConfirmSlot_ = -1;
-    int selectedQuestIdx_ = 0;
 
     int joyPointerId_ = -1;
     int atkPointerId_ = -1;
@@ -139,11 +146,13 @@ private:
     int gameTouchPointerId_ = -1;
 
     float joyBaseCx_ = 0, joyBaseCy_ = 0, joyRadius_ = 84;
-    RectF btnAtk_{}, btnPage_{}, btnRun_{};
-    bool runActive_ = false;
+    RectF btnAtk_{}, btnPage_{};
+    int attackStyle_ = 0;
+    int checkpointSlot_ = -1;
+    bool helpFromSystem_ = false;
     float unit_=1;
     struct SystemLayout {
-        RectF frame,close,left,right,autoBattle,speed,language,pause,quest,help,reimport;
+        RectF frame,close,left,right,autoBattle,attack,settings,title,help,reimport;
         std::array<RectF,4> slots;
         std::array<RectF,3> actions,opacity;
         bool compact=false;
@@ -152,22 +161,28 @@ private:
     int memberForRow(int row,int leader) const {
         return row==0 ? leader : row==leader ? 0 : row;
     }
-    RectF questRow(int index) const;
+    std::vector<native::HudMarkerView> markers_;
+    int markerMap_=-1, pin_=-1, mapPage_=0;
+    RectF mapFit_{};
+    int mapCols_=0,mapRows_=0;
+    RectF mapRow(int i) const;
+    RectF mapNav(int i) const;
+    void touchMap(float x,float y,AndroidHudAction& out);
+    void drawMarkers(Gpu2dRenderer& r,const native::HudSnapshot& snap,RectF fit,bool mini);
     RectF worldMapButton() const;
     void layoutSystem(float width,float height);
     void handleSystem(float x,float y,bool field,const std::array<bool,4>& exists,AndroidHudAction& out);
     std::array<RectF, 6> slotRects_{};
     std::array<RectF, 3> partyRects_{};
     RectF minimapRect_{};
-    RectF btnAuto_{}, btnSpeed_{}, btnSys_{}, btnQuest_{}, btnMenu_{};
+    RectF btnSys_{}, btnMenu_{};
     RectF btnMenuSys_{}, btnSkip_{};
 
     void recomputeLayout();
     void screenToLogical(float px, float py, float& lx, float& ly) const;
-    void renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool field,bool autoBattle,int ffSpeed, int languageId,
+    void renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool field,bool autoBattle,int languageId,
                            int activeSlot, const std::array<bool, 4>& slotExists,
                            const std::array<native::SaveSlotSummary, 4>& saveSummaries);
-    void renderQuestModal(Gpu2dRenderer& r, const native::HudSnapshot& snap);
     void renderMapModal(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& map, const native::HudSnapshot& snap);
     uint8_t hudAlpha(uint8_t base = 220) const;
 };

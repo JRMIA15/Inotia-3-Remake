@@ -7,10 +7,6 @@ int BitmapText::measureWidth(const std::string& text, int scale) {
     return measureTextWidth5x8(text, scale);
 }
 
-const uint8_t* BitmapText::glyphColumns(char c) {
-    return glyphColumns5x8(c);
-}
-
 void BitmapText::draw(SDL_Renderer* ren, int x, int y, int scale, const std::string& text,
                       uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (!ren || text.empty() || scale <= 0) return;
@@ -39,12 +35,6 @@ void BitmapText::draw(SDL_Renderer* ren, int x, int y, int scale, const std::str
     if (rectCount > 0) {
         SDL_RenderFillRects(ren, rects, rectCount);
     }
-}
-
-void BitmapText::drawCentered(SDL_Renderer* ren, int cx, int y, int scale, const std::string& text,
-                              uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    int w = measureWidth(text, scale);
-    draw(ren, cx - w / 2, y, scale, text, r, g, b, a);
 }
 
 void BitmapText::drawShadowed(SDL_Renderer* ren, int x, int y, int scale, const std::string& text,

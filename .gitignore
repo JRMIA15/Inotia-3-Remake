@@ -28,6 +28,15 @@ sources/
 targets/rgds_plus/dist_bananaos/
 targets/rgds_plus_port_old_libary/
 
+# Android signing stays outside the repository
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pk8
+keystore.properties
+local.properties
+
 # IDE / OS
 .vscode/
 .DS_Store

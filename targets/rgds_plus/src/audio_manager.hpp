@@ -1,16 +1,11 @@
 #pragma once
 
 #include <SDL_mixer.h>
-#include <condition_variable>
 #include <deque>
 #include <list>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
-#include <vector>
 
 namespace inotia3 {
 
@@ -25,14 +20,9 @@ public:
 
     void onSoundCreate(int id, const std::string& name, bool isStreaming, bool isAmbience = false);
     void onSoundPlay(int id, int repeat);
-    void onSoundPause(int id);
-    void onSoundResume(int id);
     void onSoundStop(int id);
     void onSoundDestroy(int id);
-    void onSoundVolume(int vol);
-    void onSoundSetVolume(int id, int vol);
     void onSoundStreamVolume(int vol, bool isStreaming);
-    void onSoundStopAll(bool isStreaming);
 
     bool isAvailable() const { return available_; }
 
@@ -65,17 +55,9 @@ private:
     std::unordered_map<std::string, std::string> lowerFileIndex_;
     static constexpr size_t kMaxCachedChunks = 192;
 
-    std::thread preloadThread_;
-    std::mutex preloadMtx_;
-    std::condition_variable preloadCv_;
     std::deque<std::string> preloadQueue_;
     std::unordered_set<std::string> preloadInFlight_;
-    std::vector<std::pair<std::string, Mix_Chunk*>> preloadReady_;
-    bool preloadStop_ = false;
 
-    void preloadWorker();
-    void enqueuePreload(const std::string& path);
-    void drainPreloadedChunks();
     void touchChunkLru(const std::string& path);
     void evictChunkCacheIfNeeded();
 

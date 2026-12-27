@@ -1,4 +1,5 @@
 #include "game_app.hpp"
+#include "phone_skill_text.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -11,6 +12,28 @@
             return 1;                                                                              \
         }                                                                                          \
     } while (0)
+
+namespace inotia3::native {
+struct CheckpointTest {
+    static void reward(GameApp& app) {
+        QuestRewardInfo reward{};
+        reward.gold=17;
+        app.applyQuestTurnInRewards(0,QuestMetaInfo{},reward);
+    }
+    static void kill(GameApp& app, bool boss) {
+        Entity m{};
+        m.alive=true;
+        m.isBoss=boss;
+        m.kind=boss?EntityKind::Boss:EntityKind::Monster;
+        app.handleMonsterKilled(app.party_[0],m);
+    }
+    static void settle(GameApp& app) {
+        app.events_.active=false;
+        app.eventCombatActive_=false;
+        app.processCheckpoint();
+    }
+};
+}
 
 namespace {
 
@@ -139,15 +162,56 @@ int main(int argc, char** argv) {
         app.advanceCutsceneDialog();
         drainWait();
         introSnap = app.exportHudSnapshot();
-        if (introSnap.dialogSpeaker == "Lasiel") break;
+        if (app.partyEntities()[0].refId == 283 && introSnap.dialogSpeaker == "???") break;
     }
-    CHECK(introSnap.dialogSpeaker == "Lasiel", "Prolog actorId=283 must be Lasiel");
+    CHECK(app.partyEntities()[0].refId == 283 && app.partyEntities()[0].name == "Lasiel" &&
+          app.database().npcInfo(283).name == "Lasiel", "Prolog actorId=283 must be Lasiel");
+    CHECK(introSnap.dialogSpeaker == "???", "Prolog ev[0] op=63 NAMEHIDESYSTEM_Add must mask Lasiel as ???");
     CHECK(!introSnap.dialogText.empty(), "Prolog dialog text must not be empty");
 
     app.skipCutscene();
     CHECK(app.mode() == AppMode::Gameplay, "Skipping ev[0] must enter Gameplay");
     CHECK(!app.persistentNpcs().empty(), "op=33/34 must register persistent story NPCs");
     CHECK(app.monsters().size() >= 2, "ev[0] must spawn hostile event monsters");
+    CHECK(app.partyEntities()[0].faction == 0u, "Lasiel must have Ally faction=0");
+    CHECK(app.monsters()[0].faction == 1u, "Imp Pursuer must have Hostile faction=1");
+    CHECK(app.partyEntities()[0].isHostileTo(app.monsters()[0]), "Lasiel must be hostile to Imp Pursuer");
+    CHECK(app.monsters()[0].isHostileTo(app.partyEntities()[0]), "Imp Pursuer must be hostile to Lasiel");
+
+    {
+        // Regression: Lasiel basic attack must engage, deal damage (not 0-damage freeze), and recover to Idle
+        InputSnapshot moveLeft;
+        moveLeft.moveX = -1.0f;
+        for (int f = 0; f < 120; ++f) {
+            const auto& h = app.partyEntities()[0];
+            const auto& m = app.monsters()[0];
+            const float dx = m.pos.x - h.pos.x;
+            const float dy = m.pos.y - h.pos.y;
+            if (dx * dx + dy * dy <= 36.0f * 36.0f) break;
+            app.tick(1.0f / 60.0f, moveLeft);
+        }
+        InputSnapshot idle;
+        app.tick(1.0f / 60.0f, idle); // settle so pos == prevPos
+        InputSnapshot atk;
+        atk.attack = true;
+        app.tick(1.0f / 60.0f, atk);
+        bool recoveredToIdle = false;
+        bool monsterAttacked = false;
+        for (int f = 0; f < 180; ++f) {
+            app.tick(1.0f / 60.0f, idle);
+            if (f < 60 && app.partyEntities()[0].state == CharState::Idle) recoveredToIdle = true;
+            for (const auto& m : app.monsters()) {
+                if (m.alive && (m.atkCooldown > 0.0f || m.attackAnimTimer > 0.0f)) monsterAttacked = true;
+            }
+        }
+        CHECK(recoveredToIdle, "Lasiel basic attack must recover to Idle (no freeze)");
+        bool anyDamaged = false;
+        for (const auto& m : app.monsters()) {
+            if (m.hp < m.stats.maxHp) anyDamaged = true;
+        }
+        CHECK(anyDamaged, "Lasiel basic attack must damage Imp Pursuer");
+        CHECK(monsterAttacked, "Imp Pursuer must actively attack Lasiel");
+    }
 
     app.killAllMonstersForTest();
     InputSnapshot idleIn;
@@ -882,10 +946,161 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Exercise phone hit testing with an isolated party fixture. No writes to player slots.
+    {
+        GameApp phone;
+        phone.enablePhoneUI();
+        CHECK(phone.init(resDir,saveDir,{640,320,false,false,false},nullptr),"Phone init failed");
+        phone.startNewGame(0);
+        auto& ally=const_cast<Entity&>(phone.partyEntities()[1]);
+        ally=phone.partyEntities()[0];
+        const_cast<bool&>(phone.partyPresentFlags()[1])=true;
+        const auto act=phone.database().activeSkillsForClass(ally.classId).at(0).actId;
+        ally.skillLevels[act]=1;
+        ally.storedShortcuts={};
+        ally.storedShortcuts[2].cooldownSec=3.f;
+        const auto oldLeaderSlot=phone.inventory().shortcuts[6];
+        const auto full=phone.exportHudSnapshot();
+        const auto field=phone.exportHudSnapshot(HudScope::Field);
+        const auto touch=phone.exportHudSnapshot(HudScope::Touch);
+        CHECK(!full.bagItems.empty() && !full.skills.empty() && field.bagItems.empty() && field.skills.empty() &&
+              field.markers.empty() && field.quests.empty(), "Field HUD must avoid unused menu data");
+        CHECK(field.slots[0].id==full.slots[0].id && field.slots[5].itemCount==full.slots[5].itemCount &&
+              field.party[1].hp==full.party[1].hp && touch.party[1].present && touch.mode==full.mode,
+              "Phone snapshots preserve visible slots and party touch targets");
+        CHECK(phone.exportHudSnapshot(HudScope::Map).markers.size()==full.markers.size() &&
+              phone.exportHudSnapshot(HudScope::Quests).quests.size()==full.quests.size(),
+              "Map and quest menus retain their data");
+        phone.setMode(AppMode::PauseMenu);
+        phone.tick(.1f,{},.1f);
+        CHECK(ally.storedShortcuts[2].cooldownSec==3.f,"Pause must freeze companion cooldowns");
+        // Viewport 640 x 320, anchored at (320,160). The unscaled footer must be inert.
+        auto tap=[&](float x,float y) { return phone.handleScreenTouch(80+.75f*x,40+.75f*y,0); };
+        CHECK(phone.handleScreenTouch(60,295,0) && phone.mode()==AppMode::PauseMenu,
+              "Tapping outside the scaled menu cannot resume");
+        CHECK(tap(240,84) && phone.pauseTab()==1,"Character menu opens shared inventory");
+        CHECK(tap(78,61) && phone.menuCharIdx()==1 && phone.activePartyIndex()==0,"Preview must not change leader");
+        auto& bag=const_cast<Inventory&>(phone.inventory());
+        const auto weapon=phone.database().classStarterInfo(0).starterWeaponId;
+        CHECK(weapon && bag.addItem(weapon,1),"Add a spare starter weapon");
+        CHECK(tap(471,100) && tap(432,235),"Inspect the spare and equip");
+        CHECK(bag.equipped[1][6]==weapon && bag.equipped[0][6]==weapon,"Only the selected ally receives the spare");
+        CHECK(tap(205,198) && tap(432,235),"Inspect equipped weapon and remove");
+        CHECK(!bag.equipped[1][6] && bag.equipped[0][6]==weapon,"Unequip must leave the leader unchanged");
+        CHECK(tap(60,295) && phone.pauseTab()==2 && phone.menuCharIdx()==1,"Skills preserves inspected ally");
+        CHECK(tap(565,250) && phone.pauseSkillAction()==0,"Ally skill opens bind view");
+        CHECK(tap(565,250) && tap(420,132),"Switch to shortcut B1");
+        CHECK(ally.storedShortcuts[6].kind==1 && ally.storedShortcuts[6].id==act,"Ally owns B1");
+        CHECK(phone.inventory().shortcuts[6].kind==oldLeaderSlot.kind &&
+              phone.inventory().shortcuts[6].id==oldLeaderSlot.id && phone.shortcutPageIndex()==0,
+              "Inspecting a companion must preserve the leader bar and page");
+        InputSnapshot back{};
+        back.back=true;
+        phone.tick(.05f,back,.05f);
+        CHECK(phone.mode()==AppMode::PauseMenu && phone.pauseTab()==0,"Back returns to pause hub");
+        phone.tick(.05f,{},.05f);
+        phone.tick(.05f,back,.05f);
+        CHECK(phone.mode()==AppMode::Gameplay,"Back from pause hub resumes");
+        InputSnapshot slow{};
+        slow.moveX=.17f;
+        CHECK(slow.hasMoveInput(true) && slow.hasMoveInput(false),"Straight movement threshold");
+        slow.moveX=slow.moveY=.12f;
+        CHECK(slow.hasMoveInput(true) && !slow.hasMoveInput(false),"Phone slow turn and RG DS threshold");
+        slow.moveX=slow.moveY=.10f;
+        CHECK(!slow.hasMoveInput(true),"Small joystick jitter must stay idle");
+        phone.setMode(AppMode::PauseMenu);
+        CHECK(tap(548,32) && tap(216,84) && phone.pauseTab()==4,"Second tab opens adventure journal");
+        phone.setMode(AppMode::Gameplay);
+        phone.openPhoneSystem(false);
+        CHECK(tap(332,113) && phone.consumeDisplayCycleRequest(),"Target FPS button");
+        phone.setPhonePixelScale(5);
+        CHECK(tap(332,245) && phone.phonePixelScale()==4,"Settings switches to 4x");
+        CHECK(tap(332,245) && phone.phonePixelScale()==5,"Settings returns to 5x");
+        CHECK(tap(42,18) && phone.consumePhoneSystemBack(),"Settings goes back to SYS");
+        phone.openPhoneSystem(true);
+        CHECK(phone.pauseConfirmation() && tap(239,216) && !phone.pauseConfirmation() && phone.consumePhoneSystemBack(),
+              "Cancel return to title goes to SYS");
+        phone.openPhoneSystem(true);
+        CHECK(phone.pauseConfirmation() && tap(389,216) && phone.mode()==AppMode::Title,
+              "Confirm return to title");
+        phone.setMode(AppMode::Gameplay);
+        CHECK(phone.saveSlot(2),"Write isolated S3 test fixture");
+        phone.selectSaveSlot(0);
+        CHECK(phone.loadSlot(2) && phone.selectedSaveSlot()==2,"Continue S3 must select S3 in SYS");
+        CHECK(!phone.loadSlot(-1) && phone.selectedSaveSlot()==2,"Failed load must keep the save target");
+        phone.selectSaveSlot(0);
+        const int oldGold=phone.saveSlotSummary(2).gold;
+        const int otherGold=phone.saveSlotSummary(0).gold;
+        phone.setMode(AppMode::Cutscene);
+        CheckpointTest::reward(phone);
+        CheckpointTest::settle(phone);
+        CHECK(phone.saveSlotSummary(2).gold==oldGold,"No writes mid-dialog");
+        phone.setMode(AppMode::Gameplay);
+        CheckpointTest::settle(phone);
+        CHECK(phone.checkpointSlot()==2 && phone.saveSlotSummary(2).gold==oldGold+17 &&
+              phone.saveSlotSummary(0).gold==otherGold && !phone.slotExists(3),"Reward saves loaded S3 only");
+        auto revision=phone.saveRevision();
+        CheckpointTest::kill(phone,false);
+        CheckpointTest::settle(phone);
+        CHECK(phone.saveRevision()==revision,"Normal kill must not save");
+        CheckpointTest::kill(phone,true);
+        CheckpointTest::settle(phone);
+        CheckpointTest::settle(phone);
+        CHECK(phone.saveRevision()==revision+1,"Boss defeat saves once");
+        CHECK(phone.loadSlot(2) && phone.inventory().gold==oldGold+17,"Checkpoints survive reload");
+        CheckpointTest::reward(phone);
+        CHECK(phone.deleteSlot(2),"Delete temporary slot");
+        CheckpointTest::settle(phone);
+        CHECK(!phone.slotExists(2) && phone.checkpointSlot()==-1,"Deleting slot cancels queued writes");
+    }
+
+    // Early Carnia join regression. Loading must never create an ally before the join,
+    // or replace an invested member. An optional device fixture is read only.
+    {
+        NativeSaveState broken{};
+        broken.mapId=1;
+        broken.partyPresent={true,true,false};
+        broken.party[0].name="Lucio";
+        broken.activePartyIdx=1;
+        broken.completedEvents={12,11,10,9,8,7,0,5,3,4,430,1,6};
+        if (argc>2) CHECK(NativeSave::load(argv[2],broken),"Read Carnia checkpoint copy");
+        const auto path=saveDir+"/native_slot2.sav";
+        CHECK(NativeSave::saveAtomic(path,broken),"Create anonymous party checkpoint");
+        app.setLanguage(app.languageId()); // Rebuild Continue labels with the new fixture.
+        const auto& preview=app.saveSlotSummary(1);
+        CHECK(preview.heroName==app.database().npcName(39) && preview.heroLevel==2 && preview.heroClassId==4,
+              "Continue must show Ameli before the first load");
+        NativeSaveState unchanged{};
+        CHECK(NativeSave::load(path,unchanged) && unchanged.party[1].name.empty(),
+              "Preview must not modify the checkpoint");
+        CHECK(app.loadSlot(1),"Load anonymous party member");
+        const auto& ameli=app.partyEntities()[1];
+        CHECK(app.activePartyIndex()==1 && ameli.refId==39 && ameli.name==app.database().npcName(39),
+              "Completed join must restore Ameli without changing leader");
+        CHECK(ameli.level==2 && ameli.classId==4 && ameli.skillPoints==1 &&
+              ameli.portraitIdx==app.database().portraitIconForChar(2,39,4) &&
+              ameli.skillLevel(78)>0 && ameli.skillLevel(87)>0,"Restore Ameli's T50 stats and skills");
+        CHECK(app.inventory().equipped[1][6]==165 && app.inventory().equipped[1][4]==388,
+              "Restore Ameli's starting staff and armor");
+        CHECK(app.saveSlot(1) && app.loadSlot(1) && app.partyEntities()[1].refId==39,
+              "Repaired member survives save and reload");
+        broken.party[1].statPoints=1;
+        CHECK(NativeSave::saveAtomic(path,broken) && app.loadSlot(1) && !app.partyEntities()[1].refId,
+              "Do not reset an invested member");
+        broken.party[1].statPoints=0;
+        broken.completedEvents.clear();
+        CHECK(NativeSave::saveAtomic(path,broken) && app.loadSlot(1) && !app.partyEntities()[1].refId,
+              "Never infer Ameli without story evidence");
+    }
+
     // 12-item polish regression assertions: all 96 skills 8+8, all 7 backpack IDs, consistent zoom
     {
         const auto& db = app.database();
         for (uint8_t cls = 0; cls < 6; ++cls) {
+            for (const auto* list : {&db.activeSkillsForClass(cls), &db.passiveSkillsForClass(cls)}) {
+                for (const auto& skill : *list)
+                    CHECK(phoneSkillSummary(skill.iconId,skill.name), "Missing phone summary for " + skill.name);
+            }
             CHECK(db.activeSkillsForClass(cls).size() == 8u, "Every class must have exactly 8 active skills");
             CHECK(db.passiveSkillsForClass(cls).size() == 8u, "Every class must have exactly 8 passive skills");
         }
@@ -907,6 +1122,47 @@ int main(int argc, char** argv) {
         wm.setViewHeight(248.0f);
         const auto wvEmpty = wm.computeWorldView({711, 320, false, false, false});
         CHECK(std::abs(wvEmpty.viewH - 248.0f) < 0.01f, "WorldMap::computeWorldView must keep configured viewH when map dims are unset");
+        // Follow a slow vertical pan on a real, tall map. Old logical rounding
+        // alternated between no motion and a jump of nearly four display pixels.
+        CHECK(wm.loadMap(resDir,10,app.database()),"Camera test map");
+        for (const auto& display : {ViewportConfig{711,320,false,false,false,2720.f/711,1224.f/320},
+                                    ViewportConfig{569,320,false,false,false,1280.f/569,720.f/320},
+                                    ViewportConfig{759,320,false,false,false,2560.f/759,1080.f/320}}) {
+            const auto view=wm.computeWorldView(display);
+            const float step = 1.f/(view.scale*view.pixelsY);
+            const float start = view.viewH*.5f+10.f;
+            wm.snapCamera({100,start},display);
+            float prev=wm.renderCamera().y;
+            for (int i=1;i<=60;++i) {
+                const float y=start+i*step;
+                wm.updateCamera({100,y},display,1.f/60);
+                const auto frame=wm.computeWorldView(display);
+                CHECK(std::abs((frame.camY-prev)*frame.scale*frame.pixelsY-1.f)<.005f,
+                      "One-pixel camera motion must not skip a frame");
+                const float foot=(y-frame.camY)*frame.scale;
+                CHECK(std::abs(frame.spriteY(foot,23)-frame.spriteY(160,23))<.005f,
+                      "The leader's foot must stay centered while panning");
+                prev=frame.camY;
+            }
+        }
+        wm.setExtendEdges(true);
+        const ViewportConfig phoneView{711,320,false,false,false,2720.f/711,1224.f/320};
+        wm.snapCamera({192,300},phoneView);
+        const auto narrow=wm.computeWorldView(phoneView);
+        CHECK(std::abs(narrow.viewH-248.f)<.001f && narrow.camX<0 &&
+              std::abs(2*narrow.camX+narrow.viewW-384.f)<.01f,"Center narrow map at fixed zoom");
+        wm.updateCamera({0,0},phoneView,.00833f);
+        CHECK(wm.renderCamera().x==narrow.camX && wm.renderCamera().y==0,"Narrow map horizontal padding and vertical clamp");
+        for (int factor : {4,5}) {
+            wm.setPixelScale(factor);
+            wm.snapCamera({192,300},phoneView);
+            const auto view=wm.computeWorldView(phoneView);
+            CHECK(std::abs(view.viewW*factor-2720)<.001f && std::abs(view.viewH*factor-1224)<.001f &&
+                  std::abs(view.pixelsX*view.scale-factor)<.0001f &&
+                  std::abs(view.pixelsY*view.scale-factor)<.0001f,"Exact physical pixel scale on both axes");
+            CHECK(std::abs(2*view.camX+view.viewW-384.f)<.01f,"Integer scale keeps small maps centered");
+        }
+        wm.setPixelScale(0);
         const auto wvTown = app.worldMap().computeWorldView({711, 320, false, false, false});
         CHECK(wvTown.viewW <= app.worldMap().data().width * 16.0f + 0.5f, "Opsi A: viewW must not exceed mapW (zero black bars)");
     }

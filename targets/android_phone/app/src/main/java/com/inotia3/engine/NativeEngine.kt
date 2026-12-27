@@ -12,7 +12,7 @@ class NativeEngine(
     external fun nativeOnSurfaceCreated()
     external fun nativeOnSurfaceChanged(w: Int, h: Int, safeL: Int, safeT: Int, safeR: Int, safeB: Int, density: Float)
     external fun nativeOnContextLost()
-    external fun nativeOnDrawFrame()
+    external fun nativeOnDrawFrame(targetFps: Int, savedScale: Int): Int
     external fun nativeOnTouch(pointerId: Int, action: Int, x: Float, y: Float)
     external fun nativeOnKey(keyCode: Int, down: Boolean)
     external fun nativeOnAnalog(lx: Float, ly: Float)

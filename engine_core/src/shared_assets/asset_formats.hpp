@@ -116,6 +116,9 @@ struct GameDat {
 /// Decode raw bytes (Com2uS LZMA1 container or uncompressed) into `out`.
 bool decodeAssetBuffer(const uint8_t* data, size_t len, std::vector<uint8_t>& out, std::string* err = nullptr);
 
+/// Extract a single map payload (`m*.dat`) from a decoded `map.dat.jpg` pack buffer.
+bool extractMapFromPack(const std::vector<uint8_t>& packData, int mapId, std::vector<uint8_t>& outMapBytes);
+
 /// Read raw bytes from disk and decode Com2uS LZMA1 container if compressed.
 bool loadAssetFile(const std::string& path, std::vector<uint8_t>& out, std::string* err = nullptr);
 

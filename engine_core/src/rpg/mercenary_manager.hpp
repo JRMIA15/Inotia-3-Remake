@@ -20,6 +20,7 @@ public:
         bool blessed = false;
         Entity entity{};
         std::array<uint16_t, Inventory::kEquipSlots> equipped{};
+        std::array<ItemStack, Inventory::kEquipSlots> equippedItems{};
     };
 
     void clear();

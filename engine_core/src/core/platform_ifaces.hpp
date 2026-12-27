@@ -31,6 +31,9 @@ public:
     virtual void drawRect(const Rect& dst, Color c) = 0;
     virtual void drawBorder(const Rect& dst, float thickness, Color c) = 0;
     virtual void drawText(float x, float y, int scale, const std::string& text, Color c) = 0;
+    // An optional centered menu transform. World and HUD use the normal viewport.
+    virtual void setUniformWorldScale(bool) {}
+    virtual void setMenuScale(float scale, float cx, float cy) {}
     virtual void setClip(const Rect& clip) = 0;
     virtual void clearClip() = 0;
 };

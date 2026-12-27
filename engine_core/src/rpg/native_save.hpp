@@ -33,6 +33,7 @@ struct SaveSlotSummary {
     int32_t heroClassId = 0;
     int32_t heroLevel = 1;
     std::string heroName;
+    int heroPortrait = 0;
 };
 
 struct PrologueBackup {
@@ -50,8 +51,16 @@ struct StoryMemberSnapshot {
     std::array<ItemStack, Inventory::kEquipSlots> equipmentItems{};
 };
 
+struct SaveTombstoneRecord {
+    int32_t mapId = -1;
+    int8_t mercSlot = -1;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 struct NativeSaveState {
     std::vector<StoryMemberSnapshot> absentStoryMembers;
+    std::vector<SaveTombstoneRecord> tombstones;
     PrologueBackup prologue{};
     int32_t mapId = 10;
     float heroX = 312.0f;
@@ -83,7 +92,7 @@ public:
 
     static bool saveAtomic(const std::string& path, const NativeSaveState& state);
     static bool load(const std::string& path, NativeSaveState& out);
-    static bool readSlotSummary(const std::string& i3nsPath, const std::string& legacyPath, SaveSlotSummary& out);
+    static SaveSlotSummary summarize(const NativeSaveState& st);
 
     /// 1:1 with ENCRYPT_Process2 @0x069e10 using ENCRYPT_GetKey table @0x11fa91.
     static bool encryptInotia3Buffer(std::vector<uint8_t>& buf, const char* key = "123", uint8_t seed = 0x5Au);

@@ -343,6 +343,36 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
         writeVal<uint16_t>(payload, static_cast<uint16_t>(state.persistentNpcs.size()));
         for (const auto& rec : state.persistentNpcs) writeVal<int8_t>(payload, rec.actionPose);
     }
+    // Optional MEQ1 tail: full ItemStack metadata for reserve mercenaries' equipped gear.
+    uint16_t meqCount = 0;
+    for (const auto& rm : state.reserveMercenaries) {
+        if (rm.occupied) ++meqCount;
+    }
+    if (meqCount > 0) {
+        writeVal<uint32_t>(payload, 0x3151454du); // MEQ1
+        writeVal<uint16_t>(payload, meqCount);
+        for (size_t i = 0; i < state.reserveMercenaries.size(); ++i) {
+            const auto& rm = state.reserveMercenaries[i];
+            if (!rm.occupied) continue;
+            writeVal<uint8_t>(payload, static_cast<uint8_t>(i));
+            for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+                writeItemExt(rm.equippedItems[s]);
+            }
+        }
+    }
+    // Optional TMB1 tail: dead mercenary tombstones across maps.
+    if (!state.tombstones.empty()) {
+        const uint16_t tbN = static_cast<uint16_t>(std::min<size_t>(state.tombstones.size(), 32u));
+        writeVal<uint32_t>(payload, 0x31424d54u); // TMB1
+        writeVal<uint16_t>(payload, tbN);
+        for (uint16_t i = 0; i < tbN; ++i) {
+            const auto& tb = state.tombstones[i];
+            writeVal(payload, tb.mapId);
+            writeVal(payload, tb.mercSlot);
+            writeVal(payload, tb.x);
+            writeVal(payload, tb.y);
+        }
+    }
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
@@ -369,7 +399,8 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
     uint32_t magic = 0, ver = 0, len = 0, crc = 0;
     if (!readVal(raw.data(), raw.size(), off, magic) || magic != kMagic) return false;
     if (!readVal(raw.data(), raw.size(), off, ver) || (ver != 1u && ver != kVersion)) return false;
-    if (!readVal(raw.data(), raw.size(), off, len) || off + 4 + len > raw.size()) return false;
+    if (!readVal(raw.data(), raw.size(), off, len) || raw.size() < off + 4u ||
+        static_cast<size_t>(len) > raw.size() - off - 4u) return false;
     if (!readVal(raw.data(), raw.size(), off, crc)) return false;
 
     const uint8_t* p = raw.data() + off;
@@ -380,6 +411,7 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
     for (auto& member : out.party) member.storedShortcuts = {};
     out.reserveMercenaries = {};
     out.absentStoryMembers.clear();
+    out.tombstones.clear();
 
     size_t po = 0;
     if (!readVal(p, len, po, out.mapId) || !readVal(p, len, po, out.heroX) ||
@@ -669,6 +701,46 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
                                 int8_t ap = -1;
                                 if (!readVal(p, len, po, ap)) break;
                                 if (k < n) out.persistentNpcs[k].actionPose = ap;
+                            }
+                        }
+                        tag = 0;
+                        if (po + 4 <= len && !readVal(p, len, po, tag)) return false;
+                    }
+                    if (tag == 0x3151454du) { // MEQ1
+                        uint16_t meqN = 0;
+                        if (!readVal(p, len, po, meqN) || meqN > MercenaryManager::kMaxReserveSlots) return false;
+                        for (uint16_t k = 0; k < meqN; ++k) {
+                            uint8_t slotIdx = 0;
+                            if (!readVal(p, len, po, slotIdx)) return false;
+                            for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+                                ItemStack tmpItem{};
+                                if (!readItemExt(tmpItem)) return false;
+                                if (slotIdx < MercenaryManager::kMaxReserveSlots) {
+                                    out.reserveMercenaries[slotIdx].equippedItems[s] = tmpItem;
+                                }
+                            }
+                        }
+                        tag = 0;
+                        if (po + 4 <= len && !readVal(p, len, po, tag)) return false;
+                    }
+                    if (tag == 0x31424d54u) { // TMB1
+                        uint16_t tbN = 0;
+                        if (!readVal(p, len, po, tbN) || tbN > 32u) return false;
+                        out.tombstones.resize(tbN);
+                        for (uint16_t k = 0; k < tbN; ++k) {
+                            auto& tb = out.tombstones[k];
+                            if (!readVal(p, len, po, tb.mapId) || !readVal(p, len, po, tb.mercSlot) ||
+                                !readVal(p, len, po, tb.x) || !readVal(p, len, po, tb.y)) return false;
+                        }
+                    }
+                    // Backward compat: backfill equippedItems from equipped IDs for older saves without MEQ1
+                    for (auto& rm : out.reserveMercenaries) {
+                        if (!rm.occupied) continue;
+                        for (int s = 0; s < Inventory::kEquipSlots; ++s) {
+                            if (rm.equipped[s] > 0 && rm.equippedItems[s].itemId != rm.equipped[s]) {
+                                rm.equippedItems[s] = {};
+                                rm.equippedItems[s].itemId = rm.equipped[s];
+                                rm.equippedItems[s].count = 1;
                             }
                         }
                     }
@@ -1040,12 +1112,8 @@ void NativeSave::serializeLegacyItem(std::vector<uint8_t>& buf, const ItemStack&
     }
 }
 
-bool NativeSave::readSlotSummary(const std::string& i3nsPath, const std::string& legacyPath, SaveSlotSummary& out) {
-    out = SaveSlotSummary{};
-    NativeSaveState st;
-    if (!load(i3nsPath, st) && !loadOriginalSaveDat(legacyPath, st)) {
-        return false;
-    }
+SaveSlotSummary NativeSave::summarize(const NativeSaveState& st) {
+    SaveSlotSummary out{};
     int heroIdx = (st.activePartyIdx >= 0 && st.activePartyIdx < 3) ? st.activePartyIdx : 0;
     if (!st.partyPresent[static_cast<size_t>(heroIdx)]) heroIdx = 0;
     const Entity& hero = st.party[static_cast<size_t>(heroIdx)];
@@ -1053,9 +1121,10 @@ bool NativeSave::readSlotSummary(const std::string& i3nsPath, const std::string&
     out.mapId = st.mapId;
     out.gold = st.gold;
     out.heroClassId = hero.classId;
+    out.heroPortrait = hero.portraitIdx;
     out.heroLevel = (hero.level > 0) ? hero.level : 1;
     out.heroName = hero.name;
-    return true;
+    return out;
 }
 
 bool NativeSave::deserializeLegacyItem(const uint8_t* data, size_t size, size_t& off, ItemStack& out) {

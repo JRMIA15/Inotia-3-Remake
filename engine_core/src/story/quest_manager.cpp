@@ -268,8 +268,7 @@ bool QuestManager::onTalkNpc(uint16_t npcId, const GameDatabase& db) {
     for (auto& q : active) {
         if (q.complete) continue;
         QuestMetaInfo meta = db.questMeta(q.questId);
-        if (meta.completeType == 0 &&
-            (meta.endNpcId == static_cast<int16_t>(npcId) || meta.endNpcId < 0)) {
+        if (meta.completeType == 0 && meta.endNpcId == static_cast<int16_t>(npcId)) {
             q.progress = 1;
             q.complete = 1;
             completedAny = true;
@@ -278,18 +277,9 @@ bool QuestManager::onTalkNpc(uint16_t npcId, const GameDatabase& db) {
     return completedAny;
 }
 
-bool QuestManager::onEnterMap(int mapId, const GameDatabase& db) {
-    bool completedAny = false;
-    for (auto& q : active) {
-        if (q.complete) continue;
-        QuestMetaInfo meta = db.questMeta(q.questId);
-        if ((meta.completeType == 6 || meta.completeType == 7) && meta.targetMapId == mapId) {
-            q.progress = 1;
-            q.complete = 1;
-            completedAny = true;
-        }
-    }
-    return completedAny;
+bool QuestManager::onEnterMap(int /*mapId*/, const GameDatabase& /*db*/) {
+    // 1:1 QUESTSYSTEM_IsComplete @0x9a88c: completeType 5/6/7 never auto-complete on map entry.
+    return false;
 }
 
 bool QuestManager::canTurnIn(uint16_t questId) const {

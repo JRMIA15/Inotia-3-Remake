@@ -114,12 +114,40 @@ bool GameDatabase::load(const std::string& resDir) {
         }
     }
 
+    // Pre-index ITEMSTATICOPTBASE for O(1) lookups
+    itemStaticOptsByItem_.clear();
+    if (const GameTable* tOpt = table(TableId::ITEMSTATICOPTBASE); tOpt && tOpt->rowSize >= 7) {
+        for (uint32_t r = 0; r < tOpt->rowCount; ++r) {
+            const uint8_t* row = &tOpt->data[static_cast<size_t>(r) * tOpt->rowSize];
+            if (row[2] == 255u) continue;
+            const uint16_t iid = readU16LE(row);
+            const int vMin = static_cast<int>(readU16LE(row + 3));
+            const int vMax = static_cast<int>(readU16LE(row + 5));
+            itemStaticOptsByItem_[iid].push_back({row[2], static_cast<uint16_t>((vMin + vMax) / 2)});
+        }
+    }
+
+    // Short-circuit costumePaletteId() when CHARACTERCOSTUMEPALETTEBASE contains only -1 entries
+    hasCostumePalettes_ = false;
+    if (const GameTable* tPal = table(TableId::CHARACTERCOSTUMEPALETTEBASE); tPal && tPal->rowSize >= 2) {
+        for (uint32_t r = 0; r < tPal->rowCount; ++r) {
+            if (readI16LE(tPal->data.data() + static_cast<size_t>(r) * tPal->rowSize) >= 0) {
+                hasCostumePalettes_ = true;
+                break;
+            }
+        }
+    }
+
     return true;
 }
 
-bool GameDatabase::reloadMemoryText(const uint8_t* rawData, size_t len) {
+bool GameDatabase::reloadMemoryTextForLanguage(const std::string& resDir, int langId) {
     std::vector<uint8_t> dec;
-    if (!decodeAssetBuffer(rawData, len, dec)) return false;
+    const std::string primary = resDir + (langId == 1 ? "/memorytext_fr.dat.jpg" : "/memorytext_en.dat.jpg");
+    if (!loadAssetFile(primary, dec)) {
+        if (langId == 1 && !loadAssetFile(resDir + "/memorytext_en.dat.jpg", dec)) return false;
+        if (langId != 1) return false;
+    }
     if (!textEn_.parse(dec)) return false;
     rebuildTextCaches();
     return true;
@@ -145,7 +173,6 @@ void GameDatabase::rebuildTextCaches() {
     // 1:1 with SKILLUI_MakeInfoEx @0x0b0540 (tr[2]: 0=active, 1=passive)
     for (auto& vec : classSkills_) vec.clear();
     for (auto& vec : classPassiveSkills_) vec.clear();
-    for (auto& vec : classAllSkills_) vec.clear();
     skillAtlasByActId_.clear();
     const GameTable* tTrain = table(TableId::SKILLTRAINBASE);
     const GameTable* tAct = table(TableId::ACTDATABASE);
@@ -193,7 +220,6 @@ void GameDatabase::rebuildTextCaches() {
             sk.cooldownSec = sk.isPassive ? 0.0f : (rawCd > 0 ? std::max(0.5f, static_cast<float>(rawCd)) : 3.0f);
             sk.mpCost = sk.isPassive ? 0 : evalActManaCost(actId, 1);
             if (!sk.name.empty()) {
-                classAllSkills_[cls].push_back(sk);
                 if (sk.isPassive) {
                     classPassiveSkills_[cls].push_back(std::move(sk));
                 } else {
@@ -284,11 +310,6 @@ const std::vector<SkillInfo>& GameDatabase::activeSkillsForClass(uint8_t classId
 const std::vector<SkillInfo>& GameDatabase::passiveSkillsForClass(uint8_t classId) const {
     static const std::vector<SkillInfo> kEmpty;
     return classId < classPassiveSkills_.size() ? classPassiveSkills_[classId] : kEmpty;
-}
-
-const std::vector<SkillInfo>& GameDatabase::allSkillsForClass(uint8_t classId) const {
-    static const std::vector<SkillInfo> kEmpty;
-    return classId < classAllSkills_.size() ? classAllSkills_[classId] : kEmpty;
 }
 
 BuffEffectSummary GameDatabase::evalPassiveSkillBonus(uint16_t actId, int skillLevel) const {
@@ -1176,8 +1197,8 @@ uint8_t GameDatabase::basicAttackActId(int classId, uint16_t weaponItemId) const
     const GameTable* tItem = table(TableId::ITEMDATABASE);
     if (weaponItemId > 0 && tItem && weaponItemId < tItem->rowCount && tItem->rowSize >= 3) {
         uint8_t itemCls = tItem->data[static_cast<size_t>(weaponItemId) * tItem->rowSize + 2];
-        if (itemCls == 7) return 6;  // Bow
-        if (itemCls == 8) return 7;  // Crossbow
+        if (itemCls == 11) return 6;  // Bow (ITEMCLASSBASE[11])
+        if (itemCls == 12) return 7;  // Crossbow (ITEMCLASSBASE[12])
         if (itemCls == 9 || itemCls == 10) return (classId == 4) ? 8 : 9; // Staff / Wand / Orb
     }
     if (classId == 3) return 6;
@@ -1431,6 +1452,7 @@ AnimTypeInfo GameDatabase::animTypeInfo(uint16_t animTypeId) const {
 
 int16_t GameDatabase::costumePaletteId(uint8_t slotGroup, int16_t variant, int classId, bool isNpc, uint8_t npcFlags) const {
     // 1:1 with CHAR_GetCostumePaletteID @0x74794
+    if (!hasCostumePalettes_) return -1;
     if (variant < 0) return -1;
     const GameTable* tGrp = table(TableId::CHARACTERCOSTUMEGROUPBASE);
     const GameTable* tPal = table(TableId::CHARACTERCOSTUMEPALETTEBASE);
@@ -1481,29 +1503,6 @@ NpcAbilityData GameDatabase::npcAbilityData(uint16_t npcId) const {
         }
     }
     return out;
-}
-
-void GameDatabase::npcEquipmentFromAbility(uint16_t npcId, uint16_t& outWeapon, uint16_t& outArmor, uint16_t& outShield) const {
-    NpcAbilityData ab = npcAbilityData(npcId);
-    outWeapon = ab.weaponId;
-    outArmor = ab.armorId;
-    outShield = ab.offhandId;
-}
-
-uint32_t GameDatabase::weaponAnimMaskForItem(uint16_t weaponItemId) const {
-    if (weaponItemId == 0) return 0;
-    const GameTable* tItem = table(TableId::ITEMDATABASE);
-    if (!tItem || weaponItemId >= tItem->rowCount || tItem->rowSize < 3) return 0;
-    uint8_t itemCls = tItem->data[static_cast<size_t>(weaponItemId) * tItem->rowSize + 2];
-    return (itemCls < 32) ? (1u << itemCls) : 0u;
-}
-
-std::string GameDatabase::imagePackName(uint8_t packId) const {
-    const GameTable* t = table(TableId::IMAGEFILEBASE);
-    if (!t || packId >= t->rowCount || t->rowSize < 2) return "";
-    const uint8_t* r = t->data.data() + static_cast<size_t>(packId) * t->rowSize;
-    uint16_t strId = readU16LE(r);
-    return textEng_.get(strId);
 }
 
 std::array<int16_t, 20> GameDatabase::resolveCharacterCostume(uint16_t displayInfo,
@@ -1619,31 +1618,6 @@ std::array<int16_t, 20> GameDatabase::resolveCharacterCostume(uint16_t displayIn
     return out;
 }
 
-std::vector<std::pair<uint16_t, int>> GameDatabase::monsterDropsFor(uint16_t monId) const {
-    std::vector<std::pair<uint16_t, int>> out;
-    const GameTable* tQ = table(TableId::QUESTDROPBASE);
-    if (tQ && tQ->rowSize >= 5) {
-        for (uint32_t i = 0; i < tQ->rowCount; ++i) {
-            const uint8_t* r = tQ->data.data() + static_cast<size_t>(i) * tQ->rowSize;
-            if (readU16LE(r + 0) == monId) {
-                uint16_t itemId = readU16LE(r + 2);
-                if (itemId > 0) out.emplace_back(itemId, 1);
-            }
-        }
-    }
-    const GameTable* tD = table(TableId::MONSTERDROPBASE);
-    if (tD && tD->rowSize >= 5) {
-        for (uint32_t i = 0; i < tD->rowCount; ++i) {
-            const uint8_t* r = tD->data.data() + static_cast<size_t>(i) * tD->rowSize;
-            if (readU16LE(r + 0) == monId) {
-                uint16_t itemId = readU16LE(r + 2);
-                if (itemId > 0) out.emplace_back(itemId, 1);
-            }
-        }
-    }
-    return out;
-}
-
 std::vector<MonsterDropEntry> GameDatabase::monsterDropTable(uint16_t monId) const {
     std::vector<MonsterDropEntry> out;
     const GameTable* tQ = table(TableId::QUESTDROPBASE);
@@ -1751,56 +1725,115 @@ void GameDatabase::rollMonsterDrops(uint16_t monId, uint8_t monLevel, uint8_t mo
                                     int itemChanceBonus, std::vector<MonsterDropRoll>& out) const {
     // 1:1 CHARSYSTEM_DropItem @0x84624 using T71 DROPINFOBASE (5 independent 1-in-10000 rolls)
     static uint32_t rng = 0x13579bdfu;
-    auto nextRoll = []() -> int {
+    auto randomBelow = [](unsigned limit) -> int {
+        if (limit == 0u) return 0;
         rng = rng * 1664525u + 1013904223u;
-        return static_cast<int>((rng >> 8) % 10000u);
+        return static_cast<int>((static_cast<uint64_t>(rng) * limit) >> 32);
     };
-    const float bonusScale = static_cast<float>(std::max(100, 1000 + itemChanceBonus)) / 1000.0f;
+    const int chanceScale = std::max(100, 1000 + itemChanceBonus);
     const GameTable* tDropInfo = table(TableId::DROPINFOBASE);
-    uint32_t rowIdx = (monGrade == 0) ? 0u : ((monGrade == 1) ? 1u : 2u);
-    if (!tDropInfo || tDropInfo->rowSize < 10 || rowIdx >= tDropInfo->rowCount) return;
+    const GameTable* tMon = table(TableId::MONDATABASE);
+    const GameTable* tItem = table(TableId::ITEMDATABASE);
+    const GameTable* tMisc = table(TableId::DROPMISCBASE);
+    uint32_t rowIdx = 0u;
+    if (monId == 258u) rowIdx = 5u;
+    else if (monId == 259u) rowIdx = 6u;
+    else if (monId == 257u) rowIdx = 3u;
+    else if (monGrade == 0u) rowIdx = 0u;
+    else if (monGrade == 1u) rowIdx = 1u;
+    else if (monGrade == 2u) {
+        rowIdx = (tMon && monId < tMon->rowCount && tMon->rowSize > 32 &&
+                  static_cast<int8_t>(tMon->data[static_cast<size_t>(monId) * tMon->rowSize + 32]) >= 0)
+                     ? 8u : 2u;
+    } else if (monGrade == 3u) rowIdx = 10u;
+    else rowIdx = 11u;
+    if (!tDropInfo || tDropInfo->rowSize < 13 || rowIdx >= tDropInfo->rowCount) return;
     const uint8_t* dr = &tDropInfo->data[static_cast<size_t>(rowIdx) * tDropInfo->rowSize];
-    const int chanceMoney = static_cast<int>(readU16LE(dr + 0) * bonusScale);
-    const int chanceMisc  = static_cast<int>(readU16LE(dr + 4) * bonusScale);
-    const int chanceFixed = static_cast<int>(readU16LE(dr + 8) * bonusScale);
+    auto rollRate = [&](int off) -> bool {
+        const int rate = readU16LE(dr + off);
+        return rate > 0 && (1 + randomBelow(9999)) < (rate * chanceScale) / 1000;
+    };
+    const int lv = std::max<int>(1, monLevel);
 
-    // 1) Money ground drop (MONSYSTEM_GetMoney)
-    if (chanceMoney > 0 && nextRoll() < chanceMoney) {
-        const int lv = std::max<int>(1, monLevel);
-        const int spread = std::max(1, lv * 3);
-        const int amt = std::max(1, lv * 4 + (nextRoll() % spread));
+    // 1) Money ground drop (EXPRESSBASE[16])
+    if (rollRate(0)) {
+        const std::string f16 = formulaText(16);
+        int amt = f16.empty() ? 0 : (static_cast<int>(evalRpnLocal(f16, lv, 1)) * (50 + randomBelow(51))) / 100;
+        if (amt <= 0) amt = std::max(1, lv * 4 + randomBelow(static_cast<unsigned>(std::max(1, lv * 3))));
         out.push_back({true, 0, 1, amt});
     }
-    // 2) Misc drop (T74 DROPMISCBASE)
-    if (chanceMisc > 0 && nextRoll() < chanceMisc) {
-        const GameTable* tMisc = table(TableId::DROPMISCBASE);
-        if (tMisc && tMisc->rowCount > 0 && tMisc->rowSize >= 2) {
-            for (int tries = 0; tries < 4; ++tries) {
-                const uint32_t mi = static_cast<uint32_t>(nextRoll()) % tMisc->rowCount;
-                const uint16_t itemId = readU16LE(&tMisc->data[static_cast<size_t>(mi) * tMisc->rowSize]);
-                if (itemId != 0 && !isBackpackItem(itemId)) {
-                    out.push_back({false, itemId, 1, 0});
-                    break;
+    // 2) Random Equipment drop (ITEMSYSTEM_MakeEquip)
+    if (rollRate(2) && tItem && tItem->rowSize >= 7) {
+        const int rolled = (2 * lv - 20 + randomBelow(11) + randomBelow(11)) / 2;
+        const int lo = std::max(1, rolled - 10);
+        const int hi = std::max(lo, rolled + lv / 10);
+        const int draw = randomBelow(100);
+        const int group = (draw < 20) ? 0 : (draw < 75 ? 1 : 2);
+        uint16_t selected = 0;
+        unsigned count = 0;
+        for (uint32_t i = 1; i < tItem->rowCount; ++i) {
+            const uint8_t* ir = tItem->data.data() + static_cast<size_t>(i) * tItem->rowSize;
+            if (ir[4] < lo || ir[4] > hi || (ir[6] & 0x10u) != 0u || (ir[5] & 0x02u) != 0u) continue;
+            const uint16_t id = static_cast<uint16_t>(i);
+            if (isBackpackItem(id)) continue;
+            const uint8_t flags = itemClassFlags(id);
+            if ((group == 0 && !(flags & 0x02u)) ||
+                (group == 1 && !(flags & 0x04u)) ||
+                (group == 2 && ir[2] != 23u && ir[2] != 24u)) continue;
+            if (randomBelow(++count) == 0) selected = id;
+            if (count == 64u) break;
+        }
+        if (selected != 0) out.push_back({false, selected, 1, 0});
+    }
+    // 3) Misc drop (T74 DROPMISCBASE grouped weighted selector)
+    if (rollRate(4) && tMisc && tMisc->rowSize >= 6) {
+        const uint32_t first = readU16LE(dr + 10);
+        const uint32_t cnt = dr[12];
+        if (first + cnt <= tMisc->rowCount) {
+            int ticket = randomBelow(10001);
+            bool inGroup = false, chosen = false;
+            for (uint32_t i = first; i < first + cnt; ++i) {
+                const uint8_t* entry = tMisc->data.data() + static_cast<size_t>(i) * tMisc->rowSize;
+                if (entry[5] & 1u) inGroup = true;
+                if (!chosen && lv >= entry[4]) {
+                    ticket -= static_cast<int>(readU16LE(entry + 2));
+                    chosen = true;
+                    if (ticket < 0) {
+                        const uint16_t id = readU16LE(entry);
+                        if (id != 0 && !isBackpackItem(id)) {
+                            out.push_back({false, id, 1, 0});
+                        }
+                        break;
+                    }
                 }
+                if (entry[5] & 2u) inGroup = false;
+                if (!inGroup) chosen = false;
             }
         }
     }
-    // 3) Fixed monster drop (T73 MONSTERDROPBASE)
-    if (chanceFixed > 0 && nextRoll() < chanceFixed) {
+    // 4) Unique Equipment drop (ITEMSYSTEM_MakeUnique)
+    if (rollRate(6) && tItem && tItem->rowSize >= 7) {
+        uint16_t selected = 0;
+        unsigned count = 0;
+        for (uint32_t i = 1; i < tItem->rowCount; ++i) {
+            const uint8_t* ir = tItem->data.data() + static_cast<size_t>(i) * tItem->rowSize;
+            if (ir[4] > lv || (ir[6] & 0x10u) != 0u || (ir[5] & 0x08u) == 0u) continue;
+            const uint16_t id = static_cast<uint16_t>(i);
+            if (isBackpackItem(id)) continue;
+            if (randomBelow(++count) == 0) selected = id;
+        }
+        if (selected != 0) out.push_back({false, selected, 1, 0});
+    }
+    // 5) Fixed monster drop (T73 MONSTERDROPBASE)
+    if (rollRate(8)) {
         auto fixed = monsterDropTable(monId);
         for (const auto& fd : fixed) {
             if (fd.isQuestDrop) continue;
-            if (nextRoll() < static_cast<int>(fd.chancePct) * 100) {
+            if (randomBelow(10000) < static_cast<int>(fd.chancePct) * 100) {
                 out.push_back({false, fd.itemId, 1, 0});
             }
         }
     }
-}
-
-bool GameDatabase::mapHasBossWarning(uint16_t mapId) const {
-    const MapInfo info = mapInfo(mapId);
-    // 1:1 GAMEPLAY_GoMapLink @0x6350a (bit 0x01) + boss arena flag 0x20
-    return (info.flags & 0x21u) != 0u;
 }
 
 int GameDatabase::itemAbilityLevel(uint16_t itemId) const {
@@ -1924,16 +1957,12 @@ GameDatabase::ItemOptionMeta GameDatabase::itemOptionMeta(uint8_t optType) const
 }
 
 int GameDatabase::itemStaticOptions(uint16_t itemId, std::array<ItemStaticOpt, 8>& out) const {
-    int count = 0;
-    const GameTable* t = table(TableId::ITEMSTATICOPTBASE);
-    if (!t || itemId == 0 || t->rowSize < 7) return 0;
-    for (uint32_t i = 0; i < t->rowCount && count < static_cast<int>(out.size()); ++i) {
-        const uint8_t* r = &t->data[static_cast<size_t>(i) * t->rowSize];
-        if (readU16LE(r) != itemId) continue;
-        if (r[2] == 255u) continue;
-        const int vMin = static_cast<int>(readU16LE(r + 3));
-        const int vMax = static_cast<int>(readU16LE(r + 5));
-        out[static_cast<size_t>(count++)] = {r[2], static_cast<uint16_t>((vMin + vMax) / 2)};
+    auto it = itemStaticOptsByItem_.find(itemId);
+    if (it == itemStaticOptsByItem_.end()) return 0;
+    const auto& vec = it->second;
+    const int count = std::min<int>(static_cast<int>(vec.size()), static_cast<int>(out.size()));
+    for (int i = 0; i < count; ++i) {
+        out[static_cast<size_t>(i)] = vec[static_cast<size_t>(i)];
     }
     return count;
 }
@@ -1990,22 +2019,24 @@ int16_t GameDatabase::constBaseValue(uint16_t idx, int16_t fallback) const {
     return readI16LE(t->data.data() + static_cast<size_t>(idx) * t->rowSize);
 }
 
-int GameDatabase::itemBasePrice(uint16_t itemId, uint8_t optionCount, uint8_t enchantLevel) const {
+int GameDatabase::itemBasePrice(uint16_t itemId, uint8_t optionCount, uint8_t enchantLevel, uint8_t grade) const {
     // 1:1 ITEM_GetPrice @ 0x08e258
     if (itemId == 0) return 0;
     const GameTable* t = table(TableId::ITEMDATABASE);
     if (!t || itemId >= t->rowCount || t->rowSize < 13) return 0;
     const uint8_t clsFlags = itemClassFlags(itemId);
-    const bool isWeapon = (clsFlags & 0x02u) != 0u;
-    const bool isArmor = (clsFlags & 0x04u) != 0u;
-    if (isWeapon || isArmor) {
-        int def = 0, magDef = 0;
-        const int atk = itemBasePower(itemId, def, magDef);
-        const int lv = std::max<int>(1, itemReqLevel(itemId));
-        const int power = isWeapon ? (atk * 10) : (def * 10);
-        const int base = std::max<int>(10, power + lv * 15);
-        const int optScale = 10 + static_cast<int>(optionCount) + static_cast<int>(enchantLevel);
-        return (base * optScale) / 10;
+    if ((clsFlags & 0x01u) != 0u) {
+        const int aLv = itemAbilityLevel(itemId);
+        int v = aLv;
+        int mult = 1;
+        if ((clsFlags & 0x02u) != 0u) {
+            v = itemWeaponDamage(itemId, grade, enchantLevel);
+            mult = 10;
+        } else if ((clsFlags & 0x04u) != 0u) {
+            v = itemArmorDefense(itemId, grade, enchantLevel);
+            mult = 1;
+        }
+        return std::max(1, (v * aLv * mult * (10 + static_cast<int>(optionCount))) / 10);
     }
     const uint8_t* r = t->data.data() + static_cast<size_t>(itemId) * t->rowSize;
     const uint32_t rawPrice = static_cast<uint32_t>(r[9]) |
@@ -2015,16 +2046,16 @@ int GameDatabase::itemBasePrice(uint16_t itemId, uint8_t optionCount, uint8_t en
     return static_cast<int>(rawPrice > 10000000u ? 0u : rawPrice);
 }
 
-int GameDatabase::itemBuyPrice(uint16_t itemId, bool isStallNpc, uint8_t optionCount, uint8_t enchantLevel) const {
+int GameDatabase::itemBuyPrice(uint16_t itemId, bool isStallNpc, uint8_t optionCount, uint8_t enchantLevel, uint8_t grade) const {
     // 1:1 ITEM_GetBuyPrice @ 0x08e398: stall NPC is 2.5x ((base * 25) / 10)
-    const int base = itemBasePrice(itemId, optionCount, enchantLevel);
+    const int base = itemBasePrice(itemId, optionCount, enchantLevel, grade);
     if (base <= 0) return 0;
     return isStallNpc ? ((base * 25) / 10) : base;
 }
 
-int GameDatabase::itemSellPrice(uint16_t itemId, uint8_t optionCount, uint8_t enchantLevel) const {
+int GameDatabase::itemSellPrice(uint16_t itemId, uint8_t optionCount, uint8_t enchantLevel, uint8_t grade) const {
     // 1:1 ITEM_GetSellPrice @ 0x08e388: (ITEM_GetPrice * 4) / 17 (~23.53%)
-    const int base = itemBasePrice(itemId, optionCount, enchantLevel);
+    const int base = itemBasePrice(itemId, optionCount, enchantLevel, grade);
     if (base <= 0) return 0;
     return (base * 4) / 17;
 }
@@ -2035,30 +2066,108 @@ bool GameDatabase::isItemSellable(uint16_t itemId) const {
     return (itemFlags(itemId) & 0x40u) == 0u;
 }
 
-std::vector<uint16_t> GameDatabase::dealItemsForNpc(uint16_t npcId) const {
+std::vector<uint16_t> GameDatabase::dealItemsForNpc(uint16_t npcId, int heroLevel, int mapLevel, uint32_t* rngSeed) const {
     // 1:1 DEALSYSTEM_MakeSaleList @ 0x085d60 & DEALSYSTEM_MakeSale @ 0x085a08
     std::vector<uint16_t> out;
     const GameTable* tDeal = table(TableId::DEALINFOBASE);
     const GameTable* tItem = table(TableId::ITEMDATABASE);
     if (!tDeal || !tItem || tDeal->rowSize < 8 || tItem->rowSize < 7) return out;
 
+    uint32_t localSeed = static_cast<uint32_t>(npcId) * 2654435761u ^ static_cast<uint32_t>(std::max(1, heroLevel));
+    uint32_t& rng = rngSeed ? *rngSeed : localSeed;
+    auto randomBelow = [&](unsigned limit) -> int {
+        if (limit == 0u) return 0;
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<int>((static_cast<uint64_t>(rng) * limit) >> 32);
+    };
+    auto pushUnique = [&](uint16_t id) {
+        if (id == 0 || isBackpackItem(id) || out.size() >= 50u) return;
+        for (uint16_t existing : out) {
+            if (existing == id) return;
+        }
+        out.push_back(id);
+    };
+
     constexpr size_t kMaxSaleSlots = 50u;
     for (uint32_t i = 0; i < tDeal->rowCount && out.size() < kMaxSaleSlots; ++i) {
         const uint8_t* r = tDeal->data.data() + static_cast<size_t>(i) * tDeal->rowSize;
         if (readU16LE(r) != npcId) continue;
+        const uint8_t cat = r[2];
         const uint8_t mode = r[3];
         const uint16_t arg0 = readU16LE(r + 4);
         const uint16_t arg1 = readU16LE(r + 6);
         if (mode == 0) {
             if (arg0 > 0 && arg0 < tItem->rowCount && !isBackpackItem(arg0)) out.push_back(arg0);
-        } else if (mode == 1 || mode == 2) {
-            const uint8_t needBit = (mode == 1) ? 0x02u : 0x04u;
+        } else if (mode == 1) {
             for (uint32_t id = 1; id < tItem->rowCount && out.size() < kMaxSaleSlots; ++id) {
                 const uint8_t* ir = tItem->data.data() + static_cast<size_t>(id) * tItem->rowSize;
                 if ((ir[6] & 0x40u) != 0u) continue;
                 if (ir[4] < arg0 || ir[4] > arg1) continue;
-                if (!isBackpackItem(static_cast<uint16_t>(id)) && (itemClassFlags(static_cast<uint16_t>(id)) & needBit) != 0u) {
-                    out.push_back(static_cast<uint16_t>(id));
+                const uint16_t itemId = static_cast<uint16_t>(id);
+                if (isBackpackItem(itemId)) continue;
+                const uint8_t cf = itemClassFlags(itemId);
+                bool match = false;
+                if (cat == 1) match = (cf & 0x02u) != 0u;
+                else if (cat == 2) match = (cf & 0x04u) != 0u;
+                else if (cat == 3) match = (cf & 0x01u) != 0u && (cf & 0x06u) == 0u;
+                else match = (cf & 0x06u) != 0u;
+                if (match) out.push_back(itemId);
+            }
+        } else if (mode == 3 || mode == 5) {
+            const int baseLv = (mode == 3) ? mapLevel : heroLevel;
+            const int targetLv = std::max(1, baseLv + static_cast<int>(static_cast<int16_t>(arg0)));
+            const int lo = std::max(1, targetLv - 10);
+            const int hi = std::max(lo, targetLv + targetLv / 10);
+            for (uint16_t slot = 0; slot < arg1 && out.size() < kMaxSaleSlots; ++slot) {
+                const int draw = randomBelow(100);
+                const int group = (draw < 20) ? 0 : (draw < 75 ? 1 : 2);
+                uint16_t selected = 0;
+                unsigned count = 0;
+                for (uint32_t id = 1; id < tItem->rowCount; ++id) {
+                    const uint8_t* ir = tItem->data.data() + static_cast<size_t>(id) * tItem->rowSize;
+                    if (ir[4] < lo || ir[4] > hi || (ir[6] & 0x40u) != 0u ||
+                        (ir[6] & 0x10u) != 0u || (ir[5] & 0x02u) != 0u) continue;
+                    const uint16_t itemId = static_cast<uint16_t>(id);
+                    if (isBackpackItem(itemId)) continue;
+                    const uint8_t cf = itemClassFlags(itemId);
+                    if ((group == 0 && !(cf & 0x02u)) ||
+                        (group == 1 && !(cf & 0x04u)) ||
+                        (group == 2 && ir[2] != 23u && ir[2] != 24u)) continue;
+                    if (randomBelow(++count) == 0) selected = itemId;
+                    if (count == 64u) break;
+                }
+                pushUnique(selected);
+            }
+        } else if (mode == 4) {
+            const GameTable* tDropInfo = table(TableId::DROPINFOBASE);
+            const GameTable* tMisc = table(TableId::DROPMISCBASE);
+            if (!tDropInfo || tDropInfo->rowCount <= 7u || tDropInfo->rowSize < 13 ||
+                !tMisc || tMisc->rowSize < 6) continue;
+            const uint8_t* dr = tDropInfo->data.data() + 7u * tDropInfo->rowSize;
+            const uint32_t first = readU16LE(dr + 10);
+            const uint32_t cnt = dr[12];
+            if (first + cnt > tMisc->rowCount) continue;
+            const int targetLv = std::max(1, mapLevel + static_cast<int>(static_cast<int16_t>(arg0)));
+            for (uint16_t slot = 0; slot < arg1 && out.size() < kMaxSaleSlots; ++slot) {
+                int ticket = randomBelow(10001);
+                bool inGroup = false, chosen = false;
+                for (uint32_t m = first; m < first + cnt; ++m) {
+                    const uint8_t* entry = tMisc->data.data() + static_cast<size_t>(m) * tMisc->rowSize;
+                    if (entry[5] & 1u) inGroup = true;
+                    if (!chosen && targetLv >= entry[4]) {
+                        ticket -= static_cast<int>(readU16LE(entry + 2));
+                        chosen = true;
+                        if (ticket < 0) {
+                            const uint16_t itemId = readU16LE(entry);
+                            if (itemId > 0 && itemId < tItem->rowCount &&
+                                (tItem->data[static_cast<size_t>(itemId) * tItem->rowSize + 6] & 0x40u) == 0u) {
+                                pushUnique(itemId);
+                            }
+                            break;
+                        }
+                    }
+                    if (entry[5] & 2u) inGroup = false;
+                    if (!inGroup) chosen = false;
                 }
             }
         }
@@ -2126,6 +2235,7 @@ bool GameDatabase::isMixtureNpc(uint16_t npcId) const {
 bool GameDatabase::isInnNpc(uint16_t npcId) const {
     const auto funcs = npcFuncIds(npcId);
     for (uint8_t fid : funcs) {
+        if (fid == 0u) return true; // NPCFUNCBASE[0] == "Break Time" (Inn/Rest)
         const std::string lbl = npcFuncLabel(fid);
         if (lbl.find("Rest") != std::string::npos ||
             lbl.find("Inn") != std::string::npos ||
@@ -2240,6 +2350,56 @@ int GameDatabase::worldMapNextNode(int nodeId, int dir0to3) const {
     const WorldMapNodeInfo n = worldMapNode(static_cast<uint8_t>(nodeId));
     const int8_t next = n.neighbors[static_cast<size_t>(dir0to3)];
     return (next >= 0 && static_cast<size_t>(next) < worldMapNodeCount()) ? static_cast<int>(next) : nodeId;
+}
+
+bool GameDatabase::isSpecialNpc(uint16_t npcId) const {
+    // 1:1 CHAR_IsSpecialNPC @0x7b62c: NPCINFOBASE[+2] & 0x04
+    const GameTable* tNpc = table(TableId::NPCINFOBASE);
+    if (!tNpc || npcId >= tNpc->rowCount || tNpc->rowSize < 3) return false;
+    return (tNpc->data[static_cast<size_t>(npcId) * tNpc->rowSize + 2] & 0x04u) != 0u;
+}
+
+bool GameDatabase::isStoryCompanionNpc(uint16_t npcId) const {
+    const GameTable* tNpc = table(TableId::NPCINFOBASE);
+    if (!tNpc || npcId >= tNpc->rowCount || tNpc->rowSize < 3) return false;
+    return (tNpc->data[static_cast<size_t>(npcId) * tNpc->rowSize + 2] & 0x02u) != 0u;
+}
+
+bool GameDatabase::portalStoneLanding(int mapId, int& outTx, int& outTy) const {
+    const GameTable* tPortal = table(TableId::PORTALINFOBASE);
+    if (!tPortal || tPortal->rowSize < 3) return false;
+    for (uint32_t i = 0; i < tPortal->rowCount; ++i) {
+        const uint8_t* r = tPortal->data.data() + static_cast<size_t>(i) * tPortal->rowSize;
+        if (r[0] == mapId) {
+            outTx = static_cast<int>(r[1]);
+            outTy = static_cast<int>(r[2]);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<uint16_t> GameDatabase::randomBossCandidates(int maxTier) const {
+    // 1:1 CHARSYSTEM_ProduceRandomBoss @0x84db0: (r[27] & 0x40) && int8(r[32]) >= 0 && int8(r[32]) <= tier
+    std::vector<uint16_t> out;
+    const GameTable* tMon = table(TableId::MONDATABASE);
+    if (!tMon || tMon->rowSize < 33) return out;
+    for (uint32_t id = 0; id < tMon->rowCount; ++id) {
+        const uint8_t* r = tMon->data.data() + static_cast<size_t>(id) * tMon->rowSize;
+        const int8_t tier = static_cast<int8_t>(r[32]);
+        if ((r[27] & 0x40u) != 0u && tier >= 0 && tier <= maxTier) {
+            out.push_back(static_cast<uint16_t>(id));
+        }
+    }
+    if (out.empty()) {
+        for (uint32_t id = 0; id < tMon->rowCount; ++id) {
+            const uint8_t* r = tMon->data.data() + static_cast<size_t>(id) * tMon->rowSize;
+            if ((r[27] & 0x40u) != 0u && static_cast<int8_t>(r[32]) >= 0) {
+                out.push_back(static_cast<uint16_t>(id));
+            }
+        }
+    }
+    return out;
 }
 
 } // namespace inotia3

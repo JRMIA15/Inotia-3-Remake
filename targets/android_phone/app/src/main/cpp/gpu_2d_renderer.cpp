@@ -15,8 +15,8 @@ const char* kVert2d =
     "attribute vec2 aUv;\n"
     "attribute vec4 aCol;\n"
     "uniform vec2 uScreen;\n"
-    "varying vec2 vUv;\n"
-    "varying vec4 vCol;\n"
+    "varying UV_PRECISION vec2 vUv;\n"
+    "varying mediump vec4 vCol;\n"
     "void main() {\n"
     "    vec2 ndc = (aPos / uScreen) * 2.0 - 1.0;\n"
     "    gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);\n"
@@ -28,8 +28,8 @@ const char* kFrag2d =
     "precision mediump float;\n"
     "uniform sampler2D uTex;\n"
     "uniform int uUseTex;\n"
-    "varying vec2 vUv;\n"
-    "varying vec4 vCol;\n"
+    "varying UV_PRECISION vec2 vUv;\n"
+    "varying mediump vec4 vCol;\n"
     "void main() {\n"
     "    if (uUseTex != 0) {\n"
     "        gl_FragColor = texture2D(uTex, vUv) * vCol;\n"
@@ -38,10 +38,11 @@ const char* kFrag2d =
     "    }\n"
     "}\n";
 
-GLuint compile(GLenum type, const char* src) {
+GLuint compile(GLenum type, const char* prefix, const char* src) {
     GLuint s = glCreateShader(type);
     if (!s) return 0;
-    glShaderSource(s, 1, &src, nullptr);
+    const char* parts[] = {prefix, src};
+    glShaderSource(s, 2, parts, nullptr);
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -62,8 +63,12 @@ inline void fillColor(float& r, float& g, float& b, float& a, Color4 c) {
 } // namespace
 
 bool Gpu2dRenderer::createProgram() {
-    GLuint vs = compile(GL_VERTEX_SHADER, kVert2d);
-    GLuint fs = compile(GL_FRAGMENT_SHADER, kFrag2d);
+    // Large map UVs need sub-texel precision in both shader stages.
+    GLint range[2]{}, precision = 0;
+    glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &precision);
+    const char* prefix = precision > 0 ? "#define UV_PRECISION highp\n" : "#define UV_PRECISION mediump\n";
+    GLuint vs = compile(GL_VERTEX_SHADER, prefix, kVert2d);
+    GLuint fs = compile(GL_FRAGMENT_SHADER, prefix, kFrag2d);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
@@ -132,14 +137,15 @@ bool Gpu2dRenderer::init() {
         return false;
     }
     glGenBuffers(1, &vbo_);
-    glBindBuffer(GL_ARRAY_BUFFER,vbo_);
-    glBufferData(GL_ARRAY_BUFFER,sizeof(Vertex2D)*6*48,nullptr,GL_STREAM_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER,0);
+    vertices_.reserve(8192);
+    draws_.reserve(256);
     ready_ = true;
     return true;
 }
 
 void Gpu2dRenderer::shutdown() {
+    vertices_.clear();
+    draws_.clear();
     if (vbo_) glDeleteBuffers(1, &vbo_);
     if (fontTex_) glDeleteTextures(1, &fontTex_);
     if (program_) glDeleteProgram(program_);
@@ -150,6 +156,8 @@ void Gpu2dRenderer::shutdown() {
 }
 
 void Gpu2dRenderer::onContextLost() {
+    vertices_.clear();
+    draws_.clear();
     vbo_ = 0;
     fontTex_ = 0;
     program_ = 0;
@@ -159,6 +167,7 @@ void Gpu2dRenderer::onContextLost() {
 void Gpu2dRenderer::beginFrame(int screenW, int screenH) {
     screenW_ = screenW > 0 ? screenW : 1;
     screenH_ = screenH > 0 ? screenH : 1;
+    additive_ = false;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, screenW_, screenH_);
     glDisable(GL_DEPTH_TEST);
@@ -168,68 +177,89 @@ void Gpu2dRenderer::beginFrame(int screenW, int screenH) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glClearColor(0.078f, 0.067f, 0.059f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
+    if (ready_) {
+        glUseProgram(program_);
+        glUniform2f(locScreenSize_, static_cast<float>(screenW_), static_cast<float>(screenH_));
+        glUniform1i(locTex_, 0);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+        glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
+        glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
+                              reinterpret_cast<const void*>(offsetof(Vertex2D, x)));
+        glEnableVertexAttribArray(static_cast<GLuint>(locUv_));
+        glVertexAttribPointer(static_cast<GLuint>(locUv_), 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
+                              reinterpret_cast<const void*>(offsetof(Vertex2D, u)));
+        glEnableVertexAttribArray(static_cast<GLuint>(locCol_));
+        glVertexAttribPointer(static_cast<GLuint>(locCol_), 4, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
+                              reinterpret_cast<const void*>(offsetof(Vertex2D, r)));
+    }
 }
 
 void Gpu2dRenderer::endFrame() {
+    flush();
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
 }
 
 void Gpu2dRenderer::setScissor(int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0) return;
+    flush();
     glEnable(GL_SCISSOR_TEST);
+    if (w <= 0 || h <= 0) {
+        glScissor(0, 0, 0, 0);
+        return;
+    }
     glScissor(x, screenH_ - (y + h), w, h);
 }
 
 void Gpu2dRenderer::clearScissor() {
+    flush();
     glDisable(GL_SCISSOR_TEST);
 }
 
 void Gpu2dRenderer::drawPrimitives(GLenum mode, const Vertex2D* verts, int count, GLuint tex, bool useTex) {
     if (!ready_ || !verts || count <= 0) return;
-    glUseProgram(program_);
-    glUniform2f(locScreenSize_, static_cast<float>(screenW_), static_cast<float>(screenH_));
-    glUniform1i(locUseTex_, useTex ? 1 : 0);
-    glUniform1i(locTex_, 0);
-    if (useTex && tex) {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex);
+    // Limit staging memory even on large menus. Never split a strip or fan.
+    if (vertices_.size() + count > 16384) flush();
+    const GLint first = static_cast<GLint>(vertices_.size());
+    vertices_.insert(vertices_.end(), verts, verts + count);
+    const GLuint texture = useTex ? tex : 0;
+    if (mode == GL_TRIANGLES && !draws_.empty()) {
+        auto& tail = draws_.back();
+        if (tail.mode == mode && tail.texture == texture && tail.additive == additive_) {
+            tail.count += count;
+            return;
+        }
     }
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
-    glBufferSubData(GL_ARRAY_BUFFER,0,static_cast<GLsizeiptr>(count*sizeof(Vertex2D)),verts);
-    glEnableVertexAttribArray(static_cast<GLuint>(locPos_));
-    glVertexAttribPointer(static_cast<GLuint>(locPos_), 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
-                          reinterpret_cast<const void*>(offsetof(Vertex2D, x)));
-    glEnableVertexAttribArray(static_cast<GLuint>(locUv_));
-    glVertexAttribPointer(static_cast<GLuint>(locUv_), 2, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
-                          reinterpret_cast<const void*>(offsetof(Vertex2D, u)));
-    glEnableVertexAttribArray(static_cast<GLuint>(locCol_));
-    glVertexAttribPointer(static_cast<GLuint>(locCol_), 4, GL_FLOAT, GL_FALSE, sizeof(Vertex2D),
-                          reinterpret_cast<const void*>(offsetof(Vertex2D, r)));
-    glDrawArrays(mode, 0, count);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    draws_.push_back({mode, texture, first, count, additive_});
 }
 
-void Gpu2dRenderer::drawGameTexture(GLuint tex, int vx, int vy, int vw, int vh, bool linearFilter) {
-    if (!ready_ || !tex || vw <= 0 || vh <= 0) return;
-    glBindTexture(GL_TEXTURE_2D, tex);
-    GLenum f = linearFilter ? GL_LINEAR : GL_NEAREST;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
-
-    float x0 = static_cast<float>(vx), y0 = static_cast<float>(vy);
-    float x1 = x0 + static_cast<float>(vw), y1 = y0 + static_cast<float>(vh);
-    Vertex2D q[6] = {
-        {x0, y0, 0.0f, 1.0f, 1, 1, 1, 1},
-        {x1, y0, 1.0f, 1.0f, 1, 1, 1, 1},
-        {x0, y1, 0.0f, 0.0f, 1, 1, 1, 1},
-        {x1, y0, 1.0f, 1.0f, 1, 1, 1, 1},
-        {x1, y1, 1.0f, 0.0f, 1, 1, 1, 1},
-        {x0, y1, 0.0f, 0.0f, 1, 1, 1, 1},
-    };
-    glDisable(GL_BLEND);
-    drawPrimitives(GL_TRIANGLES, q, 6, tex, true);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+void Gpu2dRenderer::flush() {
+    if (draws_.empty()) return;
+    // Replacing the storage once avoids rewriting vertices still in use by the GPU.
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices_.size() * sizeof(Vertex2D)),
+                 vertices_.data(), GL_STREAM_DRAW);
+    glActiveTexture(GL_TEXTURE0);
+    GLuint bound = 0;
+    int textured = -1;
+    bool additive = false;
+    for (const auto& draw : draws_) {
+        if (draw.additive != additive) {
+            additive = draw.additive;
+            glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+        }
+        const int needsTexture = draw.texture != 0;
+        if (needsTexture != textured) {
+            glUniform1i(locUseTex_, needsTexture);
+            textured = needsTexture;
+        }
+        if (draw.texture && draw.texture != bound) {
+            glBindTexture(GL_TEXTURE_2D, draw.texture);
+            bound = draw.texture;
+        }
+        glDrawArrays(draw.mode, draw.first, draw.count);
+    }
+    if (additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    vertices_.clear();
+    draws_.clear();
 }
 
 bool Gpu2dRenderer::drawGradientRectV(float x, float y, float w, float h, Color4 top, Color4 bot) {
@@ -268,25 +298,26 @@ void Gpu2dRenderer::drawRadialCircle(float cx, float cy, float radius, Color4 in
 
 void Gpu2dRenderer::drawDashedRing(float cx, float cy, float innerR, float outerR, Color4 c, int dashes) {
     if (outerR <= innerR || dashes < 4) return;
+    dashes = std::clamp(dashes, 4, 48);
     float r, g, b, a;
     fillColor(r, g, b, a, c);
     constexpr float kTwoPi = 6.28318530718f;
     const float step = kTwoPi / static_cast<float>(dashes);
+    Vertex2D v[6 * 48];
+    int n = 0;
     for (int i = 0; i < dashes; ++i) {
         const float a0 = step * static_cast<float>(i);
         const float a1 = a0 + step * 0.52f;
         const float c0 = std::cos(a0), s0 = std::sin(a0);
         const float c1 = std::cos(a1), s1 = std::sin(a1);
-        Vertex2D q[6] = {
-            {cx + c0 * outerR, cy + s0 * outerR, 0, 0, r, g, b, a},
-            {cx + c1 * outerR, cy + s1 * outerR, 0, 0, r, g, b, a},
-            {cx + c0 * innerR, cy + s0 * innerR, 0, 0, r, g, b, a},
-            {cx + c1 * outerR, cy + s1 * outerR, 0, 0, r, g, b, a},
-            {cx + c1 * innerR, cy + s1 * innerR, 0, 0, r, g, b, a},
-            {cx + c0 * innerR, cy + s0 * innerR, 0, 0, r, g, b, a},
-        };
-        drawPrimitives(GL_TRIANGLES, q, 6, 0, false);
+        v[n++] = {cx + c0 * outerR, cy + s0 * outerR, 0, 0, r, g, b, a};
+        v[n++] = {cx + c1 * outerR, cy + s1 * outerR, 0, 0, r, g, b, a};
+        v[n++] = {cx + c0 * innerR, cy + s0 * innerR, 0, 0, r, g, b, a};
+        v[n++] = {cx + c1 * outerR, cy + s1 * outerR, 0, 0, r, g, b, a};
+        v[n++] = {cx + c1 * innerR, cy + s1 * innerR, 0, 0, r, g, b, a};
+        v[n++] = {cx + c0 * innerR, cy + s0 * innerR, 0, 0, r, g, b, a};
     }
+    drawPrimitives(GL_TRIANGLES, v, n, 0, false);
 }
 
 void Gpu2dRenderer::drawCooldownSweep(float cx, float cy, float radius, float ratio01, Color4 c, int segments) {
@@ -346,10 +377,24 @@ void Gpu2dRenderer::drawRect(float x, float y, float w, float h, Color4 c) {
 }
 
 void Gpu2dRenderer::drawBorder(float x, float y, float w, float h, float t, Color4 c) {
-    drawRect(x, y, w, t, c);
-    drawRect(x, y + h - t, w, t, c);
-    drawRect(x, y, t, h, c);
-    drawRect(x + w - t, y, t, h, c);
+    if (w <= 0.0f || h <= 0.0f || t <= 0.0f) return;
+    float r, g, b, a;
+    fillColor(r, g, b, a, c);
+    Vertex2D v[24];
+    int n = 0;
+    auto pushRect = [&](float rx, float ry, float rw, float rh) {
+        v[n++] = {rx,      ry,      0, 0, r, g, b, a};
+        v[n++] = {rx + rw, ry,      0, 0, r, g, b, a};
+        v[n++] = {rx,      ry + rh, 0, 0, r, g, b, a};
+        v[n++] = {rx + rw, ry,      0, 0, r, g, b, a};
+        v[n++] = {rx + rw, ry + rh, 0, 0, r, g, b, a};
+        v[n++] = {rx,      ry + rh, 0, 0, r, g, b, a};
+    };
+    pushRect(x, y, w, t);
+    pushRect(x, y + h - t, w, t);
+    pushRect(x, y, t, h);
+    pushRect(x + w - t, y, t, h);
+    drawPrimitives(GL_TRIANGLES, v, n, 0, false);
 }
 
 void Gpu2dRenderer::drawBevelPanel(float x, float y, float w, float h, Color4 fill, Color4 border, float borderPx) {
@@ -363,30 +408,6 @@ void Gpu2dRenderer::drawDiamond(float x,float y,float s,Color4 c) {
     Vertex2D v[]={{x,y-s,0,0,r,g,b,a},{x+s,y,0,0,r,g,b,a},
                   {x,y+s,0,0,r,g,b,a},{x-s,y,0,0,r,g,b,a}};
     drawPrimitives(GL_TRIANGLE_FAN,v,4,0,false);
-}
-
-void Gpu2dRenderer::drawSword(float x,float y,float size,uint8_t alpha) {
-    Vertex2D v[30];
-    int n=0;
-    auto point=[&](float u,float w,Color4 c) {
-        float r,g,b,a;
-        c.a=alpha;
-        fillColor(r,g,b,a,c);
-        v[n++]={x+size*(u-w),y+size*(u+w),0,0,r,g,b,a};
-    };
-    auto bar=[&](float u,float end,float w,Color4 c) {
-        point(u,-w,c);point(end,-w,c);point(u,w,c);
-        point(u,w,c);point(end,-w,c);point(end,w,c);
-    };
-    const Color4 steel{251,247,229},edge{139,164,186},gold{242,194,88};
-    bar(.17f,.48f,.052f,{82,39,22});
-    point(-.5f,0,steel);point(-.32f,-.1f,steel);point(.2f,-.1f,steel);
-    point(-.5f,0,steel);point(.2f,-.1f,steel);point(.2f,0,steel);
-    point(-.5f,0,edge);point(.2f,0,edge);point(.2f,.1f,edge);
-    point(-.5f,0,edge);point(.2f,.1f,edge);point(-.32f,.1f,edge);
-    bar(.16f,.23f,.24f,gold);
-    bar(.41f,.49f,.09f,gold);
-    drawPrimitives(GL_TRIANGLES,v,n,0,false);
 }
 
 void Gpu2dRenderer::drawCircle(float cx, float cy, float radius, Color4 c, int segments) {
@@ -423,7 +444,7 @@ void Gpu2dRenderer::drawRing(float cx, float cy, float innerR, float outerR, Col
 }
 
 void Gpu2dRenderer::drawTextureRegion(GLuint tex, int texW, int texH,
-                                      int sx, int sy, int sw, int sh,
+                                      float sx, float sy, float sw, float sh,
                                       float dx, float dy, float dw, float dh,
                                       Color4 tint) {
     if (!tex || texW <= 0 || texH <= 0 || dw <= 0.0f || dh <= 0.0f) return;
@@ -445,7 +466,7 @@ void Gpu2dRenderer::drawTextureRegion(GLuint tex, int texW, int texH,
 }
 
 void Gpu2dRenderer::drawTextureRegionRotated(GLuint tex, int texW, int texH,
-                                             int sx, int sy, int sw, int sh,
+                                             float sx, float sy, float sw, float sh,
                                              float cx, float cy, float dw, float dh,
                                              float angleRad, Color4 tint) {
     if (!tex || texW <= 0 || texH <= 0 || dw <= 0.0f || dh <= 0.0f) return;
@@ -498,7 +519,8 @@ void Gpu2dRenderer::drawTextScaled(float x, float y, float scaleX, float scaleY,
             drawPrimitives(GL_TRIANGLES,verts,count,fontTex_,true);
             count=0;
         }
-        int code = static_cast<unsigned char>(chRaw) & 0x7f;
+        const unsigned char uc = static_cast<unsigned char>(chRaw);
+        const int code = (uc < 128u) ? static_cast<int>(uc) : 0x20;
         float sx = static_cast<float>((code % 16) * 8);
         float sy = static_cast<float>((code / 16) * 8);
         float u0 = sx * kInvW;

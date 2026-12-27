@@ -28,7 +28,7 @@ struct ItemStack {
     uint32_t metaBits = 0; // lower 8 bits carry mercenary soul class / flags
 
     bool hasCustomRoll() const {
-        return grade > 0 || enchantLevel > 0 || optionCount > 0 || metaBits != 0;
+        return uid != 0 || grade > 0 || enchantLevel > 0 || optionCount > 0 || metaBits != 0;
     }
 
     uint32_t packLegacyFlags() const {
@@ -84,7 +84,6 @@ public:
     bool equipBagIndex(int partyIdx, int bagIdx, int classId, const GameDatabase& db, int explicitSlot = -1);
     bool equipItem(int partyIdx, uint16_t itemId, const GameDatabase& db);
     bool unequipSlot(int partyIdx, int slot0to7);
-    void computeGearBonuses(int partyIdx, const GameDatabase& db, int& outDmg, int& outDef, int& outMagDef) const;
     void bindShortcut(int slot0to11, uint8_t kind, uint16_t id);
     void tickCooldowns(float dt);
 

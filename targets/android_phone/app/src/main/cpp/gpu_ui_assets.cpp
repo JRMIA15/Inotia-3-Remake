@@ -1,7 +1,7 @@
 #include "gpu_ui_assets.hpp"
-#include "png_decoder.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace inotia3::android {
 
@@ -25,15 +25,12 @@ GLuint GpuUiAssets::createTex(const std::vector<uint8_t>& rgba, int w, int h, bo
     return tex;
 }
 
-bool GpuUiAssets::init(const std::string& resDir,const native::SpritePack& pack) {
-    auto load = [&](const char* name, Sheet& s) {
-        std::string path = resolveCaseInsensitivePath(resDir, name);
-        decodePngRgba(path, s.w, s.h, s.rgba);
-    };
-    // Pack verified HUD regions + original Attack rune/glow sprites (104px cells, 5x5 = 520x520).
+bool GpuUiAssets::init(const std::string& /*resDir*/,const native::SpritePack& pack) {
+    pack_ = &pack;
+    // Last row holds the bronze sockets and pressed / released attack frames.
     constexpr int kCell = 104;
     constexpr int kCols = 5;
-    constexpr int kRows = 5;
+    constexpr int kRows = 6;
     auto& atlas=ornaments_;
     atlas.w=kCols*kCell;
     atlas.h=kRows*kCell;
@@ -61,15 +58,106 @@ bool GpuUiAssets::init(const std::string& resDir,const native::SpritePack& pack)
     }
     copy(23,pack.ui0Sheet(),{434,104,76,76}); // Original circular Attack rune button
     copy(24,pack.ui0Sheet(),{411,2,99,99});   // Original Attack press glow
-    load("skillicon.png.jpg", skill_);
-    load("Item1.png.jpg", item1_);
-    load("Item2.png.jpg", item2_);
-    return cuts_[0].w || cuts_[2].w || !skill_.rgba.empty() || !item1_.rgba.empty();
+    // Bake small pixel-art bezels once. They share the portrait atlas and nearest sampling.
+    auto bezel=[&](int id,int n,bool lit,bool pressed) {
+        auto& cell=cuts_[id];
+        cell.x=(id%kCols)*kCell;
+        cell.y=(id/kCols)*kCell;
+        cell.w=cell.h=n;
+        const int radius=n/2;
+        auto paint=[&](int x,int y,unsigned rgb) {
+            auto* px=atlas.rgba.data()+4*((cell.y+y)*atlas.w+cell.x+x);
+            px[0]=rgb>>16; px[1]=rgb>>8; px[2]=rgb; px[3]=255;
+        };
+        for(int y=-radius;y<=radius;++y) for(int x=-radius;x<=radius;++x) {
+            const int d=radius-int(std::round(std::sqrt(float(x*x+y*y))));
+            if(d<0) continue;
+            const bool shine=x+y<0;
+            const bool attack=n>32;
+            unsigned c=0x201214;
+            if(d==1) c=shine ? (lit?0xffe598:0xd79c60) : 0x804324;
+            if(d==2) c=shine ? (lit?0xe6a543:0x9d6441) : 0x5a2f1d;
+            if(attack && d==3) c=shine ? 0x935327:0xc88844;
+            if(attack && d==5) c=shine ? 0x694124:0xedb461;
+            if(d>(attack?5:3)) c=attack ? (pressed?0x9a5122:(y<-1?0x6c3922:0x50271b))
+                                         : (lit ? 0x321d19 : 0x211617);
+            if(attack && d==7 && (x+y)%4==0) c=0xb97432;
+            paint(x+radius,y+radius,c);
+        }
+        for(int axis=0;axis<2;++axis) for(int dir : {-1,1}) {
+            const int reach=radius-2;
+            const int u=radius+(axis?0:dir*reach),v=radius+(axis?dir*reach:0);
+            for(int i=-2;i<=2;++i) for(int j=-2;j<=2;++j) {
+                int d=std::abs(i)+std::abs(j);
+                if(d>2) continue;
+                paint(u+i,v+j,d==2?0x442319:d==0?0xffefb9:
+                      (lit?(pressed?0xffbe46:0x3cad99):0xba753b));
+            }
+        }
+    };
+    bezel(25,31,true,false);
+    bezel(26,31,false,false);
+    bezel(27,53,true,false);
+    bezel(28,53,true,true);
+    // Share the attack rim. Keep the map visible inside the thumb track.
+    bezel(29,75,true,false);
+    const auto& track=cuts_[29];
+    for(int y=-37;y<=37;++y) for(int x=-37;x<=37;++x) {
+        const int radius=int(std::round(std::sqrt(float(x*x+y*y))));
+        if(radius>=32) continue;
+        const int u=std::abs(x),v=std::abs(y);
+        const int arrow=u+v;
+        const bool notch=std::min(u,v)<=3 && arrow>=27 && arrow<=28;
+        const unsigned c=notch ? (arrow==28?0xffdf87:0xb56b32)
+                         : radius==30 ? 0x9d6036 : radius<17 ? 0x180f10 : 0x301c17;
+        auto* px=atlas.rgba.data()+4*((track.y+37+y)*atlas.w+track.x+37+x);
+        px[0]=c>>16; px[1]=c>>8; px[2]=c;
+        px[3]=notch || radius==30 ? 255 : 156;
+    }
+    // Two thumb states fit beside the 53px attack buttons in their 104px cells.
+    for(int down=0;down<2;++down) {
+        const auto& socket=cuts_[25];
+        auto& knob=cuts_[30+down];
+        knob=socket;
+        knob.x=cuts_[27+down].x+60;
+        for(int y=0;y<31;++y) for(int x=0;x<31;++x) {
+            auto* dest=atlas.rgba.data()+4*((knob.y+y)*atlas.w+knob.x+x);
+            const int d=std::abs(x-15)+std::abs(y-15);
+            if(d>8) {
+                std::copy_n(atlas.rgba.data()+4*((socket.y+y)*atlas.w+socket.x+x),4,dest);
+                continue;
+            }
+            unsigned c=y<15 ? 0xffde8b : 0xb16730;
+            if(d==6) c=0x113334;
+            if(d<6) c=y<15 ? 0x4ebfa3 : 0x217d6f;
+            if(d<5 && x<15) c=down ? 0xfff7b9 : 0x9eefcb;
+            dest[0]=c>>16; dest[1]=c>>8; dest[2]=c; dest[3]=255;
+        }
+    }
+    skill_.w = pack.skillIcons().width;
+    skill_.h = pack.skillIcons().height;
+    item1_.w = pack.itemIcons1().width;
+    item1_.h = pack.itemIcons1().height;
+    item2_.w = pack.itemIcons2().width;
+    item2_.h = pack.itemIcons2().height;
+    return cuts_[0].w || cuts_[2].w || pack.skillIcons().valid() || pack.itemIcons1().valid();
 }
 
 void GpuUiAssets::uploadToGpu() {
-    for(auto* s:{&skill_,&item1_,&item2_,&ornaments_})
-        if(!s->tex && !s->rgba.empty()) s->tex=createTex(s->rgba,s->w,s->h);
+    if (!ornaments_.tex && !ornaments_.rgba.empty())
+        ornaments_.tex = createTex(ornaments_.rgba, ornaments_.w, ornaments_.h);
+    if (pack_) {
+        auto uploadFromPack = [&](Sheet& s, const native::RgbaImage& img) {
+            if (!s.tex && img.valid()) {
+                s.w = img.width;
+                s.h = img.height;
+                s.tex = createTex(img.rgba, img.width, img.height);
+            }
+        };
+        uploadFromPack(skill_, pack_->skillIcons());
+        uploadFromPack(item1_, pack_->itemIcons1());
+        uploadFromPack(item2_, pack_->itemIcons2());
+    }
 }
 
 void GpuUiAssets::shutdown() {
@@ -88,10 +176,26 @@ void GpuUiAssets::onContextLost() {
 }
 
 bool GpuUiAssets::drawSocket(Gpu2dRenderer& r,bool light,float x,float y,float size,uint8_t alpha) const {
-    const auto& b=cuts_[light?0:1];
+    const auto& b=cuts_[light?25:26];
     if(!ornaments_.tex || !b.w) return false;
     r.drawTextureRegion(ornaments_.tex,ornaments_.w,ornaments_.h,b.x,b.y,b.w,b.h,x,y,size,size,{255,255,255,alpha});
     return true;
+}
+
+void GpuUiAssets::drawStick(Gpu2dRenderer& r,float cx,float cy,float radius,float dx,float dy,
+                            bool down,uint8_t alpha) const {
+    if(!ornaments_.tex) return;
+    const float pitch=2*radius/75;
+    const float step=std::abs(pitch-std::round(pitch))<.15f ? std::round(pitch) : pitch;
+    auto draw=[&](int id,float x,float y) {
+        const auto& b=cuts_[id];
+        const float size=b.w*step;
+        r.drawTextureRegion(ornaments_.tex,ornaments_.w,ornaments_.h,b.x,b.y,b.w,b.h,
+                            std::round(x-size*.5f),std::round(y-size*.5f),size,size,{255,255,255,alpha});
+    };
+    draw(29,cx,cy);
+    const float x=cx+dx*19*step,y=cy+dy*19*step;
+    draw(down?31:30,x,y);
 }
 
 bool GpuUiAssets::drawGear(Gpu2dRenderer& r,float x,float y,float size,uint8_t alpha) const {
@@ -103,7 +207,7 @@ bool GpuUiAssets::drawGear(Gpu2dRenderer& r,float x,float y,float size,uint8_t a
 
 bool GpuUiAssets::drawAttackButton(Gpu2dRenderer& r, float x, float y, float size, bool pressed, uint8_t alpha) const {
     if (!ornaments_.tex) return false;
-    const auto& b = cuts_[23];
+    const auto& b = cuts_[pressed?28:27];
     if (!b.w) return false;
     if (pressed && cuts_[24].w) {
         const auto& g = cuts_[24];
@@ -178,9 +282,14 @@ void GpuUiAssets::prepareMinimap(const MapData& map,int mapId) {
                 size_t idx = static_cast<size_t>(ty * map.width + tx);
                 uint16_t raw = layer0[idx];
                 bool blocked = (raw & 0x8000u) != 0;
-                uint8_t cr = blocked ? 34 : 86;
-                uint8_t cg = blocked ? 28 : 98;
-                uint8_t cb = blocked ? 22 : 70;
+                const auto wall=[&](int x,int y) {
+                    return x<0 || y<0 || x>=map.width || y>=map.height ||
+                        (layer0[size_t(y)*map.width+x]&0x8000u)!=0;
+                };
+                const bool edge=blocked && (!wall(tx-1,ty)||!wall(tx+1,ty)||!wall(tx,ty-1)||!wall(tx,ty+1));
+                uint8_t cr = edge ? 111 : blocked ? 36 : 164;
+                uint8_t cg = edge ? 74 : blocked ? 26 : 137;
+                uint8_t cb = edge ? 43 : blocked ? 21 : 91;
                 rgba[idx * 4u + 0] = cr;
                 rgba[idx * 4u + 1] = cg;
                 rgba[idx * 4u + 2] = cb;

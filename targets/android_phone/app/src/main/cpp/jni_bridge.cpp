@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <exception>
 #include <jni.h>
+#include <mutex>
 #include <string>
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "Inotia3Native", __VA_ARGS__)
@@ -11,6 +12,7 @@ namespace {
 
 inotia3::android::AndroidEngine gEngine;
 JavaVM* gJvm = nullptr;
+std::mutex gBridgeMtx;
 jobject gBridgeObj = nullptr;
 
 jmethodID gMidSoundCreate = nullptr;
@@ -68,26 +70,29 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_inotia3_engine_NativeEngine_nativeInit(JNIEnv* env, jobject thiz,
                                                 jstring hleDir, jstring resDir, jstring saveDir) {
     try {
-        if (gBridgeObj) {
-            env->DeleteGlobalRef(gBridgeObj);
-            gBridgeObj = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(gBridgeMtx);
+            if (gBridgeObj) {
+                env->DeleteGlobalRef(gBridgeObj);
+                gBridgeObj = nullptr;
+            }
+            gBridgeObj = env->NewGlobalRef(thiz);
+            jclass cls = env->GetObjectClass(thiz);
+            gMidSoundCreate = env->GetMethodID(cls, "onSoundCreate", "(ILjava/lang/String;Z)V");
+            gMidSoundPlay = env->GetMethodID(cls, "onSoundPlay", "(II)V");
+            gMidSoundPause = env->GetMethodID(cls, "onSoundPause", "(I)V");
+            gMidSoundResume = env->GetMethodID(cls, "onSoundResume", "(I)V");
+            gMidSoundStop = env->GetMethodID(cls, "onSoundStop", "(I)V");
+            gMidSoundDestroy = env->GetMethodID(cls, "onSoundDestroy", "(I)V");
+            gMidSoundVolume = env->GetMethodID(cls, "onSoundVolume", "(I)V");
+            gMidSoundSetVolume = env->GetMethodID(cls, "onSoundSetVolume", "(II)V");
+            gMidSoundStreamVolume = env->GetMethodID(cls, "onSoundStreamVolume", "(IZ)V");
+            gMidSoundStopAll = env->GetMethodID(cls, "onSoundStopAll", "(Z)V");
+            gMidAmbientPlay = env->GetMethodID(cls, "onAmbientPlay", "(Ljava/lang/String;)V");
+            gMidAmbientStop = env->GetMethodID(cls, "onAmbientStop", "()V");
+            gMidReimport = env->GetMethodID(cls, "onReimportRequested", "()V");
+            clearJniException(env);
         }
-        gBridgeObj = env->NewGlobalRef(thiz);
-        jclass cls = env->GetObjectClass(thiz);
-        gMidSoundCreate = env->GetMethodID(cls, "onSoundCreate", "(ILjava/lang/String;Z)V");
-        gMidSoundPlay = env->GetMethodID(cls, "onSoundPlay", "(II)V");
-        gMidSoundPause = env->GetMethodID(cls, "onSoundPause", "(I)V");
-        gMidSoundResume = env->GetMethodID(cls, "onSoundResume", "(I)V");
-        gMidSoundStop = env->GetMethodID(cls, "onSoundStop", "(I)V");
-        gMidSoundDestroy = env->GetMethodID(cls, "onSoundDestroy", "(I)V");
-        gMidSoundVolume = env->GetMethodID(cls, "onSoundVolume", "(I)V");
-        gMidSoundSetVolume = env->GetMethodID(cls, "onSoundSetVolume", "(II)V");
-        gMidSoundStreamVolume = env->GetMethodID(cls, "onSoundStreamVolume", "(IZ)V");
-        gMidSoundStopAll = env->GetMethodID(cls, "onSoundStopAll", "(Z)V");
-        gMidAmbientPlay = env->GetMethodID(cls, "onAmbientPlay", "(Ljava/lang/String;)V");
-        gMidAmbientStop = env->GetMethodID(cls, "onAmbientStop", "()V");
-        gMidReimport = env->GetMethodID(cls, "onReimportRequested", "()V");
-        clearJniException(env);
 
         inotia3::android::AudioCallbacks cbs;
         cbs.onCreate = [](int id, const std::string& name, bool isStreaming) {
@@ -226,8 +231,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_inotia3_engine_NativeEngine_nativeOnC
     try { gEngine.onContextLost(); } catch (...) {}
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_inotia3_engine_NativeEngine_nativeOnDrawFrame(JNIEnv*, jobject) {
-    try { gEngine.onDrawFrame(); } catch (const std::exception& ex) { LOGE("onDrawFrame: %s", ex.what()); } catch (...) {}
+extern "C" JNIEXPORT jint JNICALL Java_com_inotia3_engine_NativeEngine_nativeOnDrawFrame(JNIEnv*, jobject, jint targetFps, jint savedScale) {
+    try { return gEngine.onDrawFrame(targetFps,savedScale); } catch (const std::exception& ex) { LOGE("onDrawFrame: %s", ex.what()); } catch (...) {}
+    return 0;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -255,6 +261,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_inotia3_engine_NativeEngine_nativeOnR
 
 extern "C" JNIEXPORT void JNICALL Java_com_inotia3_engine_NativeEngine_nativeShutdown(JNIEnv* env, jobject) {
     try { gEngine.shutdown(); } catch (...) {}
+    std::lock_guard<std::mutex> lock(gBridgeMtx);
     if (gBridgeObj) {
         env->DeleteGlobalRef(gBridgeObj);
         gBridgeObj = nullptr;

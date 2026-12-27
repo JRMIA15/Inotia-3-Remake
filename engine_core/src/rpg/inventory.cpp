@@ -108,7 +108,8 @@ bool Inventory::depositToStorage(int bagIdx) {
     if (questSlot(src.itemId)) return false;
     if (src.itemId == 0 || src.count <= 0) return false;
     bool movedAny = false;
-    if (!src.hasCustomRoll()) {
+    const bool stackable = database_ ? database_->isItemStackable(src.itemId) : true;
+    if (stackable && !src.hasCustomRoll()) {
         for (auto& s : storage) {
             if (s.itemId == src.itemId && !s.hasCustomRoll() && s.count < 999) {
                 const int canAdd = std::min(src.count, 999 - s.count);
@@ -285,24 +286,6 @@ bool Inventory::unequipSlot(int partyIdx, int slot0to7) {
     equipped[partyIdx][slot0to7] = 0;
     equippedItems[partyIdx][slot0to7] = ItemStack{};
     return true;
-}
-
-void Inventory::computeGearBonuses(int partyIdx, const GameDatabase& db, int& outDmg, int& outDef, int& outMagDef) const {
-    outDmg = outDef = outMagDef = 0;
-    if (partyIdx < 0 || partyIdx >= 3) return;
-    for (int s = 0; s < kEquipSlots; ++s) {
-        uint16_t id = equipped[partyIdx][s];
-        if (id == 0) continue;
-        const ItemStack& inst = equippedItems[partyIdx][s];
-        const uint8_t grade = (inst.itemId == id && inst.hasCustomRoll()) ? inst.grade : 2u;
-        const uint8_t ench = (inst.itemId == id && inst.hasCustomRoll()) ? inst.enchantLevel : 0u;
-        if (s == 6) {
-            outDmg += db.itemWeaponDamage(id, grade, ench);
-        }
-        int md = 0;
-        outDef += db.itemArmorDefense(id, grade, ench, &md);
-        outMagDef += md;
-    }
 }
 
 void Inventory::bindShortcut(int slot0to11, uint8_t kind, uint16_t id) {

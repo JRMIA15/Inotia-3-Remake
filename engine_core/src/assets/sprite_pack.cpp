@@ -149,7 +149,8 @@ bool RawSpritePack::decodePaletteById(int16_t palId, std::vector<uint16_t>& outP
     return decodePaletteRgb565(base5 + (pid % counts[5]), outPal);
 }
 
-bool RawSpritePack::decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16_t>* externalPal, RgbaImage& out) const {
+bool RawSpritePack::decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16_t>* externalPal, RgbaImage& out,
+                                     bool overrideEmbeddedPal) const {
     std::vector<uint8_t> chunk;
     if (!extractChunk(chunkIdx, chunk) || chunk.size() < 8) return false;
 
@@ -208,7 +209,9 @@ bool RawSpritePack::decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16
                     idx = chunk[bi];
                 }
                 if (idx < numColors) {
-                    uint16_t c = readU16(chunk.data() + palStart + idx * 2u);
+                    uint16_t c = (overrideEmbeddedPal && externalPal && idx < externalPal->size())
+                                     ? (*externalPal)[idx]
+                                     : readU16(chunk.data() + palStart + idx * 2u);
                     rgb565ToRgba(c, &out.rgba[(static_cast<size_t>(y) * w + x) * 4u], useTransKey);
                 }
             }
@@ -273,7 +276,8 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
                                          bool entityFlipH,
                                          int frameDx,
                                          int frameDy,
-                                         bool negateFrameDxOnFlip) const {
+                                         bool negateFrameDxOnFlip,
+                                         bool overrideEmbeddedPal) const {
     if (counts[2] == 0) return false;
     uint32_t chunkIdx = static_cast<uint32_t>(counts[0]) + static_cast<uint32_t>(counts[1]) +
                         (frameIdxOffset % counts[2]);
@@ -342,12 +346,14 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
 
         std::vector<uint16_t> slotPal;
         const std::vector<uint16_t>* usePal = externalPal;
+        bool useOverride = overrideEmbeddedPal;
         if (slotPalId >= 0 && decodePaletteById(slotPalId, slotPal)) {
             usePal = &slotPal;
+            useOverride = true;
         }
 
         RgbaImage part;
-        if (!decodeBitmapRgba(bmpId, usePal, part) || !part.valid()) continue;
+        if (!decodeBitmapRgba(bmpId, usePal, part, useOverride) || !part.valid()) continue;
 
         const bool partFlipH = ((fl & 0x40u) != 0u) ^ entityFlipH;
         const bool partFlipV = (fl & 0x80u) != 0u;
@@ -420,7 +426,12 @@ bool RawSpritePack::decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out
             const float rad = static_cast<float>(angleDeg) * 3.14159265f / 180.0f;
             const float cs = std::cos(rad) / partScale;
             const float sn = std::sin(rad) / partScale;
-            const int rSpan = static_cast<int>(std::ceil(std::max(part.width, part.height) * partScale)) + 4;
+            const int maxXDist = std::max(std::abs(static_cast<int>(part.anchorX)),
+                                          std::abs(part.width - static_cast<int>(part.anchorX)));
+            const int maxYDist = std::max(std::abs(static_cast<int>(part.anchorY)),
+                                          std::abs(part.height - static_cast<int>(part.anchorY)));
+            const int rSpan = static_cast<int>(std::ceil(
+                std::hypot(static_cast<float>(maxXDist), static_cast<float>(maxYDist)) * partScale)) + 2;
             for (int oyPx = -rSpan; oyPx <= rSpan; ++oyPx) {
                 int dy = cy + oyPx;
                 if (dy < 0 || dy >= canvasH) continue;
@@ -449,7 +460,8 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
                                          const CostumeSelection* costume,
                                          bool entityFlipH,
                                          bool isGlobalChunkIdx,
-                                         bool negateFrameDxOnFlip) const {
+                                         bool negateFrameDxOnFlip,
+                                         bool overrideEmbeddedPal) const {
     if (counts[2] == 0) return false;
     const uint32_t base2 = static_cast<uint32_t>(counts[0]) + counts[1];
     const uint32_t base3 = base2 + counts[2];
@@ -460,7 +472,7 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
                 animChunk = animIdxOffset;
             } else if (animIdxOffset >= base2 && animIdxOffset < base3) {
                 return decodeCompositeFrame(animIdxOffset - base2, out, canvasW, canvasH, footX, footY,
-                                            externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip);
+                                            externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip, overrideEmbeddedPal);
             }
         }
         std::vector<uint8_t> chunk;
@@ -477,7 +489,7 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
                 bool effFlipH = entityFlipH ^ ((frameFlags & 0x40u) != 0u);
                 if (compChunkIdx >= base2 && compChunkIdx < base3) {
                     if (decodeCompositeFrame(compChunkIdx - base2, out, canvasW, canvasH, footX, footY,
-                                             externalPal, costume, effFlipH, frameDx, frameDy, negateFrameDxOnFlip)) {
+                                             externalPal, costume, effFlipH, frameDx, frameDy, negateFrameDxOnFlip, overrideEmbeddedPal)) {
                         return true;
                     }
                 }
@@ -486,10 +498,10 @@ bool RawSpritePack::decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepId
     }
     if (isGlobalChunkIdx && animIdxOffset >= base2 && animIdxOffset < base3) {
         return decodeCompositeFrame(animIdxOffset - base2, out, canvasW, canvasH, footX, footY,
-                                    externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip);
+                                    externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip, overrideEmbeddedPal);
     }
     return decodeCompositeFrame(animIdxOffset % counts[2], out, canvasW, canvasH, footX, footY,
-                                externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip);
+                                externalPal, costume, entityFlipH, 0, 0, negateFrameDxOnFlip, overrideEmbeddedPal);
 }
 
 uint32_t RawSpritePack::animationFrameCount(uint32_t animIdxOffset, bool isGlobalChunkIdx) const {
@@ -504,26 +516,6 @@ uint32_t RawSpritePack::animationFrameCount(uint32_t animIdxOffset, bool isGloba
         return static_cast<uint32_t>(chunk[0]);
     }
     return 1u;
-}
-
-bool RawSpritePack::decodeFirstValidBitmap(RgbaImage& out, uint32_t startIdx) const {
-    if (totalCount == 0) return false;
-    uint32_t limit = counts[0] ? counts[0] : totalCount;
-    uint32_t end = std::min<uint32_t>(limit, startIdx + 128u);
-    for (uint32_t i = startIdx; i < end; ++i) {
-        if (decodeBitmapRgba(i, nullptr, out) && out.valid()) return true;
-    }
-    std::vector<uint16_t> fallbackPal;
-    for (uint32_t p = totalCount; p > 0; --p) {
-        if (decodePaletteRgb565(p - 1u, fallbackPal) && fallbackPal.size() >= 16u) break;
-        fallbackPal.clear();
-    }
-    if (!fallbackPal.empty()) {
-        for (uint32_t i = startIdx; i < end; ++i) {
-            if (decodeBitmapRgba(i, &fallbackPal, out) && out.valid()) return true;
-        }
-    }
-    return false;
 }
 
 bool SpritePack::parsePngi(const std::vector<uint8_t>& data, std::vector<PngiRecord>& out) {
@@ -542,6 +534,9 @@ bool SpritePack::parsePngi(const std::vector<uint8_t>& data, std::vector<PngiRec
 
 bool SpritePack::loadAll(const std::string& resDir) {
     loaded_ = false;
+    resDir_ = resDir;
+    portraits_ = {};
+    portraitLoaded_.fill(false);
     bool okTiles = tilePack_.load(resDir + "/i_tile.dat.jpg");
     featurePack_.load(resDir + "/i_mapfeature.dat.jpg");
     charPack_.load(resDir + "/i_character.dat.jpg");
@@ -559,7 +554,6 @@ bool SpritePack::loadAll(const std::string& resDir) {
     loadPngImage(resDir, "Default.png.jpg", titleBg_);
     loadPngImage(resDir, "Title.png.jpg", titleSheet_);
     loadPngImage(resDir, "MainMenu.png.jpg", mainMenuSheet_);
-    loadPngImage(resDir, "Option.png.jpg", optionSheet_);
     loadPngImage(resDir, "UI.png.jpg", ui0_);
     loadPngImage(resDir, "UI1.png.jpg", ui1_);
     // Key out solid opaque white background inside the 8 equip silhouette tiles (394/429, 2/37/72/107, 32x32).
@@ -599,16 +593,6 @@ bool SpritePack::loadAll(const std::string& resDir) {
         parsePngi(focusBytes, worldMapFocus_);
     }
 
-    for (int i = 0; i < 9; ++i) {
-        std::string pngName = "portrait" + std::to_string(i) + ".png.jpg";
-        std::string pngiName = "portrait" + std::to_string(i) + ".pngi.jpg";
-        loadPngImage(resDir, pngName.c_str(), portraits_[i].img);
-        std::vector<uint8_t> pBytes;
-        if (loadAssetFile(resDir + "/" + pngiName, pBytes)) {
-            parsePngi(pBytes, portraits_[i].rects);
-        }
-    }
-
     loaded_ = okTiles && (skillIcons_.valid() || itemIcons1_.valid());
 
     tileGroupOf_.clear();
@@ -642,24 +626,6 @@ uint8_t SpritePack::featureGroup(uint16_t featId) const {
     return (it != featGroupOf_.end()) ? it->second : 0u;
 }
 
-const RawSpritePack* SpritePack::packByName(const std::string& name) const {
-    std::string lower;
-    lower.reserve(name.size());
-    for (char ch : name) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-    if (lower.find("character") != std::string::npos) return &charPack_;
-    if (lower.find("npc") != std::string::npos) return &npcPack_;
-    if (lower.find("monster0") != std::string::npos) return &monsterPacks_[0];
-    if (lower.find("monster1") != std::string::npos) return &monsterPacks_[1];
-    if (lower.find("monster2") != std::string::npos) return &monsterPacks_[2];
-    if (lower.find("monster3") != std::string::npos) return &monsterPacks_[3];
-    if (lower.find("monster4") != std::string::npos) return &monsterPacks_[4];
-    if (lower.find("effect") != std::string::npos) return &effectPack_;
-    if (lower.find("mapfeature") != std::string::npos) return &featurePack_;
-    if (lower.find("tile") != std::string::npos) return &tilePack_;
-    if (lower.find("imgfont") != std::string::npos) return &imgFontPack_;
-    return nullptr;
-}
-
 const RawSpritePack* SpritePack::packById(uint8_t packId) const {
     // 1:1 T36 IMAGEFILEBASE
     switch (packId) {
@@ -686,10 +652,6 @@ bool SpritePack::decodeFeature(uint32_t featureChunkIdx, uint32_t palChunkIdx, R
     std::vector<uint16_t> pal;
     if (!featurePack_.decodePaletteRgb565(palChunkIdx, pal)) return false;
     return featurePack_.decodeBitmapRgba(featureChunkIdx, &pal, out);
-}
-
-bool SpritePack::decodeEffectFrame(uint32_t effectAnimIdx, uint32_t stepIdx, RgbaImage& out) const {
-    return decodeEffectChunk(static_cast<uint16_t>(effectAnimIdx), stepIdx, out, 1);
 }
 
 bool SpritePack::decodeEffectChunk(uint16_t globalChunkIdx, uint32_t stepIdx, RgbaImage& out, uint8_t packId, bool flipH) const {
@@ -736,10 +698,6 @@ bool SpritePack::decodeUiSprite(uint16_t chunkIdx, RgbaImage& out) const {
                                         48, 48, 24, 36, nullptr, false, true);
 }
 
-bool SpritePack::decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const {
-    return decodeCombatDigit(digit0to9, crit ? 1 : 0, out);
-}
-
 bool SpritePack::decodeCombatDigit(int digit0to9, int style0to2, RgbaImage& out) const {
     if (digit0to9 < 0 || digit0to9 > 9) return false;
     // 1:1 IMGFONT_GetCombatNumberSY/BY/SR (@0xaacac/@0xaac98/@0xaacc0): 24B sprite stride
@@ -751,10 +709,23 @@ bool SpritePack::decodeCombatDigit(int digit0to9, int style0to2, RgbaImage& out)
     return imgFontPack_.decodeBitmapRgba(idx, pal.empty() ? nullptr : &pal, out);
 }
 
+void SpritePack::ensurePortraitLoaded(int sheetIdx) const {
+    if (sheetIdx < 0 || sheetIdx >= 9 || portraitLoaded_[static_cast<size_t>(sheetIdx)]) return;
+    portraitLoaded_[static_cast<size_t>(sheetIdx)] = true;
+    const std::string pngName = "portrait" + std::to_string(sheetIdx) + ".png.jpg";
+    const std::string pngiName = "portrait" + std::to_string(sheetIdx) + ".pngi.jpg";
+    loadPngImage(resDir_, pngName.c_str(), portraits_[static_cast<size_t>(sheetIdx)].img);
+    std::vector<uint8_t> pBytes;
+    if (loadAssetFile(resDir_ + "/" + pngiName, pBytes)) {
+        parsePngi(pBytes, portraits_[static_cast<size_t>(sheetIdx)].rects);
+    }
+}
+
 bool SpritePack::getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const {
     if (portraitIdx < 0) return false;
     int cursor = portraitIdx;
     for (int i = 0; i < 9; ++i) {
+        ensurePortraitLoaded(i);
         const auto& atlas = portraits_[i];
         if (!atlas.img.valid() || atlas.rects.empty()) continue;
         if (cursor < static_cast<int>(atlas.rects.size())) {
@@ -769,6 +740,7 @@ bool SpritePack::getPortraitSlice(int portraitIdx, const RgbaImage*& outSheet, P
 
 bool SpritePack::getPortraitPiece(int sheetIdx, int pieceIdx, const RgbaImage*& outSheet, PngiRecord& outRect) const {
     if (sheetIdx < 0 || sheetIdx >= 9) return false;
+    ensurePortraitLoaded(sheetIdx);
     const auto& atlas = portraits_[sheetIdx];
     if (!atlas.img.valid() || pieceIdx < 0 || static_cast<size_t>(pieceIdx) >= atlas.rects.size()) return false;
     outSheet = &atlas.img;

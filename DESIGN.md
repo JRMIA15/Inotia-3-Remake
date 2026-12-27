@@ -1,6 +1,21 @@
-# Inotia 3: Children of Carnia - Design System (DESIGN.md)
+# Inotia 3 design system
 
-## Design Read
+## Android Beta 0.1
+
+The Android client draws the world and menus in native code. The original palette reference below also covers earlier web prototypes. Android uses bitmap labels, sprite atlases and touch hit regions.
+
+- Keep the minimap, MENU and SYS together at the top left. Keep party portraits and HP/MP bars compact at the top right. Dialogue bubbles stay anchored to their speakers.
+- Draw the stick, attack button and skill sockets with pixel edges, bronze highlights and a dark brown fill. Retain the floating movement area independently of the visible knob.
+- Use MENU for paused character and adventure pages. Show the selected member on gear and skill pages. Dim the page behind details, and keep Close clear of text and borders.
+- Use SYS for save slots, control settings and navigation. Keep destructive actions labelled and visually distinct. Browsing a save card must not change the checkpoint destination.
+- Snap world sprites to physical pixels at 4× or 5×. Keep touch targets independent of world zoom. Decorative margins must not change playable terrain, exits or collision.
+- Check compact screens, cutouts and both zoom levels. Verify touch actions against the drawn bounds after scaling.
+
+See [Android setup](targets/android_phone/README.md) and [porting notes](PORTING_NOTES.md) for release behavior and test coverage.
+
+## Historical prototype reference
+
+### Design Read
 Reading this as: Zero-chrome edge-to-edge native PC/Android Action JRPG application with customizable MOBA/Dota click-to-move controls and a Carnia forged-iron/parchment System Menu + RE archive, dial ENERGY 2 / RHYTHM 2 / MOTION 2.
 
 ## Three Dials

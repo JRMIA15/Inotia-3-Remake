@@ -18,13 +18,15 @@ public:
     void renderMinimapBottom(SDL_Renderer* ren, const MapData& map,
                              int mmX, int mmY, int mmScale,
                              int camX, int camY, int viewW, int viewH,
-                             int playerTileX, int playerTileY, bool showPlayer);
+                             int playerTileX, int playerTileY, bool showPlayer,
+                             int mapId = -1);
 
 private:
     SDL_Texture* minimapTex_ = nullptr;
     SDL_Renderer* minimapRen_ = nullptr;
     const MapData* cachedMapPtr_ = nullptr;
     const uint16_t* cachedTilesPtr_ = nullptr;
+    int cachedMapId_ = -1;
     int minimapW_ = 0;
     int minimapH_ = 0;
 };

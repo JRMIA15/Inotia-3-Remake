@@ -1,9 +1,7 @@
 #include "ui_assets.hpp"
 #include "sprite_pack.hpp"
-#include "png_decoder.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <vector>
 
 namespace inotia3 {
@@ -21,50 +19,22 @@ SDL_Texture* createTexFromRgba(SDL_Renderer* ren, int w, int h, const std::vecto
     return tex;
 }
 
-struct DecodedSheet {
-    int w = 0;
-    int h = 0;
-    std::vector<uint8_t> rgba;
-    bool loaded = false;
-};
-
-DecodedSheet loadSheet(const std::string& resDir, const char* filename) {
-    DecodedSheet s;
-    std::string path = resolveCaseInsensitivePath(resDir, filename);
-    s.loaded = decodePngRgba(path, s.w, s.h, s.rgba);
-    if (!s.loaded) {
-        std::cerr << "[UiAssets] Warning: could not decode " << path << "\n";
-    }
-    return s;
-}
-
 } // namespace
 
-bool UiAssets::init(const std::string& resDir, SDL_Renderer* botRen) {
+bool UiAssets::init(SDL_Renderer* botRen) {
     shutdown();
     botRen_ = botRen;
-
-    DecodedSheet skill = loadSheet(resDir, "skillicon.png.jpg");
-    DecodedSheet item1 = loadSheet(resDir, "Item1.png.jpg");
-    DecodedSheet item2 = loadSheet(resDir, "Item2.png.jpg");
-    DecodedSheet wm = loadSheet(resDir, "worldmap.png.jpg");
-
-    if (botRen_) {
-        if (skill.loaded) botSkill_ = createTexFromRgba(botRen_, skill.w, skill.h, skill.rgba);
-        if (item1.loaded) botItem1_ = createTexFromRgba(botRen_, item1.w, item1.h, item1.rgba);
-        if (item2.loaded) botItem2_ = createTexFromRgba(botRen_, item2.w, item2.h, item2.rgba);
-        if (wm.loaded) {
-            botWorldMap_ = createTexFromRgba(botRen_, wm.w, wm.h, wm.rgba);
-            wmW_ = wm.w;
-            wmH_ = wm.h;
-        }
-    }
-
-    return hasSkillIcons() || hasItemIcons();
+    return botRen_ != nullptr;
 }
 
 void UiAssets::cacheGrimoire(const native::SpritePack& pack) {
     if (!botRen_) return;
+    if (!botSkill_ && pack.skillIcons().valid())
+        botSkill_ = createTexFromRgba(botRen_, pack.skillIcons().width, pack.skillIcons().height, pack.skillIcons().rgba);
+    if (!botItem1_ && pack.itemIcons1().valid())
+        botItem1_ = createTexFromRgba(botRen_, pack.itemIcons1().width, pack.itemIcons1().height, pack.itemIcons1().rgba);
+    if (!botItem2_ && pack.itemIcons2().valid())
+        botItem2_ = createTexFromRgba(botRen_, pack.itemIcons2().width, pack.itemIcons2().height, pack.itemIcons2().rgba);
     // Copy only the requested subimages, using the original atlas row pitch.
     auto cache = [&](SDL_Texture*& tex, const native::RgbaImage& image, native::PngiRecord src, Uint8 opacity) {
         if (tex || !image.valid() || !src.w || !src.h ||
@@ -95,8 +65,6 @@ void UiAssets::cacheGrimoire(const native::SpritePack& pack) {
     for (int i=0;i<8;++i)
         add(static_cast<Ornament>(int(Ornament::Empty0)+i),pack.ui1Sheet(),
             {uint16_t(394+35*(i%2)),uint16_t(2+35*(i/2)),32,32},195);
-    add(Ornament::Wood, pack.titleSheet(), wood);
-    add(Ornament::Stone, pack.titleSheet(), stone);
     add(Ornament::Light, pack.ui0Sheet(), light);
     add(Ornament::Dark, pack.ui0Sheet(), dark);
     add(Ornament::Pile, pack.ui1Sheet(), pile);
@@ -106,8 +74,6 @@ void UiAssets::cacheGrimoire(const native::SpritePack& pack) {
     add(Ornament::Signpost,pack.questSheet(),{142,428,39,39});
     add(Ornament::Question,pack.questSheet(),{376,389,12,15});
     add(Ornament::Exclamation,pack.questSheet(),{356,389,10,15});
-    for (int i = 0; i < 4; ++i)
-        add(static_cast<Ornament>(int(Ornament::TL) + i), pack.ui2Sheet(), corners[i], 199);
     for (int i = 0; i < int(busts_.size()); ++i) {
         const native::RgbaImage* sheet = nullptr;
         native::PngiRecord piece{};
@@ -144,8 +110,6 @@ void UiAssets::shutdown() {
     destroyTex(botSkill_);
     destroyTex(botItem1_);
     destroyTex(botItem2_);
-    destroyTex(botWorldMap_);
-    wmW_ = wmH_ = 0;
     botRen_ = nullptr;
 }
 
@@ -198,12 +162,6 @@ bool UiAssets::drawMiniPortrait(SDL_Renderer* ren, int portraitIdx, bool activeC
     int baseX = activeColor ? 323 : 405;
     SDL_Rect src{baseX + col * 41, 2 + row * 46, 40, 45};
     return copyWithTint(ren, botSkill_, src, dst, false);
-}
-
-bool UiAssets::drawWorldMap(SDL_Renderer* ren, const SDL_Rect& dst) const {
-    if (!ren || !botWorldMap_ || wmW_ <= 0 || wmH_ <= 0) return false;
-    SDL_Rect src{0, 0, wmW_, wmH_};
-    return copyWithTint(ren, botWorldMap_, src, dst, false);
 }
 
 } // namespace inotia3

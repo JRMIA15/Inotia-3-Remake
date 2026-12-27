@@ -309,6 +309,28 @@ bool EventVm::checkAndTriggerEvents(const GameDatabase& db, const EventTriggerCo
     return false;
 }
 
+// Completed events are an unordered set. Only infer a missing actor when the
+// recorded party commands are unambiguous, without replaying any story effects.
+uint16_t EventVm::soleJoinedActor(const GameDatabase& db) const {
+    const auto* info = db.table(TableId::EVTINFOBASE);
+    const auto* cmds = db.table(TableId::EVENTDATABASE);
+    if (!info || info->rowSize < 8 || !cmds || cmds->rowSize < 10) return 0;
+    std::unordered_set<uint16_t> joined, departed;
+    for (uint16_t event : completedEvents) {
+        if (event >= info->rowCount) continue;
+        const auto* row = info->data.data() + event * info->rowSize;
+        const uint32_t first = readU16LE(row + 3), end = first + readU16LE(row + 5);
+        if (end > cmds->rowCount) return 0;
+        for (uint32_t j = first; j < end; ++j) {
+            const auto* op = cmds->data.data() + j * cmds->rowSize;
+            if (op[0] == 18) joined.insert(readU16LE(op + 2));
+            if (op[0] == 32) departed.insert(readU16LE(op + 2));
+        }
+    }
+    for (auto id : departed) joined.erase(id);
+    return joined.size() == 1 ? *joined.begin() : 0;
+}
+
 // Existing saves retain completed event IDs, but not map visibility overrides.
 // In the shipped scripts the hide/reveal pairs are ordered by event ID.
 // Rebuild only these two commands, never replay dialogue, rewards or warps.
@@ -332,6 +354,47 @@ void EventVm::restoreActorVisibility(const GameDatabase& db, std::unordered_set<
             else hidden.erase(key);
         }
     }
+}
+
+bool EventVm::hasMatchingNpcEvent(const GameDatabase& db, int mapId, uint16_t npcId, const EventCallbacks& cb) const {
+    const GameTable* tEvt = db.table(TableId::EVTINFOBASE);
+    const GameTable* tCond = db.table(TableId::EVTCONDBASE);
+    if (!tEvt || !tCond || tEvt->rowSize < 8 || tCond->rowSize < 6) return false;
+    for (uint32_t evId = 0; evId < tEvt->rowCount; ++evId) {
+        if (completedEvents.count(static_cast<uint16_t>(evId)) > 0) continue;
+        const uint8_t* er = tEvt->data.data() + static_cast<size_t>(evId) * tEvt->rowSize;
+        const uint16_t condId = readU16LE(er);
+        const uint8_t condCnt = er[2];
+        const uint16_t cmdCnt = readU16LE(er + 5);
+        if (condCnt == 0 || cmdCnt == 0) continue;
+        bool matched = true;
+        bool matchedNpc = false;
+        for (uint8_t k = 0; k < condCnt; ++k) {
+            const uint32_t ci = static_cast<uint32_t>(condId) + k;
+            if (ci >= tCond->rowCount) { matched = false; break; }
+            const uint8_t* cr = tCond->data.data() + static_cast<size_t>(ci) * tCond->rowSize;
+            const uint8_t type = cr[0];
+            const uint8_t sub = cr[1];
+            const uint32_t param32 = readU32LE(cr + 2);
+            if (type == 0) {
+                if (static_cast<int>(sub) != mapId) { matched = false; break; }
+            } else if (type == 1) {
+                const uint8_t evState = (completedEvents.count(static_cast<uint16_t>(param32)) > 0) ? 1 : 0;
+                if (evState != sub) { matched = false; break; }
+            } else if (type == 2) {
+                const uint8_t qs = cb.getQuestState ? cb.getQuestState(static_cast<uint16_t>(param32)) : 0;
+                if (((sub >> qs) & 1u) == 0u) { matched = false; break; }
+            } else if (type == 3) {
+                if (sub != 2 || param32 != static_cast<uint32_t>(npcId)) { matched = false; break; }
+                matchedNpc = true;
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if (matched && matchedNpc) return true;
+    }
+    return false;
 }
 
 void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, bool skipDialogs) {
@@ -383,12 +446,12 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             activeSpeakerType = opHi;
             activeSpeakerId = a;
             activeDialogEmotion = static_cast<int>(param32 & 0x03u);
-            const bool lasiel = opHi == 0 && cb.isPrologueActive && cb.isPrologueActive();
-            if (lasiel) {
+            const uint16_t swappedRef = (opHi == 0 && cb.getMainPlayerRefId) ? cb.getMainPlayerRefId() : 0u;
+            if (swappedRef != 0u) {
                 activeSpeakerType = 2;
-                activeSpeakerId = 283;
+                activeSpeakerId = swappedRef;
             }
-            if (opHi == 0 && !lasiel) {
+            if (opHi == 0 && swappedRef == 0u) {
                 activeSpeakerId = 0;
                 speaker = cb.getHeroName ? cb.getHeroName() : "Lucio";
                 activePortraitIdx = db.portraitIconForChar(0, 0);
@@ -403,6 +466,9 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             } else {
                 speaker.clear();
                 activePortraitIdx = -1;
+            }
+            if (cb.isActorNameHidden && cb.isActorNameHidden(activeSpeakerType, activeSpeakerId)) {
+                speaker = "???";
             }
             queueDialogPages(eventText(db, cb, seq), std::clamp((cb.dialogWidth - 68) / 6, 16, 42), 4);
             if (!pendingPages_.empty()) {
@@ -419,16 +485,20 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                     return;
                 }
             }
-        } else if ((op == 6 || op == 8) && !skipDialogs && cb.onPanCamera) {
+        } else if (op == 6 && !skipDialogs && cb.onPanCamera && cb.onPanCamera(tx, ty, false, a)) {
             // EVTSYSTEM_Process 0x8836e dispatches MAP_MoveFocus for 6/8.
-            if (cb.onPanCamera(op == 6 ? tx : opHi, ty, op == 8, a)) {
+            waitingForMove = true;
+            return;
+        } else if (op == 8) {
+            if (!skipDialogs && cb.onPanCamera && cb.onPanCamera(opHi, ty, true, a)) {
                 waitingForMove = true;
                 return;
             }
-        } else if (op == 4 || op == 7 || op == 8) {
+            if (cb.onFocusActor) cb.onFocusActor(opHi, a);
+        } else if (op == 4 || op == 7) {
             if (cb.onFocusActor) cb.onFocusActor(opHi, a);
         } else if (op == 5 || op == 6 || op == 73) {
-            if (cb.onSetCameraTile && param32 > 0) cb.onSetCameraTile(tx, ty);
+            if (cb.onSetCameraTile) cb.onSetCameraTile(tx, ty);
         } else if (op == 9) {
             if (cb.onSetQuestState) cb.onSetQuestState(a, opHi);
             else if (cb.onQuestOp) cb.onQuestOp(a, opHi >= 2);
@@ -448,8 +518,10 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                     } else if (next[0] != 55 && next[0] != 54) break;
                 }
             }
-        } else if (op == 11 || op == 12 || op == 13 || op == 46) {
-            if (cb.onFade) cb.onFade(op == 11 || op == 13 || op == 46);
+        } else if (op == 11 || op == 12 || op == 13) {
+            if (cb.onFade) cb.onFade(op == 11 || op == 13);
+        } else if (op == 46) {
+            if (!skipDialogs && cb.onScreenFlash) cb.onScreenFlash(param32);
         } else if (op == 14) {
             if (!skipDialogs && param32 > 0 && cb.onWaitFrames) {
                 cb.onWaitFrames(static_cast<int>(param32));
@@ -460,12 +532,12 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
         } else if (op == 15) {
             if (cb.onShowTip && tTip && param32 < tTip->rowCount && tTip->rowSize >= 2) {
                 uint16_t tid = readU16LE(tTip->data.data() + static_cast<size_t>(param32) * tTip->rowSize);
-                std::string tip = db.textString(tid);
+                std::string tip = GameDatabase::cleanGameText(eventText(db, cb, tid));
                 if (!tip.empty()) cb.onShowTip(tip);
             }
         } else if (op == 16) {
             if (cb.onShowTip) {
-                std::string msg = db.textString(seq);
+                std::string msg = GameDatabase::cleanGameText(eventText(db, cb, seq));
                 if (!msg.empty()) cb.onShowTip(msg);
             }
         } else if (op == 17) {
@@ -477,7 +549,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             else if (cb.onPartyOp) cb.onPartyOp(a, true);
         } else if (op == 21) {
             if (cb.onAddEffect) cb.onAddEffect(opHi, a, static_cast<uint16_t>(param32));
-        } else if (op == 23 || op == 28) {
+        } else if (op == 23) {
             if (cb.onActorAction) cb.onActorAction(opHi, a, static_cast<uint8_t>(param32 & 0xffu));
         } else if (op == 24 || op == 37 || op == 40) {
             if (cb.onDespawnActor) cb.onDespawnActor(opHi, a);
@@ -559,7 +631,8 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
         } else if (op == 55) {
             if (cb.onPrologueBlock) cb.onPrologueBlock(false);
         } else if (op == 56) {
-            if (cb.onActorHeal) cb.onActorHeal(opHi, a, static_cast<int>(param32));
+            // 1:1 EVTSYSTEM_Process @0x889e6: CHAR_AddLife(target, -param32)
+            if (cb.onActorHeal) cb.onActorHeal(opHi, a, -static_cast<int>(param32));
         } else if (op == 57) {
             if (cb.onActorEquip) cb.onActorEquip(opHi, a, static_cast<uint16_t>(param32), true);
         } else if (op == 58) {
@@ -577,20 +650,26 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             if (cb.onActorSetLevel) cb.onActorSetLevel(opHi, a, static_cast<int>(param32));
         } else if (op == 68) {
             if (cb.onRemoveItemOrGold) cb.onRemoveItemOrGold(a, static_cast<int>(param32));
-        } else if (op == 19) {
-            if (cb.onGoldOp) cb.onGoldOp(static_cast<int>(param32));
         } else if (op == 22) {
-            if (cb.onPlaySfx) cb.onPlaySfx(a);
+            // 1:1 EVTSYSTEM_Process @0x88714: CHAR_RemoveEffect
+            if (cb.onRemoveEffect) cb.onRemoveEffect(opHi, a);
         } else if (op == 47) {
-            if (cb.onFade) cb.onFade(false);
+            // 1:1 EVTSYSTEM_Process @0x88962: ITEMSYSTEM_CreateItem + MAPITEMSYSTEM_Add
+            if (cb.onSpawnMapItem) cb.onSpawnMapItem(a, tx, ty);
         } else if (op == 53) {
-            flags.insert(a);
+            // 1:1 EVTSYSTEM_Process @0x88948: set char->faction (+0x211)
+            if (cb.onSetActorFaction) cb.onSetActorFaction(opHi, a, static_cast<uint8_t>(param32 & 0xffu));
         } else if (op == 63 || op == 64) {
-            if (cb.onPartyFullHeal) cb.onPartyFullHeal();
-        } else if (op == 70 || op == 71) {
-            if (cb.onWeatherOp) cb.onWeatherOp(op == 70 ? static_cast<int>(a) : 0);
-        } else if (op == 20 || op == 29 || op == 59 || op == 60 || op == 74 || op == 75) {
-            // Explicitly accounted safe no-op / legacy mobile-only opcodes
+            // 1:1 EVTSYSTEM_Process @0x88b40/@0x88b4a: NAMEHIDESYSTEM_Add / RemoveSlot
+            if (cb.onSetActorNameHidden) cb.onSetActorNameHidden(opHi, a, op == 63);
+        } else if (op == 70) {
+            // 1:1 EVTSYSTEM_Process @0x88ba4: CHARSYSTEM_ProduceRandomBoss
+            if (cb.onSpawnRandomBoss) cb.onSpawnRandomBoss(tx, ty);
+        } else if (op == 75) {
+            // 1:1 EVTSYSTEM_Process @0x88d52: clear-game flag + save prompt (popup UI UNVERIFIED)
+            if (cb.onGameClear) cb.onGameClear();
+        } else if (op == 19 || op == 20 || op == 28 || op == 29 || op == 59 || op == 60 || op == 71 || op == 74) {
+            // 1:1 no-ops (19/20/28) or UNVERIFIED ending portrait overlay (71) / legacy mobile-only opcodes
         }
     }
 

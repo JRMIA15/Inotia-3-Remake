@@ -277,7 +277,7 @@ void drawCursorOverlayXrgb(uint8_t* dstBase, uint32_t pitch, int dstW, int dstH,
     } else if (rx + rw <= clipX1 - 7 * sx) {
         const int px = rx + rw + 5 * sx;
         fillRect(px - sx - 1, py - 4 * sy, 2 * sx + 2, 8 * sy + 2, kOut);
-        fillRect(px - 4 * sx - 1, py - 2 * sy, 2 * sx + 1, 4 * sy + 2, kOut);
+        fillRect(px - 2 * sx - 1, py - 2 * sy, 2 * sx + 1, 4 * sy + 2, kOut);
         fillRect(px, py - 3 * sy, sx, 6 * sy, kHi);
         fillRect(px - sx, py - 2 * sy, sx, 4 * sy, kHi);
         fillRect(px - 2 * sx, py - sy, sx, 2 * sy, kHi);
@@ -1262,6 +1262,7 @@ void DualScreen::presentTop(const uint8_t* directTopRgba,
         drainDrmFlipEvents(0);
         DrmPanel& p = swapped_ ? botPanel_ : topPanel_;
         waitPanelFlip(p, 20);
+        if (p.flipPending) return;
         flushPanelToDrm(p, nullptr, directTopRgba, swapped_ ? 2u : 1u, cursorOverlay);
         return;
     }
@@ -1289,6 +1290,7 @@ void DualScreen::presentBottom(bool waitIfBusy) {
         if (p.flipPending) {
             if (!waitIfBusy) return;
             waitPanelFlip(p, 24);
+            if (p.flipPending) return;
         }
         flushPanelToDrm(p, botSurf_, nullptr, swapped_ ? 1u : 2u, nullptr);
         return;

@@ -77,7 +77,7 @@ struct Entity {
     int hp = 100;
     int mp = 50;
     BaseStats baseStats{};
-    BaseStats bonusStats{};
+    BaseStats bonusStats{0, 0, 0, 0, 0, 0};
     ComputedStats stats{};
     std::array<int32_t, kNumCharAttrs> attrs{};
 
@@ -111,6 +111,8 @@ struct Entity {
     uint8_t actorActionOverride = 0;
     float actorActionTimer = 0.0f;
     int8_t persistentActionPose = -1; // 4=Dead, 5=Knee (persists until changed by op=23 act=0 or movement)
+    // Presentation only. The combat system can retire the target immediately.
+    float defeatedAt = -1.0f;
     float respawnTimerSec = -1.0f;
     bool canAutoRespawn = false;
     float stuckTimer = 0.0f;
@@ -129,6 +131,13 @@ struct Entity {
     bool isBoss = false;
     bool eventCombatant = false;
     bool alive = true;
+    // 1:1 CHAR+0x211 (CHAR_IsHostile @0x79d98): 0=Ally/Friendly, 1=Hostile, 2=Neutral
+    uint8_t faction = 1;
+    bool isHostileTo(const Entity& other) const {
+        if (other.faction == 0u) return faction == 1u;
+        if (other.faction == 1u) return faction == 0u;
+        return false;
+    }
     uint32_t targetId = 0;
     std::vector<ActiveBuff> buffs;
     static constexpr size_t kMaxCharStates = 22;

@@ -80,20 +80,23 @@ void InputRgds::openEvdevTouchscreen() {
         return false;
     };
 
+    std::string botPath;
+    std::string topPath;
     if (const char* envTouch = std::getenv("BANANA_TOUCH")) {
-        tryOpen(envTouch, evBot_, false);
+        if (tryOpen(envTouch, evBot_, false)) botPath = envTouch;
     }
     if (const char* envTop = std::getenv("BANANA_TOP_TOUCH")) {
-        tryOpen(envTop, evTop_, true);
+        if (botPath != envTop && tryOpen(envTop, evTop_, true)) topPath = envTop;
     }
 
     for (int i = 0; i < 16 && (evBot_.fd < 0 || evTop_.fd < 0); ++i) {
         std::string path = "/dev/input/event" + std::to_string(i);
+        if (path == botPath || path == topPath) continue;
         if (evBot_.fd < 0) {
-            if (tryOpen(path.c_str(), evBot_, false)) continue;
+            if (tryOpen(path.c_str(), evBot_, false)) { botPath = path; continue; }
         }
         if (evTop_.fd < 0) {
-            tryOpen(path.c_str(), evTop_, true);
+            if (tryOpen(path.c_str(), evTop_, true)) { topPath = path; }
         }
     }
     if (evBot_.fd < 0 && evTop_.fd < 0) {
@@ -181,6 +184,9 @@ void InputRgds::pollEvdevTouch(InputState& state) {
     pollEvdevDev(evBot_, state);
     if (!state.touchDown && !state.touchJustPressed && !state.touchJustReleased) {
         pollEvdevDev(evTop_, state);
+    } else {
+        InputState drain{};
+        pollEvdevDev(evTop_, drain);
     }
 }
 #endif

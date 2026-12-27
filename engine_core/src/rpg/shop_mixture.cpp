@@ -4,7 +4,8 @@
 
 namespace inotia3::native {
 
-bool ShopSession::open(uint16_t npcId, bool isStallNpc, const GameDatabase& db) {
+bool ShopSession::open(uint16_t npcId, bool isStallNpc, const GameDatabase& db,
+                       int heroLevel, int mapLevel, uint32_t* rngSeed) {
     catalogCount_ = 0;
     npcId_ = npcId;
     isStall_ = isStallNpc;
@@ -13,7 +14,7 @@ bool ShopSession::open(uint16_t npcId, bool isStallNpc, const GameDatabase& db) 
     cursor_ = 0;
     statusMsg_.clear();
 
-    const std::vector<uint16_t> items = db.dealItemsForNpc(npcId);
+    const std::vector<uint16_t> items = db.dealItemsForNpc(npcId, heroLevel, mapLevel, rngSeed);
     for (uint16_t itemId : items) {
         if (catalogCount_ >= kMaxSaleSlots) break;
         const int price = db.itemBuyPrice(itemId, isStallNpc);
@@ -85,8 +86,9 @@ bool ShopSession::sellBagIndex(int bagIdx, Inventory& inv, const GameDatabase& d
         statusMsg_ = "Cannot sell quest/bound item";
         return false;
     }
-    const int sellPrice = db.itemSellPrice(st.itemId, st.optionCount, st.enchantLevel);
-    if (!inv.removeItem(st.itemId, 1)) {
+    const uint8_t effGrade = st.hasCustomRoll() ? st.grade : 2u;
+    const int sellPrice = db.itemSellPrice(st.itemId, st.optionCount, st.enchantLevel, effGrade);
+    if (!inv.removeBagIndex(bagIdx, 1)) {
         statusMsg_ = "Item unavailable";
         return false;
     }
@@ -182,7 +184,7 @@ bool MixtureSession::canCraft(int recipeIdx, const Inventory& inv, const GameDat
         return false;
     }
     const MixtureRecipeInfo rec = db.mixtureRecipe(recipes_[static_cast<size_t>(recipeIdx)]);
-    if (rec.resultItemId == 0) {
+    if (rec.resultItemId == 0 || GameDatabase::isBackpackItem(rec.resultItemId)) {
         if (outReason) *outReason = "Invalid result";
         return false;
     }
@@ -211,17 +213,43 @@ bool MixtureSession::canCraft(int recipeIdx, const Inventory& inv, const GameDat
         }
     }
 
-    Inventory after = inv;
+    int rem[5]{};
     for (int k = 0; k < reqCount; ++k) {
         const int have = inv.itemCount(reqs[k].itemId);
         if (have < reqs[k].needed) {
             if (outReason) *outReason = "Missing " + db.itemName(reqs[k].itemId);
             return false;
         }
-        after.removeItem(reqs[k].itemId, reqs[k].needed);
+        rem[k] = reqs[k].needed;
     }
 
-    const bool hasRoom = after.addItem(rec.resultItemId, 1, &db);
+    // Zero-allocation room check after consuming ingredients
+    int freedNormal = 0;
+    int freedQuest = 0;
+    bool existingPartialResultStack = false;
+    const bool resStackable = db.isItemStackable(rec.resultItemId);
+    for (const auto& s : inv.bag) {
+        int take = 0;
+        for (int k = 0; k < reqCount; ++k) {
+            if (s.itemId == reqs[k].itemId && rem[k] > 0) {
+                take = std::min(rem[k], s.count);
+                rem[k] -= take;
+                break;
+            }
+        }
+        const int left = s.count - take;
+        if (left <= 0) {
+            if (db.isQuestItem(s.itemId)) ++freedQuest;
+            else ++freedNormal;
+        } else if (resStackable && s.itemId == rec.resultItemId && !s.hasCustomRoll() &&
+                   left < Inventory::kMaxStackSize) {
+            existingPartialResultStack = true;
+        }
+    }
+    const bool resQuest = db.isQuestItem(rec.resultItemId);
+    const int usedAfter = inv.usedSlots(resQuest) - (resQuest ? freedQuest : freedNormal);
+    const int capSlots = resQuest ? Inventory::kQuestSlots : Inventory::kNormalSlots;
+    const bool hasRoom = (usedAfter < capSlots) || existingPartialResultStack;
     if (!hasRoom) {
         if (outReason) *outReason = "Bag is full";
         return false;

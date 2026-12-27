@@ -331,6 +331,17 @@ void rebuildCharAttrs(Entity& e,
             default: break;
         }
     };
+    auto applyPrimaryStatOp = [&](int8_t statId, uint8_t op, int32_t val) {
+        switch (statId) {
+            case 0: effStr = utilCalculate(op, effStr, val); break;
+            case 1: effDex = utilCalculate(op, effDex, val); break;
+            case 2: effVit = utilCalculate(op, effVit, val); break;
+            case 3: effInt = utilCalculate(op, effInt, val); break;
+            case 4: effMen = utilCalculate(op, effMen, val); break;
+            case 5: effLuk = utilCalculate(op, effLuk, val); break;
+            default: break;
+        }
+    };
 
     // Pass 1: primary stat bonuses from equipped static & rolled options + BUFFUNITBASE type==1
     if (equipIds) {
@@ -363,7 +374,8 @@ void rebuildCharAttrs(Entity& e,
                 if (bUnits[static_cast<size_t>(k)].type != 1u) continue;
                 const std::string& expr = db.engineTextString(bUnits[static_cast<size_t>(k)].exprTid);
                 const int32_t val = expr.empty() ? 0 : evalInotiaFormula(expr, std::max<int>(1, b.skillLevel));
-                addPrimaryStat(static_cast<int8_t>(bUnits[static_cast<size_t>(k)].attrOrState), val);
+                applyPrimaryStatOp(static_cast<int8_t>(bUnits[static_cast<size_t>(k)].attrOrState),
+                                   bUnits[static_cast<size_t>(k)].op, val);
             }
         }
     }

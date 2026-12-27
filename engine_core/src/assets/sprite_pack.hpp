@@ -77,7 +77,8 @@ struct RawSpritePack {
     bool decodePaletteRgb565(uint32_t chunkIdx, std::vector<uint16_t>& outPal) const;
     bool decodePackPalette(uint32_t palOffset, std::vector<uint16_t>& outPal) const;
     bool decodePaletteById(int16_t palId, std::vector<uint16_t>& outPal) const;
-    bool decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16_t>* externalPal, RgbaImage& out) const;
+    bool decodeBitmapRgba(uint32_t chunkIdx, const std::vector<uint16_t>* externalPal, RgbaImage& out,
+                          bool overrideEmbeddedPal = false) const;
     bool decodeCompositeFrame(uint32_t frameIdxOffset, RgbaImage& out,
                               int canvasW = 48, int canvasH = 56,
                               int footX = 24, int footY = 48,
@@ -86,7 +87,8 @@ struct RawSpritePack {
                               bool entityFlipH = false,
                               int frameDx = 0,
                               int frameDy = 0,
-                              bool negateFrameDxOnFlip = false) const;
+                              bool negateFrameDxOnFlip = false,
+                              bool overrideEmbeddedPal = false) const;
     bool decodeAnimationFrame(uint32_t animIdxOffset, uint32_t stepIdx, RgbaImage& out,
                               const std::vector<uint16_t>* externalPal = nullptr,
                               int canvasW = 56, int canvasH = 64,
@@ -94,9 +96,9 @@ struct RawSpritePack {
                               const CostumeSelection* costume = nullptr,
                               bool entityFlipH = false,
                               bool isGlobalChunkIdx = false,
-                              bool negateFrameDxOnFlip = false) const;
+                              bool negateFrameDxOnFlip = false,
+                              bool overrideEmbeddedPal = false) const;
     uint32_t animationFrameCount(uint32_t animIdxOffset, bool isGlobalChunkIdx = false) const;
-    bool decodeFirstValidBitmap(RgbaImage& out, uint32_t startIdx = 0) const;
 };
 
 /// Cleanroom loader for original Inotia 3 sprite/tile packs and UI PNG sheets.
@@ -115,13 +117,11 @@ public:
     const RawSpritePack& monsterPack(int idx) const {
         return monsterPacks_[(idx >= 0 && idx < 5) ? idx : 0];
     }
-    const RawSpritePack* packByName(const std::string& name) const;
     const RawSpritePack* packById(uint8_t packId) const;
 
     const RgbaImage& titleBg() const { return titleBg_; }
     const RgbaImage& titleSheet() const { return titleSheet_; }
     const RgbaImage& mainMenuSheet() const { return mainMenuSheet_; }
-    const RgbaImage& optionSheet() const { return optionSheet_; }
     const RgbaImage& shadowSprite() const { return shadowSprite_; }
     const RgbaImage& ui0Sheet() const { return ui0_; }
     const RgbaImage& ui1Sheet() const { return ui1_; }
@@ -164,12 +164,10 @@ public:
     /// Decodes a 16x16 tile RGBA using a palette chunk index from MAPCOLORBASE.
     bool decodeTile(uint32_t tileChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
     bool decodeFeature(uint32_t featureChunkIdx, uint32_t palChunkIdx, RgbaImage& out) const;
-    bool decodeEffectFrame(uint32_t effectAnimIdx, uint32_t stepIdx, RgbaImage& out) const;
     bool decodeEffectChunk(uint16_t globalChunkIdx, uint32_t stepIdx, RgbaImage& out, uint8_t packId = 1, bool flipH = false) const;
     uint32_t effectFrameCount(uint16_t globalChunkIdx, uint8_t packId = 1) const;
     bool decodeUiSprite(uint16_t chunkIdx, RgbaImage& out) const;
     static int infoStateSpriteId(uint8_t infoState);
-    bool decodeImgFontDigit(int digit0to9, bool crit, RgbaImage& out) const;
     /// 1:1 IMGFONT_GetCombatNumberSY/BY/SR (@0xaacac/@0xaac98/@0xaacc0, 24B Sprite stride):
     /// style 0 = Small Yellow (104..113), style 1 = Big Yellow Crit (84..93), style 2 = Small Red Party Hit (94..103).
     bool decodeCombatDigit(int digit0to9, int style0to2, RgbaImage& out) const;
@@ -191,10 +189,10 @@ private:
     RawSpritePack uiPack_;
     RawSpritePack monsterPacks_[5];
 
+    std::string resDir_;
     RgbaImage titleBg_;
     RgbaImage titleSheet_;
     RgbaImage mainMenuSheet_;
-    RgbaImage optionSheet_;
     RgbaImage shadowSprite_;
     RgbaImage ui0_;
     RgbaImage ui1_;
@@ -207,7 +205,9 @@ private:
     RgbaImage itemIcons2_;
     RgbaImage worldMap_;
     RgbaImage worldMapFocusSheet_;
-    std::array<PortraitAtlas, 9> portraits_{};
+    mutable std::array<PortraitAtlas, 9> portraits_{};
+    mutable std::array<bool, 9> portraitLoaded_{};
+    void ensurePortraitLoaded(int sheetIdx) const;
     std::vector<PngiRecord> worldMapFocus_;
     std::unordered_map<uint16_t, uint8_t> tileGroupOf_;
     std::unordered_map<uint16_t, uint8_t> featGroupOf_;

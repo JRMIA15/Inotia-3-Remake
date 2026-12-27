@@ -144,7 +144,7 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
             }
             const uint32_t* srcRow32 = reinterpret_cast<const uint32_t*>(&t.rgba[static_cast<size_t>(sy) * t.w * 4u]);
             int32_t uFixed = uStart;
-            if (du == 32768 && uStart >= 0 && (uStart + (x1 - x0) * du) < (t.w << 16)) {
+            if (du == 32768 && (uStart & 0xFFFF) == 0 && uStart >= 0 && (uStart + (x1 - x0) * du) < (t.w << 16)) {
                 // Exact 2x horizontal zoom fast loop
                 int x = x0;
                 for (; x + 1 < x1; x += 2, uFixed += 65536) {
@@ -199,16 +199,18 @@ void RgdsRender2D::drawTexture(native::TextureHandle tex, const native::Rect& sr
         return;
     }
 
+    const int minSx = std::clamp(static_cast<int>(std::floor(src.x)), 0, t.w - 1);
+    const int maxSx = std::clamp(static_cast<int>(std::ceil(src.x + src.w)) - 1, minSx, t.w - 1);
     const int32_t uStep = flipH ? -du : du;
     const int32_t uStartBase = flipH
-        ? (static_cast<int32_t>(std::lround((src.x + src.w - 1.0f) * 65536.0f)) - (x0 - dstX) * du)
+        ? (static_cast<int32_t>(std::lround((src.x + src.w) * 65536.0f)) - du - (x0 - dstX) * du)
         : (srcXFixed + (x0 - dstX) * du);
     for (int y = y0; y < y1; ++y, vFixed += dv) {
         const int sy = std::clamp(vFixed >> 16, 0, t.h - 1);
         const uint8_t* srcRow = &t.rgba[static_cast<size_t>(sy) * t.w * 4u];
         int32_t uFixed = uStartBase;
         for (int x = x0; x < x1; ++x, uFixed += uStep) {
-            const int sx = std::clamp(uFixed >> 16, 0, t.w - 1);
+            const int sx = std::clamp(uFixed >> 16, minSx, maxSx);
             const uint8_t* sp = srcRow + static_cast<size_t>(sx) * 4u;
             if (sp[3] == 0) continue;
             uint8_t r = whiteTint ? sp[0] : static_cast<uint8_t>((sp[0] * tint.r) / 255u);
@@ -337,7 +339,6 @@ void RgdsRender2D::drawText(float x, float y, int scale, const std::string& text
 }
 
 void RgdsRender2D::setClip(const native::Rect& clip) {
-    hasClip_ = true;
     clipX0_ = std::max(0, static_cast<int>(clip.x));
     clipY0_ = std::max(0, static_cast<int>(clip.y));
     clipX1_ = std::min(w_, static_cast<int>(clip.x + clip.w));
@@ -345,7 +346,6 @@ void RgdsRender2D::setClip(const native::Rect& clip) {
 }
 
 void RgdsRender2D::clearClip() {
-    hasClip_ = false;
     clipX0_ = 0; clipY0_ = 0; clipX1_ = w_; clipY1_ = h_;
 }
 

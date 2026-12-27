@@ -18,6 +18,9 @@ class AndroidAudioEngine(private val resDir: File) {
         var player: MediaPlayer? = null
     )
 
+    private val lock = Any()
+    private val pausedByLifecycle = HashSet<Int>()
+    private var ambientPausedByLifecycle = false
     private val slots = ConcurrentHashMap<Int, Slot>()
     private val fileIndex = HashMap<String, File>()
     private val loadedSamples = ConcurrentHashMap<Int, Boolean>()
@@ -44,14 +47,16 @@ class AndroidAudioEngine(private val resDir: File) {
         }
         soundPool.setOnLoadCompleteListener { _, sampleId, status ->
             if (status == 0) {
-                loadedSamples[sampleId] = true
-                val repeat = pendingPlay.remove(sampleId)
-                if (repeat != null) {
-                    val slot = slots.values.firstOrNull { it.sampleId == sampleId }
-                    if (slot != null) {
-                        val v = effectiveVol(slot)
-                        slot.streamId = soundPool.play(sampleId, v, v, 1, if (repeat < 0) -1 else maxOf(0, repeat - 1), 1f)
-                    }
+                val repeat: Int?
+                val slot: Slot?
+                synchronized(lock) {
+                    loadedSamples[sampleId] = true
+                    repeat = pendingPlay.remove(sampleId)
+                    slot = if (repeat != null) slots.values.firstOrNull { it.sampleId == sampleId } else null
+                }
+                if (repeat != null && slot != null) {
+                    val v = effectiveVol(slot)
+                    slot.streamId = soundPool.play(sampleId, v, v, 1, if (repeat < 0) -1 else maxOf(0, repeat - 1), 1f)
                 }
             }
         }
@@ -90,22 +95,35 @@ class AndroidAudioEngine(private val resDir: File) {
         val file = slot.path ?: return
         val v = effectiveVol(slot)
         if (slot.isStreaming) {
-            try {
-                slot.player?.release()
-                val mp = MediaPlayer()
-                mp.setDataSource(file.absolutePath)
-                mp.isLooping = repeat < 0 || repeat > 1
-                mp.setVolume(v, v)
-                mp.prepare()
-                mp.start()
-                slot.player = mp
-            } catch (_: Throwable) {
+            synchronized(lock) {
+                var mp: MediaPlayer? = null
+                try {
+                    try { slot.player?.stop() } catch (_: Throwable) {}
+                    try { slot.player?.release() } catch (_: Throwable) {}
+                    slot.player = null
+                    mp = MediaPlayer()
+                    mp.setDataSource(file.absolutePath)
+                    mp.isLooping = repeat < 0 || repeat > 1
+                    mp.setVolume(v, v)
+                    mp.prepare()
+                    mp.start()
+                    slot.player = mp
+                } catch (_: Throwable) {
+                    try { mp?.release() } catch (_: Throwable) {}
+                    slot.player = null
+                }
             }
         } else if (slot.sampleId != 0) {
-            if (loadedSamples[slot.sampleId] == true) {
+            val ready = synchronized(lock) {
+                if (loadedSamples[slot.sampleId] == true) {
+                    true
+                } else {
+                    pendingPlay[slot.sampleId] = repeat
+                    false
+                }
+            }
+            if (ready) {
                 slot.streamId = soundPool.play(slot.sampleId, v, v, 1, if (repeat < 0) -1 else maxOf(0, repeat - 1), 1f)
-            } else {
-                pendingPlay[slot.sampleId] = repeat
             }
         }
     }
@@ -137,15 +155,19 @@ class AndroidAudioEngine(private val resDir: File) {
     }
 
     fun onSoundDestroy(id: Int) {
-        val slot = slots.remove(id) ?: return
         onSoundStop(id)
-        if (slot.isStreaming) {
-            slot.player?.release()
-            slot.player = null
-        } else if (slot.sampleId != 0) {
-            soundPool.unload(slot.sampleId)
-            loadedSamples.remove(slot.sampleId)
-            pendingPlay.remove(slot.sampleId)
+        val slot = slots.remove(id) ?: return
+        synchronized(lock) {
+            pausedByLifecycle.remove(id)
+            if (slot.isStreaming) {
+                try { slot.player?.stop() } catch (_: Throwable) {}
+                try { slot.player?.release() } catch (_: Throwable) {}
+                slot.player = null
+            } else if (slot.sampleId != 0) {
+                soundPool.unload(slot.sampleId)
+                loadedSamples.remove(slot.sampleId)
+                pendingPlay.remove(slot.sampleId)
+            }
         }
     }
 
@@ -222,14 +244,40 @@ class AndroidAudioEngine(private val resDir: File) {
 
     fun pauseAll() {
         soundPool.autoPause()
-        slots.values.forEach { if (it.isStreaming && it.player?.isPlaying == true) it.player?.pause() }
-        try { if (ambientPlayer?.isPlaying == true) ambientPlayer?.pause() } catch (_: Throwable) {}
+        synchronized(lock) {
+            pausedByLifecycle.clear()
+            slots.forEach { (id, s) ->
+                if (s.isStreaming) {
+                    try {
+                        if (s.player?.isPlaying == true) {
+                            s.player?.pause()
+                            pausedByLifecycle.add(id)
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+            ambientPausedByLifecycle = false
+            try {
+                if (ambientPlayer?.isPlaying == true) {
+                    ambientPlayer?.pause()
+                    ambientPausedByLifecycle = true
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     fun resumeAll() {
         soundPool.autoResume()
-        slots.values.forEach { if (it.isStreaming) try { it.player?.start() } catch (_: Throwable) {} }
-        try { ambientPlayer?.start() } catch (_: Throwable) {}
+        synchronized(lock) {
+            pausedByLifecycle.forEach { id ->
+                try { slots[id]?.player?.start() } catch (_: Throwable) {}
+            }
+            pausedByLifecycle.clear()
+            if (ambientPausedByLifecycle) {
+                try { ambientPlayer?.start() } catch (_: Throwable) {}
+                ambientPausedByLifecycle = false
+            }
+        }
     }
 
     fun release() {
