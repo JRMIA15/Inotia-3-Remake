@@ -58,7 +58,14 @@ struct SaveTombstoneRecord {
     float y = 0.0f;
 };
 
+struct SavedStoryEnemy {
+    uint16_t refId;
+    uint8_t x, y;
+    int32_t hp;
+};
+
 struct NativeSaveState {
+    std::vector<SavedStoryEnemy> storyEnemies;
     std::vector<StoryMemberSnapshot> absentStoryMembers;
     std::vector<SaveTombstoneRecord> tombstones;
     PrologueBackup prologue{};

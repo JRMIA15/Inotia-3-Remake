@@ -17,6 +17,7 @@ enum class AndroidModal {
     System,
     Map,
     Help,
+    Sound,
 };
 
 struct AndroidViewport {
@@ -29,7 +30,8 @@ struct AndroidViewport {
 struct AndroidHudAction {
     bool attackPressed = false;
     bool menuPressed = false;
-    bool toggleAudio=false;
+    int soundChannel = -1;
+    int soundLevel = 0;
     bool toggleAutoBattle = false;
     bool openWorldMap = false;
     bool togglePage = false;
@@ -64,7 +66,10 @@ public:
     }
     void setOpacityPercent(int pct);
     int opacityPercent() const { return opacityPct_; }
-    void setMuted(bool muted) { muted_=muted; }
+    void setSoundLevels(int bgm, int sfx) { soundLevels_ = {bgm, sfx}; }
+    void openSound();
+    int soundChannel() const { return soundChannel_; }
+    void selectSoundChannel(int channel) { soundChannel_ = channel; }
     void setAttackStyle(int style) { attackStyle_ = style; }
     bool isAttackHeld() const { return atkPointerId_ >= 0; }
 
@@ -82,8 +87,9 @@ public:
     void openSystem() { modal_=AndroidModal::System; cancelDelete(); resetPointers(); }
     void openHelp() { modal_ = AndroidModal::Help; deleteConfirmSlot_ = -1; resetPointers(); }
     void closeModal() {
-        modal_ = helpFromSystem_ && modal_ == AndroidModal::Help ? AndroidModal::System : AndroidModal::None;
-        helpFromSystem_ = false;
+        modal_ = returnToSystem_ ? AndroidModal::System : AndroidModal::None;
+        returnToSystem_ = false;
+        resetPointers();
         deleteConfirmSlot_ = -1;
     }
     void resetPointers();
@@ -149,10 +155,16 @@ private:
 
     float joyBaseCx_ = 0, joyBaseCy_ = 0, joyRadius_ = 84;
     RectF btnAtk_{}, btnPage_{};
-    bool muted_=false;
+    std::array<int,2> soundLevels_{100,100};
+    int soundPointer_ = -1, soundChannel_ = 0;
+    struct SoundLayout {
+        RectF frame, back;
+        std::array<RectF,2> sliders;
+    } sound_;
+    void renderSound(Gpu2dRenderer& r) const;
     int attackStyle_ = 0;
     int checkpointSlot_ = -1;
-    bool helpFromSystem_ = false;
+    bool returnToSystem_ = false;
     float unit_=1;
     struct SystemLayout {
         RectF frame,close,left,right,audio,autoBattle,attack,settings,title,help,reimport;

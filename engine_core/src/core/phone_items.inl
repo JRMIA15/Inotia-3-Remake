@@ -1,4 +1,4 @@
-// Included inside the game namespace. Keep previews side-effect free until Apply.
+// A revealed dice roll spends the die. Other previews commit only on Apply.
 bool GameApp::previewItemUse(int raw,int member) {
     const auto id=inventory_.bag[raw].itemId;
     const bool weapon=id==23 || id==971;
@@ -70,11 +70,15 @@ bool GameApp::previewItemUse(int raw,int member) {
             for (int j=0;j<5;++j) score+=v[j]*weight[j];
             if (score>best) { best=score; use_.stats=v; }
         }
-        const auto& s=use_.stats;
-        use_.description="STR / DEX / VIT / INT / MEN";
+        if (!inventory_.removeBagIndex(raw,1)) {
+            use_={};
+            phoneItem_=false;
+            return true;
+        }
+        rngSeed_=use_.seed;
+        quests_.onItemChanged(id,inventory_.itemCount(id),db_,events_.completedEvents);
+        queueCheckpoint();
         use_.targets.push_back(0);
-        use_.labels.push_back(num(s[0])+" / "+num(s[1])+" / "+num(s[2])+" / "+num(s[3])+" / "+num(s[4]));
-        use_.warning="Replace base stats and spend one die?";
     } else if (id==813) {
         use_.description="Sealed Dice";
         use_.warning="Unknown seal. Item kept.";
@@ -99,9 +103,18 @@ void GameApp::applyItemUse() {
     use_={};
     phoneItem_=false;
     if (mode_!=AppMode::PauseMenu || pauseTab_!=1 || p.choice>=p.targets.size() ||
-        p.member<0 || p.member>=3 || !partyPresent_[p.member] ||
-        p.raw<0 || p.raw>=int(inventory_.bag.size()) || inventory_.bag[p.raw].itemId!=p.id) return;
+        p.member<0 || p.member>=3 || !partyPresent_[p.member] || p.raw<0) return;
     auto& actor=party_[p.member];
+    if (p.id==811 || p.id==812) {
+        auto& b=actor.baseStats;
+        b.str=p.stats[0]; b.dex=p.stats[1]; b.vit=p.stats[2]; b.intel=p.stats[3]; b.men=p.stats[4];
+        recomputePartyStats();
+        eventTipToast_=actor.name+"  Base stats updated";
+        eventTipTimer_=2;
+        playSfxById(16);
+        return;
+    }
+    if (p.raw>=int(inventory_.bag.size()) || inventory_.bag[p.raw].itemId!=p.id) return;
     Inventory next=inventory_;
     const int i=p.targets[p.choice];
     uint32_t seed=p.seed;
@@ -125,9 +138,6 @@ void GameApp::applyItemUse() {
             return;
         }
         message="Received "+db_.itemName(p.result);
-    } else if (p.id==811 || p.id==812) {
-        auto& b=actor.baseStats;
-        b.str=p.stats[0]; b.dex=p.stats[1]; b.vit=p.stats[2]; b.intel=p.stats[3]; b.men=p.stats[4];
     } else if (p.id==366 || p.id==1075) {
         ++actor.skillPoints;
         message=actor.name+" gained 1 skill point";

@@ -96,6 +96,17 @@ class AndroidAudioEngine(private val resDir: File) {
         val v = effectiveVol(slot)
         if (slot.isStreaming) {
             synchronized(lock) {
+                // Map loads can request the current loop again. Leave lifecycle
+                // pauses to resumeAll and retry if an earlier prepare failed.
+                val looping = repeat < 0 || repeat > 1
+                val current = slot.player
+                if (looping && current != null) {
+                    try {
+                        if (current.isLooping && (id in pausedByLifecycle || current.isPlaying)) return
+                    } catch (_: IllegalStateException) {
+                        // A failed player is replaced below.
+                    }
+                }
                 var mp: MediaPlayer? = null
                 try {
                     try { slot.player?.stop() } catch (_: Throwable) {}
@@ -103,7 +114,7 @@ class AndroidAudioEngine(private val resDir: File) {
                     slot.player = null
                     mp = MediaPlayer()
                     mp.setDataSource(file.absolutePath)
-                    mp.isLooping = repeat < 0 || repeat > 1
+                    mp.isLooping = looping
                     mp.setVolume(v, v)
                     mp.prepare()
                     mp.start()
@@ -223,13 +234,15 @@ class AndroidAudioEngine(private val resDir: File) {
     fun onSoundStreamVolume(vol: Int, isStreaming: Boolean) {
         val c = vol.coerceIn(0, 100)
         if (isStreaming) {
+            if (volBgm == c) return
             volBgm = c
         } else {
+            if (volSfx == c) return
             volSfx = c
             val av = (volSfx / 100f).coerceIn(0f, 1f)
             try { ambientPlayer?.setVolume(av, av) } catch (_: Throwable) {}
         }
-        slots.values.filter { it.isStreaming == isStreaming }.forEach { applyVolume(it) }
+        slots.values.forEach { if (it.isStreaming == isStreaming) applyVolume(it) }
     }
 
     fun onSoundStopAll(isStreaming: Boolean) {

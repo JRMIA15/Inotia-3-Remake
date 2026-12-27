@@ -115,6 +115,7 @@ void AndroidHud::resetPointers() {
     joyX_ = 0.0f;
     joyY_ = 0.0f;
     gameTouchPointerId_ = -1;
+    soundPointer_ = -1;
 }
 
 void AndroidHud::setScreenMetrics(int w, int h, int safeL, int safeT, int safeR, int safeB, float density) {
@@ -143,6 +144,13 @@ void AndroidHud::recomputeLayout() {
     const float gap=4*dp;
     const float sl=safeL_+gap,st=safeT_+gap,sr=fw-safeR_-gap,sb=fh-safeB_-gap;
     layoutSystem(width,height);
+    const float soundW = std::min(width*.92f, 460*dp);
+    const float soundH = std::min(height*.94f, 238*dp);
+    const float sx = safeL_ + (width-soundW)/2, sy = safeT_ + (height-soundH)/2;
+    sound_.frame = {sx,sy,soundW,soundH};
+    sound_.back = {sx+.74f*soundW,sy+.05f*soundH,.21f*soundW,.19f*soundH};
+    for (int i=0; i<2; ++i)
+        sound_.sliders[i] = {sx+.08f*soundW,sy+(.405f+i*.33f)*soundH,.84f*soundW,.20f*soundH};
 
     // Always force Dynamic Widescreen Fill (zero Classic 3:2 Fit on Android)
     logicalH_ = 320;
@@ -253,7 +261,7 @@ void AndroidHud::handleSystem(float x,float y,bool field,const std::array<bool,4
     cancelDelete();
     if(!s.frame.contains(x,y) || s.close.contains(x,y)) { closeModal(); return; }
     for(int i=0;i<(exists[3]?4:3);++i) if(s.slots[i].contains(x,y)) {out.selectSlot=i;return;}
-    if(s.audio.contains(x,y)) out.toggleAudio=true;
+    if(s.audio.contains(x,y)) openSound();
     else if(s.actions[0].contains(x,y) && field && activeSlot_ < 3) out.saveSlot=activeSlot_;
     else if(s.actions[1].contains(x,y) && exists[activeSlot_]) out.loadSlot=activeSlot_;
     else if(s.actions[2].contains(x,y) && exists[activeSlot_]) {
@@ -266,7 +274,7 @@ void AndroidHud::handleSystem(float x,float y,bool field,const std::array<bool,4
     }
     else if(s.settings.contains(x,y) && field) { closeModal(); out.openSettings=true; }
     else if(s.title.contains(x,y) && field) { closeModal(); out.returnTitle=true; }
-    else if(s.help.contains(x,y)) { openHelp(); helpFromSystem_=true; }
+    else if(s.help.contains(x,y)) { openHelp(); returnToSystem_=true; }
     else if(s.reimport.contains(x,y)) out.reimportAssets=true;
     else {
         for(int i=0;i<3;++i) if(s.opacity[i].contains(x,y)) {
@@ -294,6 +302,29 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
     const bool inField = (snap.mode == native::AppMode::Gameplay);
     const bool inCutscene = (snap.mode == native::AppMode::Cutscene);
 
+    if (modal_ == AndroidModal::Sound) {
+        if (action == 0 && soundPointer_ < 0) {
+            if (sound_.back.contains(px,py) || !sound_.frame.contains(px,py)) {
+                closeModal();
+                return out;
+            }
+            for (int i=0; i<2; ++i) {
+                const auto& b = sound_.sliders[i];
+                if (py >= b.y && py < b.y+b.h) {
+                    soundPointer_ = pointerId;
+                    soundChannel_ = i;
+                    break;
+                }
+            }
+        }
+        if (pointerId == soundPointer_ && soundPointer_ >= 0) {
+            const auto& b = sound_.sliders[soundChannel_];
+            out.soundChannel = soundChannel_;
+            out.soundLevel = int(std::round(100.f*std::clamp((px-b.x)/b.w,0.f,1.f)));
+            if (action >= 2) soundPointer_ = -1;
+        }
+        return out;
+    }
     if(modal_==AndroidModal::System) {
         if(action==0) handleSystem(px,py,inField,slotExists,out);
         return out;
@@ -620,6 +651,10 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
         }
     }
 
+    if (modal_ == AndroidModal::Sound) {
+        renderSound(r);
+        return;
+    }
     if (modal_ == AndroidModal::Help) {
         const auto& frame=sys_.frame;
         const auto& close=sys_.close;
@@ -674,6 +709,43 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
     }
 }
 
+void AndroidHud::openSound() {
+    returnToSystem_ = modal_ == AndroidModal::System;
+    modal_ = AndroidModal::Sound;
+    soundChannel_ = 0;
+    cancelDelete();
+    resetPointers();
+}
+
+void AndroidHud::renderSound(Gpu2dRenderer& r) const {
+    const auto& f = sound_.frame;
+    const auto& back = sound_.back;
+    const float u = std::min(f.w/460.f, f.h/238.f);
+    r.drawRect(0,0,screenW_,screenH_,{8,6,4,195});
+    iron(r,f.x,f.y,f.w,f.h,255,brass,true);
+    glyphAt(r,art::Audio,f.x+.085f*f.w,back.cy(),26*u);
+    fittedText(r,f.x+.14f*f.w,back.cy(),f.w*.48f,"Sound",1.9f*u,gold,false);
+    buttonFace(r,back.x,back.y,back.w,back.h,255);
+    fittedText(r,back.x,back.cy()-u,back.w,gamepadActive_?"B Back":"Back",1.3f*u,kText);
+    r.drawBrassDivider(f.x+.05f*f.w,f.y+.27f*f.h,.90f*f.w,255);
+    for (int i=0; i<2; ++i) {
+        const auto& b = sound_.sliders[i];
+        const bool focused = soundChannel_ == i && (gamepadActive_ || soundPointer_ >= 0);
+        const float labelY = b.y-.045f*f.h;
+        fittedText(r,b.x,labelY,b.w*.75f,i?"Sound effects (SFX)":"Music (BGM)",1.45f*u,focused?gold:kText,false);
+        char value[8];
+        std::snprintf(value,sizeof(value),"%d%%",soundLevels_[i]);
+        fittedText(r,b.x+b.w-43*u,labelY,43*u,value,1.45f*u,gold);
+        const float progress = b.w*soundLevels_[i]/100.f;
+        const float x = b.x+progress, y = b.cy();
+        r.drawBevelPanel(b.x-2*u,y-6*u,b.w+4*u,12*u,kBg,focused?gold:brass,2*u);
+        if (progress>0) r.drawGradientRectV(b.x,y-4*u,progress,8*u,gold,brass);
+        r.drawDiamond(x,y,13*u,kBg);
+        r.drawDiamond(x,y,11*u,focused?kText:gold);
+        r.drawDiamond(x,y,7*u,{40,123,107,255});
+    }
+}
+
 void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool field,bool autoBattle,
                                   int language,int active,const std::array<bool,4>& exists,
                                   const std::array<native::SaveSlotSummary,4>& saves) {
@@ -715,7 +787,7 @@ void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool fie
         label({s.opacity[0].x,s.close.y+s.close.h*.52f,headerW,s.close.h*.44f},
               "HUD opacity",kMuted,bodySc*.86f,false);
     }
-    button(s.audio,art::Audio,muted_?"Unmute":"Mute",muted_);
+    button(s.audio,art::Audio,"Sound");
     button(s.close,art::Close,gamepadActive_?"Close (B)":"Close");
     for(int i=0;i<4;++i) {
         auto b=s.slots[i];

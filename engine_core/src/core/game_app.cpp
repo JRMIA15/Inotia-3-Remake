@@ -14,6 +14,10 @@ static constexpr int bagColumns = 8;
 
 namespace {
 
+Rect shopBuyButton(float ox, float oy, float scale) {
+    return {ox + 230 * scale, oy + 265 * scale, 110 * scale, 24 * scale};
+}
+
 void configureMonsterAwareness(Entity& m, const MonsterDataInfo& ms, bool scriptedCombat) {
     m.monFlags = ms.monFlags;
     m.baseSightHalfTiles = ms.sightTiles * 2;
@@ -216,7 +220,7 @@ void GameApp::handleWipeOutAction(bool useReviveItem) {
     titleSavePickerOpen_ = false;
     titleCursor_ = 0;
     mode_ = AppMode::Title;
-    if (audio_ && !audioMuted_) { audio_->stopAmbient(); audio_->playBgm("Title.ogg", true); }
+    if (audio_) { audio_->stopAmbient(); audio_->playBgm("Title.ogg", true); }
 }
 
 bool GameApp::anySaveExists() const {
@@ -547,14 +551,14 @@ void GameApp::resetOutOfCombatTimer() {
 }
 
 void GameApp::playSfxById(int16_t sfxId) const {
-    if (!audio_ || audioMuted_ || sfxId < 0) return;
+    if (!audio_ || !sfxVolume_ || sfxId < 0) return;
     const std::string fn = db_.sfxFilename(sfxId);
     if (!fn.empty()) audio_->playSfx(fn);
 }
 
 void GameApp::playCombatHitSound(const Entity& attacker, int attackerPartyIdx, uint16_t actId, CombatOutcome outcome) const {
     // 1:1 CHAR_PlayHitSound @0x7dda0
-    if (!audio_ || audioMuted_) return;
+    if (!audio_ || !sfxVolume_) return;
     int16_t sfxId = -1;
     if (outcome == CombatOutcome::WeaponBlock) {
         sfxId = 56; // Common_Buckler_Defense
@@ -904,15 +908,28 @@ void GameApp::swapMainPlayer(uint8_t actorType, uint16_t actorId) {
 bool GameApp::init(const std::string& resDir, const std::string& saveDir,
                    ViewportConfig vp, IAudioSink* audio) {
     resDir_ = resDir;
+    guideMaps_.clear();
+    guide_={};
+    trackedQuest_=-1;
     saveDir_ = saveDir;
     if (phoneUi_) {
         std::ifstream options(saveDir_+"/phone-options.txt");
-        bool mute,climate;
-        if(options>>mute>>climate) { audioMuted_=mute; climate_=climate; }
+        // The old file contains only mute and climate. Keep that prefix for downgrades.
+        bool mute = false, climate = true;
+        int bgm, sfx;
+        bgmVolume_ = sfxVolume_ = 100;
+        if (options >> mute >> climate) {
+            climate_ = climate;
+            if (options >> bgm >> sfx) {
+                bgmVolume_ = std::clamp(bgm, 0, 100);
+                sfxVolume_ = std::clamp(sfx, 0, 100);
+            } else if (mute) bgmVolume_ = sfxVolume_ = 0;
+        }
+        soundDirty_ = soundRequested_ = false;
     }
     vp_ = vp;
     audio_ = audio;
-    if (audio_ && audioMuted_) audio_->setVolume(0,0);
+    if (audio_ && phoneUi_) audio_->setVolume(bgmVolume_, sfxVolume_);
 
     if (!db_.load(resDir_)) return false;
     monsterInfoCache_.clear();
@@ -931,7 +948,7 @@ bool GameApp::init(const std::string& resDir, const std::string& saveDir,
     portalCooldownSec_ = 0.0f;
     mode_ = AppMode::Title;
     refreshSaveSlotSummaries();
-    if (audio_ && !audioMuted_) { audio_->stopAmbient(); audio_->playBgm("Title.ogg", true); }
+    if (audio_) { audio_->stopAmbient(); audio_->playBgm("Title.ogg", true); }
     return true;
 }
 
@@ -1010,7 +1027,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
             party_[i].hasCutsceneMove = false;
             party_[i].isMoving = false;
         }
-        if (map_.loadMap(resDir_, mapId, db_, audioMuted_ ? nullptr : audio_)) {
+        if (map_.loadMap(resDir_, mapId, db_, audio_)) {
             placingParty_ = true;
             if (mapId >= 0 && mapId < 256) worldMapVisited_[static_cast<size_t>(mapId)] = 1;
             portalCooldownSec_ = 1.5f;
@@ -1026,7 +1043,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
         }
     };
     cb.onPlayBgm = [this](uint8_t bgmId) {
-        if (audio_ && !audioMuted_ && bgmId != 255) {
+        if (audio_ && bgmId != 255) {
             std::string bgm = db_.bgmFilename(bgmId);
             if (!bgm.empty()) audio_->playBgm(bgm, true);
         }
@@ -1035,7 +1052,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
         if (audio_) audio_->stopBgm();
     };
     cb.onPlaySfx = [this](uint16_t sfxId) {
-        if (audio_ && !audioMuted_) {
+        if (audio_ && sfxVolume_ > 0) {
             std::string sfx = db_.sfxFilename(static_cast<int16_t>(sfxId));
             if (!sfx.empty()) audio_->playSfx(sfx);
         }
@@ -2015,6 +2032,8 @@ void GameApp::startNewGame(int classId) {
     cutsceneWaitTimer_ = 0.0f;
     recipeBookBits_.fill(0);
     worldMapVisited_.fill(0);
+    guide_={};
+    trackedQuest_=-1;
     worldMapVisited_[10] = 1;
     fadeAlpha_ = 0.0f;
     fadeTarget_ = 0.0f;
@@ -2047,7 +2066,8 @@ void GameApp::drawClimate(IRender2D& r,const WorldView& v) const {
     if (!phoneUi_ || !climate_ || mapEffectMode_ || mode_!=AppMode::Gameplay || events_.active) return;
     // Explicit exterior list. MAPINFOBASE flag 8 also appears on temple floors.
     switch(map_.mapId()) {
-        case 0: case 1: case 2: case 3: case 4: case 5: case 10: case 12: case 15:
+        // Map 5 (Islet) is an interior reached from Carnia.
+        case 0: case 1: case 2: case 3: case 4: case 10: case 12: case 15:
         case 25: case 29: case 33: case 37: case 38: case 39: case 44: case 45: case 46:
         case 47: case 48: case 50: case 51: case 59: case 65: case 67: case 68:
         case 80: case 81: case 87: case 91: case 98: case 103: case 106: case 107:
@@ -2081,7 +2101,7 @@ void GameApp::drawClimate(IRender2D& r,const WorldView& v) const {
 }
 
 void GameApp::restoreMapAudio() {
-    if (audioMuted_ || !audio_) return;
+    if (!audio_) return;
     const MapInfo& mi = db_.mapInfo(static_cast<uint16_t>(map_.mapId()));
     const std::string bgm = mi.bgmId == 255 ? std::string{} : db_.bgmFilename(mi.bgmId);
     if (!bgm.empty()) audio_->playBgm(bgm, true);
@@ -2213,6 +2233,14 @@ void GameApp::populateMapEntities(int mapId) {
         npcs_.push_back(std::move(n));
     }
     dedupePartyNpcs();
+
+    if (!eventCombatActive_ && monsters_.empty() && !events_.active) {
+        const auto cb = makeEventCallbacks();
+        for (const auto& quest : quests_.active) {
+            events_.restoreQuestBattle(db_, mapId, quest, cb);
+            if (eventCombatActive_) break;
+        }
+    }
 
     // Stable IDs keep cutscene refreshes from duplicating or reviving map actors.
     auto spawnMonster = [&](uint16_t monsterId, int x, int y, uint32_t entityId) {
@@ -2705,6 +2733,12 @@ void GameApp::applyCombatSideEffects(Entity& attacker, Entity& defender,
     }
 }
 
+static void scheduleAreaRespawn(Entity& monster) {
+    if (monster.eventCombatant || monster.isBoss) return;
+    monster.canAutoRespawn = true;
+    monster.respawnTimerSec = 20.0f;
+}
+
 bool GameApp::checkMonsterLowHpTrigger(Entity& m, int prevHp) {
     // 1:1 CHAR_AddLife @0x78550: when crossing from >30% to <=30% maxHp, check
     // QUESTSYSTEM_CheckQuestObjectChange @0x9cbec first, then EVTCONDBASE type=6 (reason 4).
@@ -2730,6 +2764,10 @@ bool GameApp::checkMonsterLowHpTrigger(Entity& m, int prevHp) {
         m.state = CharState::Dead;
         m.hp = 0;
         m.clearHate();
+        m.canAutoRespawn = false;
+        // T65 removes this enemy from combat. Credit matching defeat objectives
+        // (e.g. Q40), leaving the separate capture interaction (Q35) pending.
+        quests_.onMonsterKilled(m.refId, db_);
         const uint16_t msg1Id = static_cast<uint16_t>(change[7] | (change[8] << 8));
         if (msg1Id != 0) {
             std::string m1 = db_.textString(msg1Id);
@@ -3085,7 +3123,7 @@ void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
         m.clearHate();
         defeatedEventMonsters_.insert(m.refId);
         if (m.isBoss) queueCheckpoint();
-        if (audio_ && !audioMuted_) {
+        if (audio_ && sfxVolume_ > 0) {
             MonsterDataInfo msi = db_.monsterStats(m.refId);
             if (msi.sfxDeath > 0) {
                 std::string sfx = db_.sfxFilename(static_cast<int16_t>(msi.sfxDeath));
@@ -3094,13 +3132,9 @@ void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
         }
         // Phase 13B #8: 1:1 PARTY_AddExperience / PARTY_AddExp (replaces buggy EXPRESSBASE[22])
         grantMonsterExpToParty(m);
-        // Phase 13B #9: Schedule auto-respawn for normal area mobs
-        if (!m.eventCombatant && !m.isBoss) {
-            m.canAutoRespawn = true;
-            m.respawnTimerSec = 20.0f;
-        }
         bool qReady = quests_.onMonsterKilled(m.refId, db_);
         if (const auto* change = quests_.objectChange(m.refId, true, db_)) {
+            m.canAutoRespawn = false;
             const uint16_t npc = change[4] | (change[5] << 8);
             // Only expose the wounded target until collected or the map unloads.
             Entity target{};
@@ -3125,6 +3159,7 @@ void GameApp::handleMonsterKilled(Entity& attacker, Entity& m) {
             cachedNpcBadgeStateHash_ = 0;
         } else {
             // A quest transformation already shows a replacement NPC.
+            scheduleAreaRespawn(m);
             m.defeatedAt = animTime_;
         }
         // Phase 13B #17: 1:1 CHARSYSTEM_DropItem via T71 DROPINFOBASE (gold drops on ground!)
@@ -3597,6 +3632,8 @@ bool GameApp::storyAllowsTravel(int destMapId) const {
     return destMapId == 11 || (quests_.isCompleted(17) && quests_.isCompleted(18));
 }
 
+#include "quest_guide.inl"
+
 bool GameApp::isMapVisited(int mapId) const {
     return (mapId >= 0 && mapId < 256 && worldMapVisited_[static_cast<size_t>(mapId)] != 0);
 }
@@ -3990,12 +4027,20 @@ bool GameApp::interactNearestNpc() {
             noticeElapsed_ = 0.0f;
             if (change[6]) {
                 const auto ref = n.refId;
-                npcs_.erase(npcs_.begin() + (&n - npcs_.data()));
-                if (!quests_.objectChange(ref, false, db_)) {
-                    npcs_.erase(std::remove_if(npcs_.begin(), npcs_.end(), [ref](const Entity& e) {
-                        return (e.id & 0x40000000u) && e.refId == ref;
-                    }), npcs_.end());
-                }
+                const bool finished = !quests_.objectChange(ref, false, db_);
+                // A wounded NPC occupies its source spawn until collected.
+                // Release any surplus captures of this type on the last turn-in.
+                npcs_.erase(std::remove_if(npcs_.begin(), npcs_.end(), [&](const Entity& e) {
+                    constexpr uint32_t capture = 0x40000000u;
+                    const bool surplus = finished && (e.id & capture) && e.refId == ref;
+                    if (&e != bestNpc && !surplus) return false;
+                    if (e.id & capture) {
+                        for (auto& m : monsters_) {
+                            if (!m.alive && m.id == (e.id & ~capture)) scheduleAreaRespawn(m);
+                        }
+                    }
+                    return true;
+                }), npcs_.end());
             }
             return true;
         }
@@ -4123,7 +4168,7 @@ bool GameApp::castShortcutSlot(int slot0to5) {
         if (sk.castEffectId1 >= 0) spawnEffectById(hero.pos, sk.castEffectId1, hFlip, activePartyIdx_);
         if (sk.castEffectId2 >= 0) spawnEffectById(hero.pos, sk.castEffectId2, hFlip, activePartyIdx_);
         if (sk.castEffectId3 >= 0) spawnEffectById(hero.pos, sk.castEffectId3, hFlip, activePartyIdx_);
-        if (sk.castSfxId >= 0 && audio_ && !audioMuted_) {
+        if (sk.castSfxId >= 0 && audio_ && sfxVolume_ > 0) {
             std::string sfx = db_.sfxFilename(sk.castSfxId);
             if (!sfx.empty()) audio_->playSfx(sfx);
         }
@@ -4764,7 +4809,7 @@ bool GameApp::useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx) {
         if (destTx < 0 || destTy < 0) db_.portalStoneLanding(destMapId, destTx, destTy);
         if (!inventory_.removeBagIndex(bagIdx, 1)) return false;
         quests_.onItemChanged(itemId, inventory_.itemCount(itemId), db_, events_.completedEvents);
-        if (map_.loadMap(resDir_, destMapId, db_, audioMuted_ ? nullptr : audio_)) {
+        if (map_.loadMap(resDir_, destMapId, db_, audio_)) {
             worldMapVisited_[static_cast<size_t>(destMapId)] = 1;
             Vec2 landing = (destTx >= 0 && destTy >= 0)
                 ? map_.collision().findNearestWalkable({destTx * 16.0f + 8.0f, destTy * 16.0f + 8.0f})
@@ -6104,6 +6149,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     Entity& hero = party_[activePartyIdx_];
     hero.prevPos = hero.pos;
     map_.updateWeather(dt);
+    if (phoneUi_ && !eventCombatActive_ &&
+        (guide_.map!=map_.mapId() || (guide_.refresh-=uiDt)<=0)) refreshQuestGuide();
     groundLoot_.tick(uiDt);
     if (!pendingQuestItems_.empty() && (retryGrantSec_ -= uiDt) <= 0.0f) {
         retryGrantSec_ = 0.5f;
@@ -6812,28 +6859,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     if (map_.enteredPortal(hero.pos, hero.facing, portal) && portalCooldownSec_ <= 0.0f) {
         if (portal.destMapId != map_.mapId()) {
             // 1:1 with GAMEPLAY_CheckMapLinkTile @0x6358c: guard/barrier NPC standing on portal tile blocks warp
-            bool npcBlocksPortal = false;
-            const float portalCx = static_cast<float>(portal.x) * 16.0f + 8.0f;
-            const float portalCy = static_cast<float>(portal.y) * 16.0f + 8.0f;
-            for (const auto& n : npcs_) {
-                if (!n.alive) continue;
-                int ntx = static_cast<int>(std::floor(n.pos.x / 16.0f));
-                int nty = static_cast<int>(std::floor(n.pos.y / 16.0f));
-                if (ntx == static_cast<int>(portal.x) && nty == static_cast<int>(portal.y)) {
-                    npcBlocksPortal = true;
-                    break;
-                }
-                NpcDataInfo ni = db_.npcInfo(n.refId);
-                if (ni.displayType == 0) {
-                    float dx = n.pos.x - portalCx;
-                    float dy = n.pos.y - portalCy;
-                    if (dx * dx + dy * dy <= 16.0f * 16.0f) {
-                        npcBlocksPortal = true;
-                        break;
-                    }
-                }
-            }
-            if (!npcBlocksPortal) {
+            if (!portalBlocked(portal)) {
                 // Check story-gate blocker events at hero tile AND portal source tile before warp
                 EventTriggerContext gateCtx{map_.mapId(), heroTx, heroTy, false, allEventDead, -1};
                 gateCtx.checkingPortal = true;
@@ -6856,11 +6882,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 // lets old saves escape even if they crossed the barrier early.
                 const int from = map_.mapId();
                 const int to = portal.destMapId;
-                const bool walkingBack =
-                    (from == 16 && to == 11) || (from == 12 && to == 16) ||
-                    ((from == 13 || from == 14 || from == 15 || from == 18) && to == 12) ||
-                    ((from == 17 || from == 182) && to == 15);
-                if (!walkingBack && !storyAllowsTravel(to)) {
+                if (!canWalkToMap(from,to)) {
                     hero.pos = hero.prevPos;
                     eventTipToast_ = "Continue the main quest to open this route.";
                     eventTipTimer_ = 2.0f;
@@ -6868,7 +6890,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                     portalCooldownSec_ = 1.0f;
                     return;
                 }
-                if (map_.loadMap(resDir_, portal.destMapId, db_, audioMuted_ ? nullptr : audio_)) {
+                if (map_.loadMap(resDir_, portal.destMapId, db_, audio_)) {
                     if (portal.destMapId < 256) {
                         worldMapVisited_[static_cast<size_t>(portal.destMapId)] = 1;
                     }
@@ -6968,6 +6990,10 @@ GameApp::CachedSprite GameApp::getEntitySprite(IRender2D& r, uint8_t packKind, u
         cw = 256; ch = 224; fx = 128; fy = 180;
     } else if (packKind == 7) {
         pack = &sprites_.npcs();
+        // Sacred Tree (NPC 51) extends 73 px above its origin and 30 to the right.
+        if (isGlobalChunkIdx && spriteId == 344) {
+            cw = 64; ch = 88; fx = 32; fy = 76;
+        }
     }
     uint32_t normStep = stepIdx & 0xffu;
     if (pack) {
@@ -8214,6 +8240,9 @@ void GameApp::render(IRender2D& r) const {
         }
     }
 
+    if (phoneUi_ && mode_==AppMode::Gameplay && !events_.active && !eventCombatActive_)
+        drawQuestGuide(r,wv);
+
     // Active projectiles (1:1 ACTTRANSSYSTEM_Draw @0x70ed4: rotated i_ui sprites + animated effects)
     for (const auto& pr : projectilePool_) {
         if (!pr.active) continue;
@@ -8578,10 +8607,19 @@ void GameApp::render(IRender2D& r) const {
             if(!isStor && tab==2) hint(265,20,"X","Enchant");
             hint(365,20,"B","Close");
         } else {
-            const char* touchHint = isStor ? "Tap item twice to move"
-                                  : (tab == 2 ? "Tap item twice to investigate"
-                                  : (tab ? "Tap item twice to sell" : "Tap item twice to buy"));
-            r.drawText(ox + 50.0f * sc, oy + 272.0f * sc, 1, touchHint, mutedText);
+            if (!isStor && tab == 0) {
+                if (hasSel) {
+                    const auto& item = shop_.catalogSlot(shop_.cursor());
+                    const auto label = "Buy " + std::to_string(item.buyPrice) + "G";
+                    const Rect buy = shopBuyButton(ox, oy, sc);
+                    if (phoneUi_) phoneButton(r, buy, label, true);
+                    else keycap(r, buy, label);
+                }
+            } else {
+                const char* touchHint = isStor ? "Tap item twice to move"
+                                      : (tab == 2 ? "Tap item twice to investigate" : "Tap item twice to sell");
+                r.drawText(ox + 50.0f * sc, oy + 272.0f * sc, 1, touchHint, mutedText);
+            }
             if (!isStor && tab == 2 && hasSel && (db_.itemClassFlags(selStack.itemId) & 0x06u) != 0u) {
                 if (phoneUi_) phoneButton(r,R(278,267,80,19),"Enchant",true);
                 else keycap(r, R(278, 267, 80, 19), "Enchant");
@@ -9120,21 +9158,24 @@ void GameApp::leaveSystemPage() {
 }
 
 void GameApp::savePhoneOptions() const {
-    if (phoneUi_) std::ofstream(saveDir_+"/phone-options.txt")<<audioMuted_<<" "<<climate_;
+    if (phoneUi_) std::ofstream(saveDir_+"/phone-options.txt")
+        << isAudioMuted() << ' ' << climate_ << ' ' << bgmVolume_ << ' ' << sfxVolume_;
 }
 
-void GameApp::toggleAudio() {
-    audioMuted_=!audioMuted_;
+void GameApp::setSoundLevels(int bgm, int sfx) {
+    bgm = std::clamp(bgm, 0, 100);
+    sfx = std::clamp(sfx, 0, 100);
+    if (bgm == bgmVolume_ && sfx == sfxVolume_) return;
+    bgmVolume_ = bgm;
+    sfxVolume_ = sfx;
+    if (audio_) audio_->setVolume(bgm, sfx);
+    soundDirty_ = phoneUi_;
+}
+
+void GameApp::commitSoundLevels() {
+    if (!soundDirty_) return;
     savePhoneOptions();
-    if (audio_) {
-        const int vol=audioMuted_ ? 0 : 100;
-        audio_->setVolume(vol,vol);
-        if (audioMuted_) { audio_->stopBgm(); audio_->stopAmbient(); }
-        else if (mode_==AppMode::Title) audio_->playBgm("Title.ogg",true);
-        else restoreMapAudio();
-    }
-    eventTipToast_=audioMuted_?"Audio: OFF":"Audio: ON";
-    eventTipTimer_=1.5f;
+    soundDirty_ = false;
 }
 
 void GameApp::activateSystemRow() {
@@ -9211,7 +9252,13 @@ void GameApp::executeSystemMenuAction(int idx) {
         eventTipTimer_ = 1.5f;
         playSfxById(1);
     } else if (idx == 5) {
-        toggleAudio();
+        if (phoneUi_) soundRequested_ = true;
+        else {
+            const int level = isAudioMuted() ? 100 : 0;
+            setSoundLevels(level, level);
+            eventTipToast_ = level ? "Audio: ON" : "Audio: OFF";
+            eventTipTimer_ = 1.5f;
+        }
     } else if (idx == 6) {
         pauseHelpRequested_ = true;
         playSfxById(1);
@@ -9220,7 +9267,7 @@ void GameApp::executeSystemMenuAction(int idx) {
         titleSavePickerOpen_ = false;
         titleCursor_ = 0;
         setMode(AppMode::Title);
-        if (audio_ && !audioMuted_) { audio_->stopAmbient(); audio_->playBgm("Title.ogg", true); }
+        if (audio_) { audio_->stopAmbient(); audio_->playBgm("Title.ogg", true); }
     }
 }
 
@@ -9299,6 +9346,7 @@ inline PauseUiRect reserveCell(int index) {
 }
 constexpr PauseUiRect pauseReserveRow{286.0f, 212.0f, 174.0f, 70.0f};
 constexpr PauseUiRect questDetailOk{352.0f, 258.0f, 72.0f, 24.0f};
+constexpr PauseUiRect questTrack{62,252,112,34};
 constexpr PauseUiRect pauseQuestListUp{440.0f, 68.0f, 24.0f, 34.0f};
 constexpr PauseUiRect pauseQuestListDown{440.0f, 244.0f, 24.0f, 34.0f};
 constexpr int kPauseQuestRows = 5;
@@ -9977,6 +10025,9 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             auto box=RP(row);
             if(phoneTouch()) phoneButton(r,box,"",selected);
             else ironPanel(r,box,false,selected);
+            if (phoneTouch() && !pauseQuestShowCompleted_ &&
+                (trackedQuest_>=0 ? trackedQuest_ : guide_.quest)==meta.questId)
+                r.drawRect(R(row.x+3,row.y+7,3,24),positiveInk);
             if(questTex) r.drawTexture(questTex,done?Rect{376,389,12,15}:Rect{356,389,10,15},
                 R(row.x+10.0f,row.y+11.0f,done?12.0f:10.0f,15.0f),false,{255,255,255,255});
             if(meta.isMainQuest) badge(r,R(row.x+28.0f,row.y+9.0f,40.0f,19.0f),"MAIN");
@@ -10056,7 +10107,11 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             };
             if (first > 0) arrow(108, true);
             if (first < pauseQuestMaxScroll_) arrow(154, false);
-            if(phoneTouch()) phoneButton(r,RP(questDetailOk),"Close",true);
+            if(phoneTouch()) {
+                if (!layout.completed)
+                    phoneButton(r,RP(questTrack),trackedQuest_==layout.id?"Untrack":"Track",trackedQuest_==layout.id);
+                phoneButton(r,RP(questDetailOk),"Close",true);
+            }
             else {
                 ironPanel(r,RP(questDetailOk),false,true);
                 centerLabel(r,RP(questDetailOk),vp_.showControllerHints?"OK (A)":"Close",warmText);
@@ -10201,7 +10256,7 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                 textAt(300,114,display.smooth?"Filter   Smooth":"Filter   Crisp",warmText);
                 textAt(300,138,display.fps?"FPS      ON":"FPS      OFF",warmText);
             } else {
-                textAt(300,90,audioMuted_?"Audio    OFF":"Audio    ON",warmText);
+                textAt(300,90,"BGM " + std::to_string(bgmVolume_) + "%  SFX " + std::to_string(sfxVolume_) + "%",warmText);
                 textAt(300,114,pauseLabel(sumLabel,22),warmText);
                 textAt(300,138,"Filter   Crisp",warmText);
             }
@@ -10235,7 +10290,7 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
                 case 0: label = "Game Speed: " + std::to_string(gameSpeed_) + "x"; break;
                 case 1: label = vp_.hasSecondScreen ? "Display: Cycle Preset" : "Target FPS: " + std::to_string(targetFps_); break;
                 case 2: label = languageId_ == 0 ? "Language: English" : "Language: Francais"; break;
-                case 3: label = audioMuted_ ? "Audio: OFF" : "Audio: ON"; break;
+                case 3: label = phoneUi_ ? "Sound >" : isAudioMuted() ? "Audio: OFF" : "Audio: ON"; break;
                 }
             } else {
                 label = rootLabels[s];
@@ -10316,6 +10371,11 @@ bool GameApp::writeSlotInternal(int slot0to3) {
     st.party = party_;
     st.absentStoryMembers = absentStoryMembers_;
     st.pendingQuestItems = pendingQuestItems_;
+    for (const auto& m : monsters_) {
+        if (!m.eventCombatant || !m.alive || m.hp <= 0 || m.faction != 1) continue;
+        const auto tile = [](float p) { return static_cast<uint8_t>(std::clamp(int(p / 16), 0, 255)); };
+        st.storyEnemies.push_back({m.refId, tile(m.pos.x), tile(m.pos.y), m.hp});
+    }
     if (hasSavedMainHero_) {
         st.prologue = {true, savedMainHero_, savedHeroEquip_, savedHeroEquipItems_,
                        savedHeroShortcuts_, savedHeroPage_};
@@ -10350,7 +10410,7 @@ bool GameApp::loadSlot(int slot0to3) {
     if (slot0to3 < 0 || slot0to3 >= 4) return false;
     NativeSaveState st;
     if (!readSlotState(slot0to3, st)) return false;
-    if (!map_.loadMap(resDir_, st.mapId, db_, audioMuted_ ? nullptr : audio_)) return false;
+    if (!map_.loadMap(resDir_, st.mapId, db_, audio_)) return false;
     revivalQuote_ = -1;
     eventTipToast_.clear();
     eventTipTimer_ = 0.0f;
@@ -10436,6 +10496,8 @@ bool GameApp::loadSlot(int slot0to3) {
     persistentNpcs_ = st.persistentNpcs;
     quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_, events_.completedEvents);
     events_.restoreActorVisibility(db_, hiddenMapActors_);
+    guide_={};
+    trackedQuest_=-1;
     defeatedEventMonsters_.clear();
     hiddenActorNames_.clear();
     npcs_.clear();
@@ -10495,6 +10557,17 @@ bool GameApp::loadSlot(int slot0to3) {
         }
     }
     recomputePartyStats();
+    if (!st.storyEnemies.empty()) {
+        const auto* monsters = db_.table(TableId::MONDATABASE);
+        const auto cb = makeEventCallbacks();
+        for (const auto& enemy : st.storyEnemies) {
+            if (!monsters || enemy.refId >= monsters->rowCount ||
+                enemy.x >= map_.data().width || enemy.y >= map_.data().height) continue;
+            cb.onSpawnActor(1, enemy.refId, enemy.x, enemy.y, true, true);
+            auto& m = monsters_.back();
+            m.hp = std::min(enemy.hp, m.stats.maxHp);
+        }
+    }
     populateMapEntities(map_.mapId());
     map_.snapCamera(party_[activePartyIdx_].pos, vp_);
     setMode(AppMode::Gameplay);
@@ -10642,7 +10715,7 @@ bool GameApp::triggerWorldMapWarp() {
         eventTipTimer_ = 1.5f;
         return false;
     }
-    if (map_.loadMap(resDir_, node.targetMapId, db_, audioMuted_ ? nullptr : audio_)) {
+    if (map_.loadMap(resDir_, node.targetMapId, db_, audio_)) {
         if (node.targetMapId < 256) worldMapVisited_[static_cast<size_t>(node.targetMapId)] = 1;
         portalCooldownSec_ = 1.5f;
         groundLoot_.clearMapDrops();
@@ -10988,6 +11061,11 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             return true;
         }
         const bool isStor = shop_.isStorageMode();
+        if (!vp_.showControllerHints && !isStor && shop_.tabMode() == 0 &&
+            shop_.catalogCount() && shopBuyButton(ox, oy, sc).contains(lx, ly)) {
+            triggerShopPrimaryAction();
+            return true;
+        }
         if (!vp_.showControllerHints && !isStor && shop_.tabMode() == 2 && R(278, 267, 80, 19).contains(lx, ly)) {
             triggerShopPrimaryAction(true);
             return true;
@@ -11010,33 +11088,10 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
         for (int i = start; i < end; ++i) {
             const float iy = 72.0f + static_cast<float>(i - start) * 26.0f;
             if (R(50.0f, iy - 2.0f, 380.0f, 24.0f).contains(lx, ly)) {
-                if (shop_.cursor() == i) {
-                    if (isStor) {
-                        bool ok = (tab == 0) ? inventory_.depositToStorage(i) : inventory_.withdrawFromStorage(i);
-                        const int newTotal = (tab == 0) ? static_cast<int>(inventory_.bag.size())
-                                                        : static_cast<int>(inventory_.storage.size());
-                        shop_.setCursor(shop_.cursor(), newTotal);
-                        eventTipToast_ = ok ? (tab == 0 ? "Deposited item" : "Withdrew item")
-                                            : (tab == 0 ? "Storage full" : "Bag is full");
-                        eventTipTimer_ = 1.6f;
-                    } else if (tab == 0) {
-                        if (shop_.buySelected(inventory_, db_, rngSeed_)) {
-                            quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_, events_.completedEvents);
-                        }
-                    } else if (tab == 1) {
-                        if (shop_.sellBagIndex(i, inventory_, db_)) {
-                            quests_.reconcileItems([this](uint16_t id) { return inventory_.itemCount(id); }, db_, events_.completedEvents);
-                        }
-                        shop_.setCursor(shop_.cursor(), static_cast<int>(inventory_.bag.size()));
-                    } else {
-                        investigateItem(i);
-                    }
-                    if (!isStor && !shop_.statusMessage().empty()) {
-                        eventTipToast_ = shop_.statusMessage();
-                        eventTipTimer_ = 1.6f;
-                    }
-                } else {
+                if (shop_.cursor() != i || (!isStor && tab == 0)) {
                     shop_.setCursor(i, total);
+                } else {
+                    triggerShopPrimaryAction();
                 }
                 return true;
             }
@@ -11358,6 +11413,16 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             }
         } else if (pauseTab_ == 4) {
             if (pauseDetailOpen_) {
+                if (phoneTouch() && !pauseQuestShowCompleted_ && RP(questTrack).contains(lx,ly)) {
+                    const auto active=visibleActiveQuestIndices();
+                    if (pauseCursor_>=0 && pauseCursor_<int(active.size())) {
+                        const int id=quests_.active[active[pauseCursor_]].questId;
+                        trackedQuest_=trackedQuest_==id ? -1 : id;
+                        guide_={};
+                        playSfxById(0);
+                    }
+                    return true;
+                }
                 if (pauseQuestScroll_>0 && R(404.0f, 104.0f, 28.0f, 28.0f).contains(lx, ly)) {
                     pauseQuestScroll_ = std::max(0, pauseQuestScroll_ - 2);
                     return true;

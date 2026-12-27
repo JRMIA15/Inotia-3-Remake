@@ -268,6 +268,73 @@ void blitRgbaToCanvas(std::vector<uint8_t>& canvas, int cw, int ch,
     }
 }
 
+// Carnia's grass also occurs beside roofs, cliffs and ponds. A match on a
+// single row can therefore import a slice of an unrelated object. Finish the
+// terrain at the rim, then let the existing grove pass cover the clearing.
+template<class Stamp>
+void extendCarniaSide(const MapData& map, int dir, int pad, Stamp stamp) {
+    const bool west = dir < 0;
+    const int edge = west ? 0 : map.width - 1;
+    const int x = edge + dir;
+    constexpr int grass = 45;
+    for (int y = 0; y < map.height; ++y) {
+        const auto id = map.baseTileId(edge, y);
+        int fill = grass;
+        int end = 0;
+        // Carry the east exit through the margin. Close the other dirt
+        // patches with the same corner and side tiles used inside m2/m3.
+        if (!west && (id == 33 || id == 42 || id == 120 || id == 129)) {
+            fill = id == 120 ? 129 : id;
+        } else if (west) {
+            switch (id) {
+                case 48: end = 47; break;
+                case 57: end = 53; break;
+                case 50: case 52: case 58: case 60: end = 55; break;
+                case 76: fill = 76; break;
+            }
+        } else {
+            switch (id) {
+                case 47: case 48: end = 46; break;
+                case 53: case 57: end = 49; break;
+                case 55: case 56: case 59: case 60:
+                case 142: case 151: case 160: end = 50; break;
+            }
+        }
+        for (int d = 0; d < pad; d += 16)
+            stamp(x + dir * (d / 16), y, d == 0 && end ? end : fill);
+    }
+
+    // A diagonal cliff continues one row lower. Match its complete end
+    // column, including the transparent lip, before drawing nearby trees.
+    for (int y = 0; y < map.height; ++y) {
+        const auto id = map.baseTileId(edge, y);
+        if (west && id == 76) {
+            for (int d = 0; d < pad; d += 16) stamp(x - d / 16, y + 1, 82);
+        }
+        if (west ? id == 69 : (id == 71 || id == 65)) {
+            stamp(x, y,     west ? 64 : 66);
+            stamp(x, y + 1, west ? 74 : 78);
+            stamp(x, y + 2, west ? 75 : 77);
+            stamp(x, y + 3, west ? 81 : 83);
+            stamp(x, y + 2, west ? 73 : 72);
+            stamp(x, y + 3, west ? 73 : 72);
+            stamp(x, y + 4, west ? 86 : 87);
+        }
+        // The west house ends at the map boundary. m205 contains the
+        // matching 278/289/236/249 facade with its outer column intact.
+        if (west && id == 278 && y + 3 < map.height &&
+            map.baseTileId(edge, y + 1) == 289 && map.baseTileId(edge, y + 2) == 236 &&
+            map.baseTileId(edge, y + 3) == 249) {
+            stamp(x, y, 277);
+            stamp(x, y + 1, 288);
+            stamp(x, y + 2, 227);
+            stamp(x, y + 2, 298);
+            stamp(x, y + 3, 239);
+            stamp(x, y + 4, 252);
+        }
+    }
+}
+
 // Ink only exterior void connected to the texture perimeter. Dark furniture
 // and holes inside the playable room keep their authored colours.
 void paintFoundation(std::vector<uint8_t>& rgba,int w,int h,int padX,int padY) {
@@ -398,6 +465,15 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
     const int tw = cw + padX * 2, th = ch + padY * 2;
     if (padX || padY) {
         std::vector<uint8_t> extended(size_t(tw) * th * 4);
+        // m146 has the same base layer as m2.
+        const bool carnia = mapId_ == 2 || mapId_ == 3 || mapId_ == 146;
+        const bool sacredTree = mapId_ == 1 && map_.width == 20 && map_.height == 36;
+        auto stamp = [&](int x, int y, int id) {
+            if (!id || (x >= 0 && x < map_.width)) return;
+            if (const auto* img = getLocalTile(id))
+                blitRgbaToCanvas(extended, tw, th, *img, padX + x * 16 - img->anchorX,
+                                 padY + y * 16 - img->anchorY, false, false);
+        };
         // Search the map for a matching run of edge tiles with a visible
         // continuation. A repeated roof gets its gable, not a mirrored wall.
         // Fall back to the outermost tile for an unmatched edge.
@@ -409,6 +485,32 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
             const int extent=horizontal?map_.width:map_.height;
             const int length=horizontal?map_.height:map_.width;
             const int dir=side%2?1:-1, edge=dir>0?extent-1:0;
+            if (horizontal && sacredTree) {
+                // m1 ends halfway through the cliff and the fallen log. Its
+                // sparse decorations aren't present in the base-layer sampler.
+                for (int d=0;d<pad;d+=16)
+                    for (int y=0;y<length;++y) stamp(edge+dir*(1+d/16),y,60);
+                if (dir>0) {
+                    // The east 79/84/87 cliff turns into 66/71/77 as on m0.
+                    constexpr int east[][2] = {
+                        {45,60},{45,53},{45,55},{66,59},{71,50},{77,50},{83,46},
+                        {55,60},{59,60},{47,48},{45,45},{45,45},{57,57},
+                        {66,60},{78,60},{77,60},{83,60}
+                    };
+                    for (int i=0;i<17;++i) for (int j=0;j<2;++j)
+                        stamp(extent+j,18+i,east[i][j]);
+                    stamp(extent,18,67);
+                    stamp(extent+1,31,73); stamp(extent+1,32,73); stamp(extent+1,33,86);
+                } else {
+                    stamp(-1,24,64); stamp(-1,25,74); stamp(-1,26,75);
+                    stamp(-1,27,81); stamp(-1,28,86);
+                }
+                continue;
+            }
+            if (horizontal && carnia) {
+                extendCarniaSide(map_, dir, pad, stamp);
+                continue;
+            }
             int dark=0;
             for (int i=0;i<length*16;++i) {
                 const int rim=dir<0?0:extent*16-1;
@@ -469,12 +571,6 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
         // Complete the missing columns with their own ridge, eaves and facade.
         // The authored area is copied back after all margin-only work below.
         if (padX && (mapId_==10 || mapId_==68)) {
-            auto stamp=[&](int x,int y,int id) {
-                if (!id || (x>=0 && x<map_.width)) return;
-                if (const auto* img=getLocalTile(id))
-                    blitRgbaToCanvas(extended,tw,th,*img,padX+x*16-img->anchorX,
-                                     padY+y*16-img->anchorY,false,false);
-            };
             const int extra=(padX+15)/16;
             for (int x=-extra;x<map_.width+extra;++x)
                 for (int y=0;y<map_.height;++y) stamp(x,y,60);
@@ -545,7 +641,7 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
 
             // Preserve the first strip of cliff/path continuation. Beyond it,
             // sample a repeatable patch of ground found beneath this forest.
-            if(id==0 && padX>12) {
+            if(!carnia && !sacredTree && id==0 && padX>12) {
                 int best=0,tx=0,ty=0;
                 for(const auto& f:map_.mapFeatures[0]) {
                     if(f.featureId!=id || fromEdge(f.x)>=5 || f.y>=map_.height || f.x>=map_.width) continue;
@@ -615,6 +711,10 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
                 blitRgbaToCanvas(extended,tw,th,*tree,left,top,flip,false,222+int((f.seed>>3)%35));
             }
         }
+        // Finish the 127/128 fallen log above the grass and tree scatter.
+        if (sacredTree && padX && std::any_of(map_.layerTiles.begin(),map_.layerTiles.end(),
+                [](const auto& t){return t.x==19 && t.y==24 && t.tileId==127;}))
+            stamp(map_.width,24,128);
         // Remove all scatter inside the playable map.
         for (int y=0; y<ch; ++y)
             std::copy_n(canvas.data()+4*y*cw,4*cw,extended.data()+4*((y+padY)*tw+padX));

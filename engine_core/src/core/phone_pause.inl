@@ -267,9 +267,9 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
             centerLabel(r,l.at(12,222,l.w-24,28),canManualSaveSlot(pauseSaveSlot_)?
                 "Choose a slot with the arrows.":"Auto-save is read only.",mutedText);
         } else {
-            const std::string labels[]={"Game speed","Frame rate","Language","Audio","Pixel scale"};
+            const std::string labels[]={"Game speed","Frame rate","Language","Sound","Pixel scale"};
             const std::string values[]={number(gameSpeed_)+"x",number(targetFps_)+" FPS",
-                languageId_?"Francais":"English",audioMuted_?"Off":"On",number(phonePixelScale())+"x"};
+                languageId_?"Francais":"English","BGM / SFX",number(phonePixelScale())+"x"};
             const char* roots[]={"Save / Load","Help","Settings","Return to title"};
             constexpr phone_art::Glyph icons[]={phone_art::Spark,phone_art::Gear,phone_art::Globe,phone_art::Audio,phone_art::Scale};
             for(int i=0;i<systemRowCount();++i) {
@@ -516,7 +516,11 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
     const PhoneLayout l(vp_);
     const auto& m=party_[ci];
     ItemStack item{};
-    if (pauseDetailOpen_) {
+    if (use_.raw>=0) {
+        // A spent die may have been the last item in its bag cell.
+        item.itemId=use_.id;
+        item.count=1;
+    } else if (pauseDetailOpen_) {
         const int raw=inventory_.bagIndexForCell(pauseCursor_);
         if (raw<0) return;
         item=inventory_.bag[raw];
@@ -537,6 +541,27 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
     centerLabel(r,{box.x+52,box.y+9,box.w-64,19},formatItemDisplayName(item,db_),brightGold);
     centerLabel(r,{box.x+52,box.y+28,box.w-64,18},m.name+"  /  "+db_.className(m.classId)+" Lv."+num(m.level),warmText);
     divider(r,box.x+box.w/2,box.y+51,box.w*.46f);
+    if (use_.raw>=0 && (id==811 || id==812) && !use_.targets.empty()) {
+        const auto& b=m.baseStats;
+        const int before[]={b.str,b.dex,b.vit,b.intel,b.men};
+        const char* names[]={"STR","DEX","VIT","INT","MEN"};
+        centerLabel(r,{box.x+7,box.y+76,58,18},"Before",mutedText);
+        centerLabel(r,{box.x+7,box.y+96,58,18},"After",warmText);
+        r.drawRect({box.x+66,box.y+95,280,20},{102,78,47,105});
+        for(int i=0;i<5;++i) {
+            const float x=box.x+66+i*56;
+            const int diff=use_.stats[i]-before[i];
+            const Color ink=diff>0?positiveInk:diff<0?dangerInk:mutedText;
+            centerLabel(r,{x,box.y+57,56,18},names[i],brightGold);
+            centerLabel(r,{x,box.y+76,56,18},num(before[i]),mutedText);
+            centerLabel(r,{x,box.y+96,56,18},num(use_.stats[i]),warmText);
+            centerLabel(r,{x,box.y+115,56,16},diff>0?"+"+num(diff):num(diff),ink);
+        }
+        line(138,"1 die spent. Cancel keeps your old stats.",brightGold);
+        phoneButton(r,l.action(0),"Cancel");
+        phoneButton(r,l.action(2),"Apply",true);
+        return;
+    }
     if (use_.raw>=0) {
         line(61,use_.description,brightGold);
         if (!use_.labels.empty()) line(86,use_.labels[use_.choice],warmText);
@@ -585,7 +610,7 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
         else if (db_.isSkillBookItem(id) || id==1075) effect="Grant 1 skill point to "+m.name+".";
         else if (id==23 || id==971) effect="Choose a weapon to fortify.";
         else if (id==24 || id==972) effect="Choose armor to fortify.";
-        else if (id==811 || id==812) effect="Preview a new distribution of base stats.";
+        else if (id==811 || id==812) effect="Rolling costs 1 die, even if you cancel.";
         else if (id==665 || id==666 || id==719) effect="Unlock a skill for a companion.";
         else if (id==838 || id==839 || (id>=974 && id<=979)) effect="Open to receive the item inside.";
         else if (id==813) effect="Sealed Dice cannot yet be opened.";
@@ -606,5 +631,5 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
     }
     phoneButton(r,l.action(0),"Cancel");
     if (pauseDetailOpen_ && !quest) phoneButton(r,l.action(1),"Drop",false,true,true);
-    if (usable) phoneButton(r,l.action(2),!pauseDetailOpen_?"Unequip":gear?"Equip":"Use",true);
+    if (usable) phoneButton(r,l.action(2),!pauseDetailOpen_?"Unequip":gear?"Equip":(id==811 || id==812)?"Roll":"Use",true);
 }

@@ -373,6 +373,18 @@ bool NativeSave::saveAtomic(const std::string& path, const NativeSaveState& stat
             writeVal(payload, tb.y);
         }
     }
+    // Optional BAT1 tail. The legacy export and the existing v2 prefix are unchanged.
+    if (!state.storyEnemies.empty()) {
+        if (state.storyEnemies.size() > 65535) return false;
+        writeVal<uint32_t>(payload, 0x31544142u);
+        writeVal<uint16_t>(payload, static_cast<uint16_t>(state.storyEnemies.size()));
+        for (const auto& enemy : state.storyEnemies) {
+            writeVal(payload, enemy.refId);
+            writeVal(payload, enemy.x);
+            writeVal(payload, enemy.y);
+            writeVal(payload, enemy.hp);
+        }
+    }
     uint32_t crc = static_cast<uint32_t>(crc32(0L, payload.data(), static_cast<uInt>(payload.size())));
     uint32_t magic = kMagic, ver = kVersion, len = static_cast<uint32_t>(payload.size());
 
@@ -411,6 +423,7 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
     for (auto& member : out.party) member.storedShortcuts = {};
     out.reserveMercenaries = {};
     out.absentStoryMembers.clear();
+    out.storyEnemies.clear();
     out.tombstones.clear();
 
     size_t po = 0;
@@ -731,6 +744,18 @@ bool NativeSave::load(const std::string& path, NativeSaveState& out) {
                             auto& tb = out.tombstones[k];
                             if (!readVal(p, len, po, tb.mapId) || !readVal(p, len, po, tb.mercSlot) ||
                                 !readVal(p, len, po, tb.x) || !readVal(p, len, po, tb.y)) return false;
+                        }
+                        tag = 0;
+                        if (po + 4 <= len && !readVal(p, len, po, tag)) return false;
+                    }
+                    if (tag == 0x31544142u) { // BAT1
+                        uint16_t count = 0;
+                        if (!readVal(p, len, po, count) || count > (len - po) / 8) return false;
+                        out.storyEnemies.resize(count);
+                        for (auto& enemy : out.storyEnemies) {
+                            if (!readVal(p, len, po, enemy.refId) || !readVal(p, len, po, enemy.x) ||
+                                !readVal(p, len, po, enemy.y) || !readVal(p, len, po, enemy.hp) ||
+                                enemy.hp <= 0) return false;
                         }
                     }
                     // Backward compat: backfill equippedItems from equipped IDs for older saves without MEQ1

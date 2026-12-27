@@ -1,10 +1,15 @@
 #include "event_vm.hpp"
+#include "native_save.hpp"
 
 #include <algorithm>
 
 namespace inotia3::native {
 
 namespace {
+
+bool isSpawnCommand(uint8_t op) {
+    return op == 0 || op == 26 || op == 41 || op == 42 || op == 43 || op == 69;
+}
 
 inline uint16_t readU16LE(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
@@ -356,6 +361,68 @@ void EventVm::restoreActorVisibility(const GameDatabase& db, std::unordered_set<
     }
 }
 
+// Read only unambiguous walk triggers. Events with extra requirements,
+// dialogue choices or combat conditions must not yield speculative markers.
+EventVm::QuestArea EventVm::nextQuestArea(const GameDatabase& db, uint16_t questId) const {
+    const auto* info=db.table(TableId::EVTINFOBASE);
+    const auto* cond=db.table(TableId::EVTCONDBASE);
+    if (!info || info->rowSize<8 || !cond || cond->rowSize<6) return {};
+    for (uint32_t i=0;i<info->rowCount;++i) {
+        const auto* event=info->data.data()+i*info->rowSize;
+        const uint32_t first=readU16LE(event);
+        if (first+event[2]>cond->rowCount || completedEvents.count(i)) continue;
+        const auto* row=cond->data.data()+first*cond->rowSize;
+        // Q0's two prologue waves are area-only, gated by the preceding battles.
+        if (questId==0) {
+            if (event[2]!=1 || !((i==3 && completedEvents.count(1)) ||
+                                (i==5 && completedEvents.count(4)))) continue;
+        } else {
+            if (event[2]!=2 || row[0]!=2 || row[1]!=14 || readU16LE(row+2)!=questId) continue;
+            row+=cond->rowSize;
+        }
+        if (row[0]==0 && row[3]>=row[5] && row[2]>=row[4])
+            return {row[1],(row[3]+row[5])/2,(row[2]+row[4])/2};
+    }
+    return {};
+}
+
+// Older saves and map re-entry have objective counters but no live actors.
+// Only recover verified single-wave events. Never replay other script effects.
+void EventVm::restoreQuestBattle(const GameDatabase& db, int mapId, const SaveQuestRecord& quest,
+                                 const EventCallbacks& cb) const {
+    struct Wave { uint16_t map, quest, event; };
+    static constexpr Wave waves[] = {
+        {10,13,0}, {10,14,3}, {10,15,5}, {16,19,19}, {19,40,29}, {45,83,88},
+        {48,84,92}, {91,109,175}, {67,110,181}, {68,153,234}, {107,156,240}
+    };
+    if (quest.complete || !cb.onSpawnActor) return;
+    for (const auto& wave : waves) {
+        if (mapId != wave.map || quest.questId != wave.quest || !completedEvents.count(wave.event)) continue;
+        const auto* info = db.table(TableId::EVTINFOBASE);
+        const auto* cmds = db.table(TableId::EVENTDATABASE);
+        if (!info || info->rowSize < 8 || wave.event >= info->rowCount || !cmds || cmds->rowSize < 10) return;
+        const auto* row = info->data.data() + wave.event * info->rowSize;
+        const uint32_t start = readU16LE(row + 3);
+        const uint32_t end = start + readU16LE(row + 5);
+        if (end > cmds->rowCount) return;
+        const auto meta = db.questMeta(wave.quest);
+        if (meta.completeType != 4 || meta.objectives.size() > quest.objProgress.size()) return;
+        auto defeated = quest.objProgress;
+        for (uint32_t j = start; j < end; ++j) {
+            const auto* op = cmds->data.data() + j * cmds->rowSize;
+            if (!isSpawnCommand(op[0]) || op[1] != 1) continue;
+            const auto id = readU16LE(op + 2);
+            for (size_t k = 0; k < meta.objectives.size(); ++k) {
+                if (meta.objectives[k].targetId != id) continue;
+                if (defeated[k]) --defeated[k];
+                else cb.onSpawnActor(1, id, op[5], op[4], true, true);
+                break;
+            }
+        }
+        return;
+    }
+}
+
 bool EventVm::hasMatchingNpcEvent(const GameDatabase& db, int mapId, uint16_t npcId, const EventCallbacks& cb) const {
     const GameTable* tEvt = db.table(TableId::EVTINFOBASE);
     const GameTable* tCond = db.table(TableId::EVTCONDBASE);
@@ -436,7 +503,7 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
             }
         }
 
-        if (op == 0 || op == 26 || op == 41 || op == 42 || op == 43 || op == 69) {
+        if (isSpawnCommand(op)) {
             const bool forceNew = (op == 42 || op == 26);
             if (cb.onSpawnActor) cb.onSpawnActor(opHi, a, tx, ty, opHi == 1, forceNew);
         } else if (op == 1) {

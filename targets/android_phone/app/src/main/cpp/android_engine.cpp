@@ -167,6 +167,7 @@ int AndroidEngine::onDrawFrame(int targetFps,int savedScale) {
     }
     app_.setPhoneFrameRate(requested ? requested : targetFps, renderFps_);
     if (app_.consumePhoneSystemBack()) hud_.openSystem();
+    if (app_.consumeSoundRequest()) hud_.openSound();
     if (app_.consumeHelpRequest()) {
         hud_.openHelp();
     }
@@ -188,7 +189,7 @@ int AndroidEngine::onDrawFrame(int targetFps,int savedScale) {
         uiAssets_.prepareMinimap(app_.worldMap().data(), snap.mapId);
     }
     hud_.setCheckpointSlot(app_.checkpointSlot());
-    hud_.setMuted(app_.isAudioMuted());
+    hud_.setSoundLevels(app_.bgmVolume(), app_.sfxVolume());
     hud_.setAttackStyle(app_.phoneAttackStyle());
     hud_.render(uiRenderer_, uiAssets_, app_.worldMap().data(), snap, saveSummaries_,
                 app_.gameSpeed(), app_.selectedSaveSlot(), slotExists_,
@@ -204,6 +205,7 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_ || paused_) return;
     if (action == 3) {
+        app_.commitSoundLevels();
         pendingQuickSlot_ = -1;
         hud_.cancelDelete();
         hud_.resetPointers();
@@ -232,6 +234,7 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     if (act.passTouchToGame) {
         app_.handleScreenTouch(act.gameLogicalX, act.gameLogicalY, act.gameTouchAction);
         if (app_.consumePhoneSystemBack()) hud_.openSystem();
+        if (app_.consumeSoundRequest()) hud_.openSound();
     }
     if (action == 0 && hud_.modal() == AndroidModal::None) pendingQuickSlot_ = -1;
     if (act.attackPressed) atkQueued_ = true;
@@ -241,7 +244,16 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     }
     if (act.openSettings || act.returnTitle) app_.openPhoneSystem(act.returnTitle);
     if (act.cycleAttack) app_.cyclePhoneAttack();
-    if (act.toggleAudio) app_.toggleAudio();
+    if (act.soundChannel >= 0) {
+        app_.setSoundLevels(act.soundChannel == 0 ? act.soundLevel : app_.bgmVolume(),
+                            act.soundChannel == 1 ? act.soundLevel : app_.sfxVolume());
+        if (action == 2) {
+            app_.commitSoundLevels();
+            if (act.soundChannel == 1) app_.playSfxById(1);
+        }
+    }
+    if (previousModal == AndroidModal::Sound && hud_.modal() != previousModal)
+        app_.commitSoundLevels();
     if (act.toggleAutoBattle) {
         app_.setAutoBattleEnabled(!app_.autoBattleEnabled());
         showToast(app_.autoBattleEnabled() ? "Auto-Battle: ON" : "Auto-Battle: OFF");
@@ -312,6 +324,22 @@ void AndroidEngine::onKey(int keyCode, bool down) {
         hud_.cancelDelete();
     }
 
+    if (down && hud_.modal() == AndroidModal::Sound) {
+        if (keyCode == 4 || keyCode == 97) {
+            app_.commitSoundLevels();
+            hud_.closeModal();
+        } else if (keyCode == 19 || keyCode == 20) {
+            hud_.selectSoundChannel(keyCode == 19 ? 0 : 1);
+        } else if (keyCode == 21 || keyCode == 22) {
+            const int change = keyCode == 21 ? -5 : 5;
+            const bool music = hud_.soundChannel() == 0;
+            app_.setSoundLevels(app_.bgmVolume() + (music ? change : 0),
+                                app_.sfxVolume() + (music ? 0 : change));
+            if (!music) app_.playSfxById(1);
+        }
+        return;
+    }
+
     // Held D-Pad directions
     if (keyCode == 19) { dpadY_ = down ? -1.0f : (dpadY_ < 0.0f ? 0.0f : dpadY_); return; }
     if (keyCode == 20) { dpadY_ = down ? 1.0f : (dpadY_ > 0.0f ? 0.0f : dpadY_); return; }
@@ -370,6 +398,7 @@ void AndroidEngine::onAnalog(float lx, float ly) {
 
 void AndroidEngine::onPause() {
     std::lock_guard<std::mutex> lock(mtx_);
+    app_.commitSoundLevels();
     paused_ = true;
     pendingQuickSlot_ = -1;
     hud_.cancelDelete();
@@ -391,6 +420,7 @@ void AndroidEngine::onResume() {
 void AndroidEngine::shutdown() {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_) return;
+    app_.commitSoundLevels();
     uiRenderer_.onContextLost();
     if (render2d_) render2d_->onContextLost();
     app_.onRenderContextLost(nullptr);

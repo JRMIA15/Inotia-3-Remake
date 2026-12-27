@@ -2,6 +2,7 @@
 #include "phone_skill_text.hpp"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -15,6 +16,100 @@
 
 namespace inotia3::native {
 struct CheckpointTest {
+    static bool questGuide(GameApp& app) {
+        auto enter=[&](int id) {
+            app.npcs_.clear();
+            app.monsters_.clear();
+            app.eventCombatActive_=false;
+            if (!app.map_.loadMap(app.resDir_,id,app.db_)) return false;
+            app.populateMapEntities(id);
+            app.refreshQuestGuide();
+            return true;
+        };
+        app.quests_={};
+        app.events_.reset();
+        app.quests_.acceptQuest(5);
+        if (!enter(2) || app.guide_.exit!=0 || !enter(0) || app.guide_.exit!=1) return false;
+        if (!enter(1) || app.guide_.npc!=51 || app.guide_.exit!=-1 ||
+            app.guide_.target.x!=168 || app.guide_.target.y!=152) return false;
+        app.quests_.acceptQuest(9);
+        app.setMode(AppMode::PauseMenu);
+        app.openPhonePage(4);
+        app.selectJournalEntry(false,1);
+        const auto tap=[&](float x,float y){
+            return app.handleScreenTouch(320+(x-240)*app.phonePauseScale,160+(y-160)*app.phonePauseScale,0);
+        };
+        if (!tap(200,125) || !app.pauseDetailOpen_ || !tap(110,268) || app.trackedQuest_!=9 ||
+            !tap(110,268) || app.trackedQuest_!=-1 || !tap(110,268) || app.trackedQuest_!=9) return false;
+        app.setMode(AppMode::Gameplay);
+        app.refreshQuestGuide();
+        if (app.guide_.exit!=0) return false;
+        app.quests_={};
+        app.quests_.acceptQuest(13);
+        if (!enter(2) || app.guide_.quest!=-1) return false;
+        app.quests_.acceptQuest(1);
+        app.refreshQuestGuide();
+        if (app.guide_.exit!=3) return false;
+        app.quests_.setQuestState(1,2);
+        app.refreshQuestGuide();
+        if (app.guide_.npc!=7 || app.guide_.exit!=-1) return false;
+        app.quests_.setQuestState(1,3);
+        app.refreshQuestGuide();
+        if (app.guide_.quest!=-1) return false;
+        app.quests_.acceptQuest(82);
+        if (!enter(46) || app.guide_.exit!=-1 || app.guide_.target.y!=616) return false;
+        app.events_.completedEvents.insert(90);
+        app.refreshQuestGuide();
+        if (app.guide_.exit!=47) return false;
+        app.quests_={};
+        app.quests_.acceptQuest(3);
+        if (!enter(2) || app.guide_.npc!=10) return false;
+        app.quests_={};
+        app.quests_.acceptQuest(11);
+        app.events_.completedEvents.insert(16);
+        if (!enter(4) || app.guide_.exit==11) return false;
+        app.quests_.setQuestState(17,3);
+        app.quests_.setQuestState(18,3);
+        for(int n=0;n<4 && app.guide_.exit!=11;++n) app.refreshQuestGuide();
+        return app.guide_.exit==11;
+    }
+
+    static bool captureRespawn(GameApp& app) {
+        // Q124 asks for 20 captures, but m39 only has ten spawns of monster 148.
+        if (!app.map_.loadMap(app.resDir_, 39, app.db_)) return false;
+        app.quests_.acceptQuest(124);
+        app.npcs_.clear();
+        app.monsters_.clear();
+        app.eventCombatActive_ = false;
+        app.populateMapEntities(39);
+        auto& hero = app.party_[app.activePartyIdx_];
+        for (auto& m : app.monsters_) {
+            if (m.refId != 148) continue;
+            hero.pos = m.pos;
+            m.hp = m.stats.maxHp / 4;
+            if (!app.checkMonsterLowHpTrigger(m, m.stats.maxHp) || m.canAutoRespawn) return false;
+            if (!app.interactNearestNpc()) return false;
+            return !m.alive && m.canAutoRespawn && m.respawnTimerSec > 0 &&
+                   app.quests_.questState(124) == 1;
+        }
+        return false;
+    }
+
+    static bool concurrentObjectives(GameApp& app) {
+        app.quests_.acceptQuest(35);
+        app.quests_.acceptQuest(40);
+        for (int i = 0; i < 6; ++i) {
+            Entity target;
+            target.id = 500 + i;
+            target.refId = i < 3 ? 48 : 49;
+            target.stats.maxHp = 100;
+            target.hp = 25;
+            if (!app.checkMonsterLowHpTrigger(target, 100) || target.alive) return false;
+        }
+        if (!app.quests_.canTurnIn(40) || app.quests_.canTurnIn(35)) return false;
+        return app.quests_.objectChange(128, false, app.db_) && app.quests_.objectChange(129, false, app.db_);
+    }
+
     static bool phoneMovement(GameApp& app) {
         app.setMode(AppMode::Gameplay);
         app.events_.active=false;
@@ -168,21 +263,30 @@ struct CheckpointTest {
         app.useOrEquipBagIndexForChar(0,0);
         app.applyItemUse();
         bool kept=bag.size()==1 && bag[0].itemId==813;
-        bag.clear(); bag.push_back({811,1});
+        bag={{811,2},{839,1}};
         const auto seed=app.rngSeed_;
+        const auto base=[&]() {
+            const auto& b=hero.baseStats;
+            return std::array<int,5>{b.str,b.dex,b.vit,b.intel,b.men};
+        };
+        const auto before=base();
         app.useOrEquipBagIndexForChar(0,0);
-        auto stats=app.use_.stats;
-        app.openPhonePage(1);
-        bool dice=kept && app.use_.raw<0 && app.rngSeed_==seed && bag.size()==1;
+        const auto first=app.rngSeed_;
+        const bool cancelled=app.touchPhonePause(208,235);
+        bool dice=kept && cancelled && app.use_.raw<0 && first!=seed && bag[0].count==1 && base()==before;
         app.useOrEquipBagIndexForChar(0,0);
+        const auto stats=app.use_.stats;
+        dice=dice && base()==before && app.rngSeed_!=first && bag.size()==1 && bag[0].itemId==839;
+        dice=dice && app.touchPhonePause(432,235);
         app.applyItemUse();
-        dice=dice && bag.empty() && stats[0]==hero.baseStats.str && app.rngSeed_!=seed;
+        dice=dice && bag.size()==1 && bag[0].itemId==839 && base()==stats;
         bag={{812,1}};
         app.useOrEquipBagIndexForChar(0,0);
         const auto chaos=app.use_.stats;
         dice=dice && chaos[0]+chaos[1]+chaos[2]+chaos[3]+chaos[4]==
             stats[0]+stats[1]+stats[2]+stats[3]+stats[4];
         app.openPhonePage(1);
+        dice=dice && bag.empty() && base()==stats;
         bag.clear(); bag.push_back({839,1});
         app.useOrEquipBagIndexForChar(0,0);
         app.applyItemUse();
@@ -258,13 +362,25 @@ struct CheckpointTest {
         const auto pausedTime=app.daySeconds_;
         app.tick(.1f,{},.1f);
         const bool frozen=app.daySeconds_==pausedTime;
-        const auto before=app.climate_;
+        const auto previousClimate=app.climate_;
         app.handleScreenTouch(80+.75f*420,40+.75f*285,0);
-        bool weather=frozen && before!=app.climate_;
-        const auto mute=app.isAudioMuted();
-        app.toggleAudio();
-        bool audio=app.isAudioMuted()!=mute;
-        app.toggleAudio();
+        bool weather=frozen && previousClimate!=app.climate_;
+        const int oldBgm = app.bgmVolume(), oldSfx = app.sfxVolume();
+        app.handleScreenTouch(80+.75f*332,40+.75f*201,0);
+        bool audio = app.consumeSoundRequest() && !app.consumeSoundRequest() &&
+                     app.bgmVolume()==oldBgm && app.sfxVolume()==oldSfx;
+        app.setSoundLevels(-10, 125);
+        audio = audio && !app.isAudioMuted() && app.bgmVolume()==0 && app.sfxVolume()==100;
+        app.setSoundLevels(35, 0);
+        app.commitSoundLevels();
+        {
+            std::ifstream options(app.saveDir_+"/phone-options.txt");
+            int mute, climate, bgm, sfx;
+            audio = audio && (options >> mute >> climate >> bgm >> sfx) &&
+                    !mute && climate==app.climate_ && bgm==35 && sfx==0;
+        }
+        app.setSoundLevels(oldBgm,oldSfx);
+        app.commitSoundLevels();
         std::cout<<"Awakening "<<awaken<<" reload "<<reload<<" drop pool "<<dropped<<std::endl;
         std::cout<<"Fortify "<<fortify<<" dice "<<dice<<" seal "<<seal<<" dialog "<<dialog
                  <<" weather "<<weather<<" audio "<<audio<<std::endl;
@@ -315,6 +431,38 @@ int main(int argc, char** argv) {
     using namespace inotia3::native;
     GameApp app;
     CHECK(app.init(resDir, saveDir, {512, 384, true}, nullptr), "GameApp::init failed");
+
+    // Verify the old-save fallback against T64, including repeated targets.
+    struct Encounter { uint16_t event, map, quest; };
+    const Encounter encounters[] = {
+        {0,10,13}, {3,10,14}, {5,10,15}, {19,16,19}, {29,19,40}, {88,45,83},
+        {92,48,84}, {175,91,109}, {181,67,110}, {234,68,153}, {240,107,156}
+    };
+    for (const auto& wave : encounters) {
+        EventVm vm;
+        EventCallbacks cb;
+        QuestManager quests;
+        quests.acceptQuest(wave.quest);
+        const auto& db = app.database();
+        const auto meta = db.questMeta(wave.quest);
+        CHECK(!meta.objectives.empty(), "Story wave must have objectives");
+        size_t remaining = 0;
+        for (const auto& obj : meta.objectives) remaining += obj.requiredCount;
+        quests.onMonsterKilled(meta.objectives.back().targetId, db);
+        std::vector<uint16_t> restored;
+        cb.onSpawnActor = [&](uint8_t, uint16_t id, int, int, bool, bool) { restored.push_back(id); };
+        vm.restoreQuestBattle(db, wave.map, quests.active.front(), cb);
+        vm.completedEvents.insert(wave.event);
+        vm.restoreQuestBattle(db, -1, quests.active.front(), cb);
+        CHECK(restored.empty(), "No recovery before event or on another map");
+        vm.restoreQuestBattle(db, wave.map, quests.active.front(), cb);
+        CHECK(restored.size() + 1 == remaining, "Only outstanding story targets should respawn");
+        for (const auto id : restored) quests.onMonsterKilled(id, db);
+        CHECK(quests.canTurnIn(wave.quest), "Recovered targets must suffice for quest completion");
+        restored.clear();
+        vm.restoreQuestBattle(db, wave.map, quests.active.front(), cb);
+        CHECK(restored.empty(), "Completed battles must stay cleared");
+    }
 
     // [1/5] Strict Asset & Sprite Decode Check (zero NDEBUG strip!)
     const auto& cs = app.database().mapColorSet(app.worldMap().colorSetId());
@@ -432,6 +580,21 @@ int main(int argc, char** argv) {
     CHECK(app.monsters()[0].faction == 1u, "Imp Pursuer must have Hostile faction=1");
     CHECK(app.partyEntities()[0].isHostileTo(app.monsters()[0]), "Lasiel must be hostile to Imp Pursuer");
     CHECK(app.monsters()[0].isHostileTo(app.partyEntities()[0]), "Imp Pursuer must be hostile to Lasiel");
+    {
+        const auto count = app.monsters().size();
+        CHECK(app.saveSlot(1) && app.loadSlot(1), "Reload Lasiel during first battle");
+        CHECK(app.monsters().size() == count && app.monsters()[0].eventCombatant &&
+              app.questManager().questState(13) == 1, "Reload must preserve Q13 enemies before event 1");
+        const auto path = saveDir + "/native_slot2.sav";
+        NativeSaveState battle{};
+        CHECK(NativeSave::load(path, battle) && battle.storyEnemies.size() == count, "Read battle snapshot");
+        battle.storyEnemies[0].hp = 1;
+        CHECK(NativeSave::saveAtomic(path, battle) && app.loadSlot(1) && app.monsters().size() == count &&
+              app.monsters()[0].hp == 1, "Reload must retain damage to story enemies");
+        battle.storyEnemies.clear();
+        CHECK(NativeSave::saveAtomic(path, battle) && app.loadSlot(1) && app.monsters().size() == count,
+              "Pre-BAT1 saves must recover the missing Q13 encounter");
+    }
 
     {
         // Regression: Lasiel basic attack must engage, deal damage (not 0-damage freeze), and recover to Idle
@@ -1205,7 +1368,10 @@ int main(int argc, char** argv) {
     {
         GameApp phone;
         phone.enablePhoneUI();
+        std::ofstream(saveDir+"/phone-options.txt") << "1 1";
         CHECK(phone.init(resDir,saveDir,{640,320,false,false,false},nullptr),"Phone init failed");
+        CHECK(phone.bgmVolume()==0 && phone.sfxVolume()==0, "Legacy phone mute silences both channels");
+        phone.setSoundLevels(100,100);
         phone.startNewGame(0);
         CHECK(CheckpointTest::phoneRegression(phone),"Phone gameplay regression");
         phone.startNewGame(0);
@@ -1311,6 +1477,25 @@ int main(int argc, char** argv) {
         CHECK(phone.deleteSlot(2),"Delete temporary slot");
         CheckpointTest::settle(phone);
         CHECK(!phone.slotExists(2) && phone.checkpointSlot()==-1,"Deleting slot cancels queued writes");
+
+        // The 480 x 320 shop is centered in this 640 x 320 viewport.
+        CHECK(phone.openShop(shopNpcId) && phone.shop().catalogCount() >= 2, "Open phone catalog");
+        const auto selected = phone.shop().catalogSlot(1);
+        bag.gold = 2 * selected.buyPrice + 100;
+        const int startingGold = bag.gold;
+        const auto startingCount = bag.itemCount(selected.itemId);
+        auto shopTap = [&](float x, float y) { return phone.handleScreenTouch(80 + x, y, 0); };
+        CHECK(shopTap(200, 82) && shopTap(200, 82) && shopTap(200, 108) && shopTap(200, 108) &&
+              phone.shop().cursor() == 1 && bag.gold == startingGold &&
+              bag.itemCount(selected.itemId) == startingCount, "Repeated row taps must only select");
+        CHECK(shopTap(352, 277) && bag.gold == startingGold, "Gap before Close must be inert");
+        CHECK(shopTap(285, 277) && bag.gold == startingGold - selected.buyPrice &&
+              bag.itemCount(selected.itemId) == startingCount + 1, "Buy must purchase the selected item once");
+        CHECK(shopTap(397, 277) && phone.mode() == AppMode::Gameplay &&
+              bag.gold == startingGold - selected.buyPrice, "Close must not buy again");
+        CHECK(CheckpointTest::concurrentObjectives(phone), "Capturing Q35 orcs must not strand Q40");
+        CHECK(CheckpointTest::captureRespawn(phone), "Q124 needs respawn after collecting the wounded NPC");
+        CHECK(CheckpointTest::questGuide(phone), "Quest guide must follow portals, goals and turn-ins");
     }
 
     // Early Carnia join regression. Loading must never create an ally before the join,

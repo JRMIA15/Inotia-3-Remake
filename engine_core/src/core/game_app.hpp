@@ -186,8 +186,12 @@ public:
     }
     void resetOutOfCombatTimer();
     void playSfxById(int16_t sfxId) const;
-    void toggleAudio();
-    bool isAudioMuted() const { return audioMuted_; }
+    int bgmVolume() const { return bgmVolume_; }
+    int sfxVolume() const { return sfxVolume_; }
+    bool isAudioMuted() const { return !bgmVolume_ && !sfxVolume_; }
+    void setSoundLevels(int bgm, int sfx);
+    void commitSoundLevels();
+    bool consumeSoundRequest() { bool r = soundRequested_; soundRequested_ = false; return r; }
     int titleCursor() const { return titleCursor_; }
     int titleFocus() const { return titleSavePickerOpen_ ? titleSaveSlot_ + 2 : titleCursor_; }
     bool anySaveExists() const;
@@ -286,6 +290,21 @@ private:
         bool taken;
     };
     std::vector<QuestPickup> questPickups_;
+    struct GuideMap {
+        bool loaded=false;
+        std::vector<uint16_t> exits, monsters;
+    };
+    std::vector<GuideMap> guideMaps_;
+    struct QuestGuide {
+        int quest=-1, map=-1, exit=-1, npc=-1;
+        Vec2 target{}, waypoint{};
+        float refresh=0;
+    } guide_;
+    int trackedQuest_=-1;
+    bool canWalkToMap(int from, int to) const;
+    bool portalBlocked(const MapPortal& portal) const;
+    void refreshQuestGuide();
+    void drawQuestGuide(IRender2D& r, const WorldView& view) const;
     std::vector<uint16_t> pendingQuestItems_;
     float retryGrantSec_ = 0.0f;
     ShopSession shop_;
@@ -367,7 +386,8 @@ private:
     bool pauseDetailOpen_ = false;
     bool pauseHelpRequested_ = false;
     bool pauseDisplayCycleRequested_ = false;
-    bool audioMuted_ = false;
+    int bgmVolume_ = 100, sfxVolume_ = 100;
+    bool soundRequested_ = false, soundDirty_ = false;
     bool climate_=true;
     double daySeconds_=0;
     void savePhoneOptions() const;

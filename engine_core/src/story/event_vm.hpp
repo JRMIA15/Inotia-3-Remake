@@ -10,6 +10,8 @@
 
 namespace inotia3::native {
 
+struct SaveQuestRecord;
+
 struct EventTriggerContext {
     int mapId = -1;
     int heroTileX = 0;
@@ -120,7 +122,11 @@ public:
     std::unordered_set<uint16_t> completedEvents;
 
     uint16_t soleJoinedActor(const GameDatabase& db) const;
+    struct QuestArea { int map=-1, x=0, y=0; };
+    QuestArea nextQuestArea(const GameDatabase& db, uint16_t questId) const;
     void restoreActorVisibility(const GameDatabase& db, std::unordered_set<uint64_t>& hidden) const;
+    void restoreQuestBattle(const GameDatabase& db, int mapId, const SaveQuestRecord& quest,
+                            const EventCallbacks& cb) const;
     void reset();
     bool checkAndTriggerEvents(const GameDatabase& db, const EventTriggerContext& ctx, const EventCallbacks& cb);
     bool hasMatchingNpcEvent(const GameDatabase& db, int mapId, uint16_t npcId, const EventCallbacks& cb) const;

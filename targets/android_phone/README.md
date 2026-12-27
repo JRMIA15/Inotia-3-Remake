@@ -41,7 +41,13 @@ The importer accepts files under `assets/common/game_res/`, `assets/game_res/` o
 
 ## Touch controls
 
-Drag the floating stick to move. Use the sword to attack and the surrounding buttons for shortcuts. Tap the minimap to pin a point or open the world map. Open **MENU** to pause and inspect party members, gear, skills and quests. Open **SYS → Settings** for game speed, frame target, language, audio and pixel scale.
+Drag the floating stick to move. Use the sword to attack and the surrounding buttons for shortcuts. Tap the minimap to pin a point or open the world map. Open **MENU** to pause and inspect party members, gear, skills and quests. Open **SYS → Settings** for game speed, frame target, language, sound and pixel scale.
+
+A small mint arrow points toward a nearby quest target or the next exit. Main quests take priority. Open an active quest in the journal and tap **Track** to focus on it for this session. **Untrack** returns to automatic selection. The green strip marks the current choice. Some scripted objectives have no known destination.
+
+In Gear, **Roll** spends one die immediately. Compare the five base stats and their changes before choosing **Apply** or **Cancel**. Cancel keeps your previous stats and the die stays spent.
+
+Open **SYS → Sound** from the title screen or during play. Tap or drag the **Music (BGM)** and **Sound effects (SFX)** sliders independently. SFX includes ambient sounds. Set either slider to 0% to silence it. With a controller, use up/down to select a slider, left/right to adjust it in 5% steps and B to go back. Music continues across areas that share the same track.
 
 The world defaults to 5×. Switch to 4× to see more terrain without resizing the touch controls. Try 60 FPS if the phone cannot sustain the 120 FPS target.
 

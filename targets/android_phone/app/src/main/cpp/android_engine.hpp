@@ -35,12 +35,19 @@ class AndroidAudioSink final : public native::IAudioSink {
 public:
     explicit AndroidAudioSink(const AudioCallbacks& cbs) : cbs_(cbs) {}
     void playBgm(const std::string& filename, bool loop) override {
-        if (cbs_.onDestroy && bgmCreated_) cbs_.onDestroy(1);
-        if (cbs_.onCreate) cbs_.onCreate(1, filename, true);
+        if (filename.empty()) { stopBgm(); return; }
+        // onSoundCreate replaces the previous slot. Keep it for adjacent maps
+        // using the same track so Android can reuse the live MediaPlayer.
+        if (filename != bgmName_ && cbs_.onCreate) {
+            cbs_.onCreate(1, filename, true);
+            bgmName_ = filename;
+        }
         if (cbs_.onPlay) cbs_.onPlay(1, loop ? -1 : 1);
-        bgmCreated_ = true;
     }
-    void stopBgm() override { if (cbs_.onStop) cbs_.onStop(1); }
+    void stopBgm() override {
+        if (cbs_.onStop) cbs_.onStop(1);
+        bgmName_.clear();
+    }
     void playAmbient(const std::string& filename, bool /*loop*/) override {
         if (cbs_.onPlayAmbient) cbs_.onPlayAmbient(filename);
     }
@@ -67,7 +74,7 @@ public:
 
 private:
     const AudioCallbacks& cbs_;
-    bool bgmCreated_ = false;
+    std::string bgmName_;
     int nextSfx_ = 10;
     std::unordered_map<std::string, int> sfxIds_;
 };
