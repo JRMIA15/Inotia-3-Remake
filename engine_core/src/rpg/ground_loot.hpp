@@ -40,6 +40,8 @@ struct LootPickupMsg {
 class GroundLootSystem {
 public:
     static constexpr size_t kMaxMapDrops = 16;          // MAPITEMSYSTEM_Create @ 0x093fa4
+    // The second half is reserved for exact stacks dropped by the player.
+    static constexpr size_t kTotalSlots = kMaxMapDrops * 2;
     static constexpr uint16_t kDeadMercenaryItemId = 0x022Fu; // 559, AddDeadMercenary @ 0x093e88
     static constexpr size_t kMaxTombstones = 8;
     static constexpr size_t kMaxLootMsgs = 6;
@@ -61,12 +63,12 @@ public:
     void tick(float dt);
 
     size_t activeDropCount() const;
-    const std::array<GroundDrop, kMaxMapDrops>& drops() const { return drops_; }
+    const std::array<GroundDrop, kTotalSlots>& drops() const { return drops_; }
     const std::array<DeadMercTombstone, kMaxTombstones>& tombstones() const { return tombstones_; }
     const std::array<LootPickupMsg, kMaxLootMsgs>& messages() const { return messages_; }
 
 private:
-    std::array<GroundDrop, kMaxMapDrops> drops_{};
+    std::array<GroundDrop, kTotalSlots> drops_{};
     std::array<DeadMercTombstone, kMaxTombstones> tombstones_{};
     std::array<LootPickupMsg, kMaxLootMsgs> messages_{};
     uint32_t nextSeq_ = 1u;

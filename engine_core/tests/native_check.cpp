@@ -47,6 +47,22 @@ struct CheckpointTest {
             return false;
         }
         app.monsters_.pop_back();
+        Entity barrier{};
+        barrier.alive=true;
+        barrier.pos={120,104};
+        bool solid=false;
+        for (int id=0;id<1000 && !solid;++id) {
+            if (app.db_.npcInfo(id).displayType!=0) continue;
+            barrier.refId=id;
+            app.npcs_={barrier};
+            solid=app.isBlockedBySolidNpc(leader.pos,barrier.pos);
+        }
+        leader.atkCooldown=0;
+        if (!solid || app.triggerAttack()) {
+            std::cerr<<"Solid NPC found "<<solid<<", in-range attack was not blocked"<<std::endl;
+            return false;
+        }
+        app.npcs_.clear();
         terrain.baseLayer[6*40+7]=0x8222;
         leader.atkCooldown=0;
         if (app.triggerAttack()) return false;
@@ -135,15 +151,38 @@ struct CheckpointTest {
         bool fortify=!app.use_.targets.empty() && bag.size()==2;
         app.applyItemUse();
         fortify=fortify && bag.size()==1 && bag[0].uid==42 && bag[0].enchantLevel==1;
+        uint16_t armor=0;
+        for (uint16_t id=1;id<1000;++id) {
+            if ((app.db_.itemClassFlags(id)&4) && app.db_.itemEquipSlot(id)>=0 && !app.db_.isQuestItem(id)) {
+                armor=id;
+                break;
+            }
+        }
+        for (int book:{24,971,972}) {
+            bag={{uint16_t(book),1},{book==971?st.itemId:armor,1}};
+            app.useOrEquipBagIndexForChar(0,0);
+            app.applyItemUse();
+            fortify=fortify && bag.size()==1 && bag[0].enchantLevel==1;
+        }
+        bag={{813,1}};
+        app.useOrEquipBagIndexForChar(0,0);
+        app.applyItemUse();
+        bool kept=bag.size()==1 && bag[0].itemId==813;
         bag.clear(); bag.push_back({811,1});
         const auto seed=app.rngSeed_;
         app.useOrEquipBagIndexForChar(0,0);
         auto stats=app.use_.stats;
         app.openPhonePage(1);
-        bool dice=app.use_.raw<0 && app.rngSeed_==seed && bag.size()==1;
+        bool dice=kept && app.use_.raw<0 && app.rngSeed_==seed && bag.size()==1;
         app.useOrEquipBagIndexForChar(0,0);
         app.applyItemUse();
         dice=dice && bag.empty() && stats[0]==hero.baseStats.str && app.rngSeed_!=seed;
+        bag={{812,1}};
+        app.useOrEquipBagIndexForChar(0,0);
+        const auto chaos=app.use_.stats;
+        dice=dice && chaos[0]+chaos[1]+chaos[2]+chaos[3]+chaos[4]==
+            stats[0]+stats[1]+stats[2]+stats[3]+stats[4];
+        app.openPhonePage(1);
         bag.clear(); bag.push_back({839,1});
         app.useOrEquipBagIndexForChar(0,0);
         app.applyItemUse();
@@ -182,7 +221,15 @@ struct CheckpointTest {
         for (size_t i=0;i<GroundLootSystem::kMaxMapDrops;++i)
             dropped=dropped && app.groundLoot_.dropFromBag(app.inventory_,0,1,hero.pos);
         dropped=dropped && !app.groundLoot_.dropFromBag(app.inventory_,0,1,hero.pos) &&
-            bag.size()==1 && !app.groundLoot_.spawnDrop(23,1,hero.pos);
+            bag.size()==1 && app.groundLoot_.spawnDrop(23,1,hero.pos);
+        bag.assign(Inventory::kNormalSlots,st);
+        app.inventory_.storage.clear();
+        const int hand=app.db_.itemEquipSlot(st.itemId);
+        app.inventory_.equipped[0][hand]=st.itemId;
+        app.inventory_.equippedItems[0][hand]=st;
+        app.makeEventCallbacks().onActorEquip(0,0,st.itemId,true);
+        dropped=dropped && app.inventory_.storage.size()==1 &&
+            app.inventory_.storage[0].uid==42 && app.inventory_.storage[0].enchantLevel==1;
         app.groundLoot_.clearAll();
         app.groundLoot_.spawnDrop(st.itemId,1,hero.pos);
         dropped=dropped && !app.groundLoot_.tryPickupNearest(hero.pos,18,drop);
@@ -194,14 +241,26 @@ struct CheckpointTest {
         app.events_.dialogText="Hi";
         enemy.refId=11;
         bool dialog=!app.visibleMonster(enemy);
+        app.events_.activeSpeakerType=1;
+        app.events_.activeSpeakerId=enemy.refId;
+        app.monsters_={enemy,enemy};
+        app.monsters_[1].id=112;
+        dialog=dialog && app.visibleMonster(app.monsters_[0]) && !app.visibleMonster(app.monsters_[1]);
+        app.events_.activeSpeakerType=0;
+        app.makeEventCallbacks().onMoveActor(1,enemy.refId,4,4);
+        app.monsters_[0].hasCutsceneMove=false;
+        dialog=dialog && app.visibleMonster(app.monsters_[0]);
         enemy.eventCombatant=true;
         dialog=dialog && app.visibleMonster(enemy);
         app.events_.dialogText.clear();
         app.setMode(AppMode::Gameplay);
         app.openPhoneSystem(false);
+        const auto pausedTime=app.daySeconds_;
+        app.tick(.1f,{},.1f);
+        const bool frozen=app.daySeconds_==pausedTime;
         const auto before=app.climate_;
         app.handleScreenTouch(80+.75f*420,40+.75f*285,0);
-        bool weather=before!=app.climate_;
+        bool weather=frozen && before!=app.climate_;
         const auto mute=app.isAudioMuted();
         app.toggleAudio();
         bool audio=app.isAudioMuted()!=mute;

@@ -29,3 +29,8 @@ Verify no silent deletion or rerolls, no pursuit after release, no target throug
 - Checked manual range, passive hold, item confirmation, companion awakening, wrong class, save/load, dialogue visibility, drop pool, audio state and climate toggle. The tests sample these paths. They do not measure device frame pacing, audio output or every map.
 - Local Gradle unit tests and ARM64 APK build passed. Verified label, icon densities, signature and unchanged package. No deployment.
 - Deviations and remaining checks are recorded in PORTING_NOTES.md.
+
+## Review and fixes
+- Reproduced attacks through solid NPCs, a full manual pool blocking automatic loot and visibility errors with identical monster templates. Added regression checks and fixed all three.
+- Preserve displaced story gear in storage, record scene participation per instance, and defer unreachable companion targets. Keep the original handheld sidestep.
+- The UI preview exposed an inconsistent remaining-points counter and an ambiguous bag location. Both now reflect the active preview and visible bag grid.

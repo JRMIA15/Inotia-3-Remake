@@ -37,7 +37,9 @@ bool GroundLootSystem::dropFromBag(Inventory& bag,int index,int count,Vec2 pos) 
     if (index<0 || size_t(index)>=bag.bag.size() || count<=0) return false;
     auto item=bag.bag[index];
     if (!item.itemId || count>item.count || GameDatabase::isBackpackItem(item.itemId)) return false;
-    for (auto& slot:drops_) if (!slot.active) {
+    for (size_t i=kMaxMapDrops;i<drops_.size();++i) {
+        auto& slot=drops_[i];
+        if (slot.active) continue;
         item.count=count;
         slot={true,item.itemId,uint16_t(count),pos,nextSeq_++,false,0,item,true};
         if (bag.removeBagIndex(index,count)) return true;
@@ -49,7 +51,10 @@ bool GroundLootSystem::dropFromBag(Inventory& bag,int index,int count,Vec2 pos) 
 
 void GroundLootSystem::restorePickup(const GroundDrop& drop) {
     // Called synchronously if the bag rejected a pickup, before any new spawn.
-    for (auto& slot:drops_) if (!slot.active) {
+    const size_t first=drop.original.itemId ? kMaxMapDrops : 0;
+    for (size_t i=first;i<first+kMaxMapDrops;++i) {
+        auto& slot=drops_[i];
+        if (slot.active) continue;
         slot=drop;
         slot.pickupDelay=.5f;
         return;
@@ -142,7 +147,7 @@ bool GroundLootSystem::tryPickupNearest(Vec2 heroPos, float radiusPx, GroundDrop
     const float rSq = radiusPx * radiusPx;
     int bestIdx = -1;
     float bestDSq = rSq + 1.0f;
-    for (size_t i = 0; i < kMaxMapDrops; ++i) {
+    for (size_t i = 0; i < drops_.size(); ++i) {
         if (!drops_[i].active) continue;
         const float dx = drops_[i].pos.x - heroPos.x;
         const float dy = drops_[i].pos.y - heroPos.y;

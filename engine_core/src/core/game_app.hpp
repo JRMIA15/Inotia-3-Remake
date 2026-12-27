@@ -474,6 +474,8 @@ private:
     void queueCheckpoint();
     void processCheckpoint();
     Vec2 navigate(Entity& actor, Vec2 goal, float distance);
+    bool clearOfSolidNpcs(Vec2 a, Vec2 b, const Entity* actor) const;
+    bool clearAttackLine(const Entity& actor, Vec2 goal, bool ranged) const;
     bool isBlockedBySolidNpc(Vec2 from, Vec2 to, const Entity* ignoreSelf = nullptr) const;
     Entity* findActivePartyByRefId(uint16_t npcRefId);
     void dedupePartyNpcs();

@@ -138,6 +138,9 @@ struct Entity {
     uint32_t bossTetherTargetId = 0;
     bool isBoss = false;
     bool eventCombatant = false;
+    bool sceneParticipant = false;
+    uint32_t failedTarget = 0;
+    float retryTargetAt = 0;
     bool alive = true;
     // 1:1 CHAR+0x211 (CHAR_IsHostile @0x79d98): 0=Ally/Friendly, 1=Hostile, 2=Neutral
     uint8_t faction = 1;

@@ -24,15 +24,20 @@ bool GameApp::previewItemUse(int raw,int member) {
     if (weapon || armor) {
         use_.description=weapon?"Fortify weapon by one level":"Fortify armor by one level";
         const int bagSize=static_cast<int>(inventory_.bag.size());
+        int cell=-1;
         for (int i=0;i<bagSize+Inventory::kEquipSlots;++i) {
             const bool worn=i>=bagSize;
             auto item=worn?inventory_.equippedItems[member][i-bagSize]:inventory_.bag[i];
             if (worn) item.itemId=inventory_.equipped[member][i-bagSize];
+            else if (inventory_.questSlot(item.itemId)) continue;
+            else ++cell;
             if (!item.itemId || (!worn && item.count!=1) || db_.itemEquipSlot(item.itemId)<0 ||
                 !(db_.itemClassFlags(item.itemId)&(weapon?2:4)) ||
                 item.enchantLevel>=std::max<int>(1,db_.constBaseValue(7,15))) continue;
             use_.targets.push_back(i);
-            use_.labels.push_back((worn?"Worn  ":"Bag "+num(i+1)+"  ")+formatItemDisplayName(item,db_));
+            const auto location=worn ? std::string("Worn  "):
+                "Bag "+num(cell/Inventory::kBagPageSize+1)+" slot "+num(cell%Inventory::kBagPageSize+1)+"  ";
+            use_.labels.push_back(location+formatItemDisplayName(item,db_));
         }
         if (use_.targets.empty()) use_.warning="No matching gear below the level cap.";
     } else if (awaken) {

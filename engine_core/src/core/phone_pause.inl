@@ -271,7 +271,7 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
             const std::string values[]={number(gameSpeed_)+"x",number(targetFps_)+" FPS",
                 languageId_?"Francais":"English",audioMuted_?"Off":"On",number(phonePixelScale())+"x"};
             const char* roots[]={"Save / Load","Help","Settings","Return to title"};
-            constexpr phone_art::Glyph icons[]={phone_art::Spark,phone_art::Gear,phone_art::Globe,phone_art::Tome,phone_art::Scale};
+            constexpr phone_art::Glyph icons[]={phone_art::Spark,phone_art::Gear,phone_art::Globe,phone_art::Audio,phone_art::Scale};
             for(int i=0;i<systemRowCount();++i) {
                 const auto b=l.option(i);
                 phoneButton(r,b,"",i==pauseCursor_);
