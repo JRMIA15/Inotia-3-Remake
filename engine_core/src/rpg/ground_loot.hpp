@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine_types.hpp"
+#include "inventory.hpp"
 
 #include <array>
 #include <cstddef>
@@ -17,6 +18,9 @@ struct GroundDrop {
     uint32_t seq = 0;
     bool isGold = false;
     int32_t goldAmount = 0;
+    ItemStack original{}; // Only manual drops carry a rolled instance.
+    bool waitForExit = false;
+    float pickupDelay = 0;
 };
 
 struct DeadMercTombstone {
@@ -43,6 +47,8 @@ public:
     void clearAll();
     void clearMapDrops();
 
+    bool dropFromBag(Inventory& bag,int index,int count,Vec2 pos);
+    void restorePickup(const GroundDrop& drop);
     bool spawnDrop(uint16_t itemId, uint16_t count, Vec2 pos, bool stackable = true);
     bool spawnGoldDrop(int32_t amount, Vec2 pos);
     bool addDeadMercenary(int mapId, int8_t mercSlot, Vec2 pos);

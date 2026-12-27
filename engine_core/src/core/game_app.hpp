@@ -186,6 +186,7 @@ public:
     }
     void resetOutOfCombatTimer();
     void playSfxById(int16_t sfxId) const;
+    void toggleAudio();
     bool isAudioMuted() const { return audioMuted_; }
     int titleCursor() const { return titleCursor_; }
     int titleFocus() const { return titleSavePickerOpen_ ? titleSaveSlot_ + 2 : titleCursor_; }
@@ -202,6 +203,7 @@ public:
     int menuCharIdx() const { return menuCharIdx_; }
     void setMenuCharIdx(int idx) {
         if (idx < 0 || idx >= 3 || !partyPresent_[idx]) return;
+        if (idx!=menuCharIdx_) stagedStats_={};
         menuCharIdx_ = idx;
         pauseSkillAction_ = -1;
         if (pauseTab_ == 3 && !pauseMercPickerOpen_) pauseCursor_ = idx;
@@ -320,6 +322,18 @@ private:
     bool phoneSystemBack_ = false;
     bool phoneHome_ = false;
     bool phoneItem_ = false;
+    struct ItemUsePreview {
+        int raw=-1, member=-1;
+        uint16_t id=0, result=0;
+        size_t choice=0;
+        std::vector<int> targets;
+        std::vector<std::string> labels;
+        std::string description, warning;
+        std::array<int,5> stats{};
+        uint32_t seed=0;
+    } use_;
+    bool previewItemUse(int raw, int member);
+    void applyItemUse();
     int phoneSection_ = 0;
     int phoneAttack_ = 0;
     int phoneBindPage_ = 0;
@@ -354,6 +368,11 @@ private:
     bool pauseHelpRequested_ = false;
     bool pauseDisplayCycleRequested_ = false;
     bool audioMuted_ = false;
+    bool climate_=true;
+    double daySeconds_=0;
+    void savePhoneOptions() const;
+    bool visibleMonster(const Entity& m) const;
+    void drawClimate(IRender2D& r,const WorldView& view) const;
     bool autoBattleEnabled_ = false;
     int titleCursor_ = 0;
     bool titleSavePickerOpen_ = false;
@@ -454,6 +473,7 @@ private:
     void bindCheckpoint(int slot);
     void queueCheckpoint();
     void processCheckpoint();
+    Vec2 navigate(Entity& actor, Vec2 goal, float distance);
     bool isBlockedBySolidNpc(Vec2 from, Vec2 to, const Entity* ignoreSelf = nullptr) const;
     Entity* findActivePartyByRefId(uint16_t npcRefId);
     void dedupePartyNpcs();
@@ -498,6 +518,14 @@ private:
     std::array<PooledFloatNumber, kMaxFloatNums> floatPool_{};
     std::array<ActiveProjectile, kMaxProjectiles> projectilePool_{};
     PendingStrike pendingStrike_{};
+    uint32_t manualPassiveId_ = 0;
+    std::array<int,5> stagedStats_{};
+    int stagedPoints() const {
+        int n=0;
+        for (int x:stagedStats_) n+=x;
+        return n;
+    }
+    void applyStats();
     uint32_t lockedTargetMonsterId_ = 0;
 
     struct YDrawable {

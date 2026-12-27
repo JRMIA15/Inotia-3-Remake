@@ -210,6 +210,7 @@ void AndroidHud::layoutSystem(float width,float height) {
         return RectF{x+i*cellW,top+row*step+inset,cellW-pad,rowH-2*inset};
     };
     s.close=cell(right,0,2,3);
+    s.audio=cell(right,0,1,3);
     s.left={left-pad,top+step,col+2*pad,h-step-2*gap};
     s.right={right-pad,s.left.y,s.left.w,s.left.h};
     if (shortPanel) {
@@ -252,7 +253,8 @@ void AndroidHud::handleSystem(float x,float y,bool field,const std::array<bool,4
     cancelDelete();
     if(!s.frame.contains(x,y) || s.close.contains(x,y)) { closeModal(); return; }
     for(int i=0;i<(exists[3]?4:3);++i) if(s.slots[i].contains(x,y)) {out.selectSlot=i;return;}
-    if(s.actions[0].contains(x,y) && field && activeSlot_ < 3) out.saveSlot=activeSlot_;
+    if(s.audio.contains(x,y)) out.toggleAudio=true;
+    else if(s.actions[0].contains(x,y) && field && activeSlot_ < 3) out.saveSlot=activeSlot_;
     else if(s.actions[1].contains(x,y) && exists[activeSlot_]) out.loadSlot=activeSlot_;
     else if(s.actions[2].contains(x,y) && exists[activeSlot_]) {
         if(confirm) out.deleteSlot=activeSlot_;
@@ -708,11 +710,12 @@ void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool fie
         if(checkpointSlot_>=0) std::snprintf(title,sizeof(title),"Playing from S%d",checkpointSlot_+1);
         else std::snprintf(title,sizeof(title),field?"Save to enable checkpoints":"Load a saved game");
         label({x+gear+6*u,s.close.y+s.close.h*.52f,s.slots[0].w-gear-8*u,s.close.h*.44f},title,kMuted,bodySc*.92f,false);
-        float headerW=s.close.x-s.opacity[0].x-3*u;
+        float headerW=s.audio.x-s.opacity[0].x-3*u;
         label({s.opacity[0].x,s.close.y,headerW,s.close.h*.54f},"Game controls",gold,hdrSc*.94f,false);
         label({s.opacity[0].x,s.close.y+s.close.h*.52f,headerW,s.close.h*.44f},
               "HUD opacity",kMuted,bodySc*.86f,false);
     }
+    button(s.audio,art::Audio,muted_?"Unmute":"Mute",muted_);
     button(s.close,art::Close,gamepadActive_?"Close (B)":"Close");
     for(int i=0;i<4;++i) {
         auto b=s.slots[i];

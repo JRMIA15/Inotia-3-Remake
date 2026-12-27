@@ -21,11 +21,11 @@ void GroundLootSystem::clearMapDrops() {
 
 size_t GroundLootSystem::allocateDropSlot() {
     // 1:1 MAPITEMSYSTEM_AllocateSlot @ 0x093b40 + MAPITEMSYSTEM_GetOldestSlot @ 0x093a38
-    size_t oldestIdx = 0;
+    size_t oldestIdx = kMaxMapDrops;
     uint32_t oldestSeq = std::numeric_limits<uint32_t>::max();
     for (size_t i = 0; i < kMaxMapDrops; ++i) {
         if (!drops_[i].active) return i;
-        if (drops_[i].seq < oldestSeq) {
+        if (!drops_[i].original.itemId && drops_[i].seq < oldestSeq) {
             oldestSeq = drops_[i].seq;
             oldestIdx = i;
         }
@@ -33,18 +33,43 @@ size_t GroundLootSystem::allocateDropSlot() {
     return oldestIdx;
 }
 
+bool GroundLootSystem::dropFromBag(Inventory& bag,int index,int count,Vec2 pos) {
+    if (index<0 || size_t(index)>=bag.bag.size() || count<=0) return false;
+    auto item=bag.bag[index];
+    if (!item.itemId || count>item.count || GameDatabase::isBackpackItem(item.itemId)) return false;
+    for (auto& slot:drops_) if (!slot.active) {
+        item.count=count;
+        slot={true,item.itemId,uint16_t(count),pos,nextSeq_++,false,0,item,true};
+        if (bag.removeBagIndex(index,count)) return true;
+        slot={};
+        return false;
+    }
+    return false;
+}
+
+void GroundLootSystem::restorePickup(const GroundDrop& drop) {
+    // Called synchronously if the bag rejected a pickup, before any new spawn.
+    for (auto& slot:drops_) if (!slot.active) {
+        slot=drop;
+        slot.pickupDelay=.5f;
+        return;
+    }
+}
+
 bool GroundLootSystem::spawnDrop(uint16_t itemId, uint16_t count, Vec2 pos, bool stackable) {
     if (itemId == 0 || count == 0 || GameDatabase::isBackpackItem(itemId)) return false;
     if (stackable) {
         const size_t idx = allocateDropSlot();
-        drops_[idx] = {true, itemId, count, pos, nextSeq_++, false, 0};
+        if (idx==kMaxMapDrops) return false;
+        drops_[idx] = {true, itemId, count, pos, nextSeq_++, false, 0, {}, false, .35f};
         return true;
     }
     for (uint16_t k = 0; k < count; ++k) {
         const size_t idx = allocateDropSlot();
+        if (idx==kMaxMapDrops) return false;
         const float ox = static_cast<float>((k % 3) - 1) * 4.0f;
         const float oy = static_cast<float>((k / 3) % 3) * 3.0f;
-        drops_[idx] = {true, itemId, 1, {pos.x + ox, pos.y + oy}, nextSeq_++, false, 0};
+        drops_[idx] = {true, itemId, 1, {pos.x + ox, pos.y + oy}, nextSeq_++, false, 0, {}, false, .35f};
     }
     return true;
 }
@@ -61,6 +86,7 @@ bool GroundLootSystem::spawnGoldDrop(int32_t amount, Vec2 pos) {
         }
     }
     const size_t idx = allocateDropSlot();
+    if (idx==kMaxMapDrops) return false;
     drops_[idx] = {true, 0, 1, pos, nextSeq_++, true, amount};
     return true;
 }
@@ -121,6 +147,11 @@ bool GroundLootSystem::tryPickupNearest(Vec2 heroPos, float radiusPx, GroundDrop
         const float dx = drops_[i].pos.x - heroPos.x;
         const float dy = drops_[i].pos.y - heroPos.y;
         const float dSq = dx * dx + dy * dy;
+        if (drops_[i].waitForExit) {
+            if (dSq>rSq) drops_[i].waitForExit=false;
+            continue;
+        }
+        if (drops_[i].pickupDelay>0) continue;
         if (dSq <= rSq && dSq < bestDSq) {
             bestDSq = dSq;
             bestIdx = static_cast<int>(i);
@@ -150,6 +181,7 @@ void GroundLootSystem::pushPickupMsg(const std::string& msg, float ttl) {
 }
 
 void GroundLootSystem::tick(float dt) {
+    for (auto& d:drops_) if (d.active && d.pickupDelay>0) d.pickupDelay-=dt;
     for (auto& m : messages_) {
         if (!m.active) continue;
         m.ttl -= dt;

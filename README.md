@@ -8,7 +8,7 @@ A C++17 engine for *Inotia 3: Children of Carnia* with a landscape Android clien
 
 1. Use a 64-bit ARM device running Android 7.0 or later with OpenGL ES 2.0.
 2. Download `Inotia3-Android-0.1.0-beta-arm64-v8a.apk` and its SHA-256 file from the prerelease. [Verify the download](targets/android_phone/README.md#verify-the-download) and install the APK.
-3. Open **Inotia 3 Native**, tap **IMPORT APK / ZIP** and select your original game APK or a ZIP containing the complete `game_res/` directory.
+3. Open **Inotia 3**, tap **IMPORT APK / ZIP** and select your original game APK or a ZIP containing the complete `game_res/` directory.
 4. Start a game and make a manual save in **SYS**. Completing quests and defeating bosses can then update that slot automatically.
 
 **Updating an existing install?** Save your progress first. Install over the existing app with a matching signing certificate. Uninstalling or clearing app storage can erase local saves and imported files. See the [upgrade guide](targets/android_phone/README.md#updating-and-saving) if Android rejects the installation.

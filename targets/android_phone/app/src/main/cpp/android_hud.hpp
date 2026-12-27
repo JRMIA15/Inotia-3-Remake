@@ -29,6 +29,7 @@ struct AndroidViewport {
 struct AndroidHudAction {
     bool attackPressed = false;
     bool menuPressed = false;
+    bool toggleAudio=false;
     bool toggleAutoBattle = false;
     bool openWorldMap = false;
     bool togglePage = false;
@@ -63,6 +64,7 @@ public:
     }
     void setOpacityPercent(int pct);
     int opacityPercent() const { return opacityPct_; }
+    void setMuted(bool muted) { muted_=muted; }
     void setAttackStyle(int style) { attackStyle_ = style; }
     bool isAttackHeld() const { return atkPointerId_ >= 0; }
 
@@ -147,12 +149,13 @@ private:
 
     float joyBaseCx_ = 0, joyBaseCy_ = 0, joyRadius_ = 84;
     RectF btnAtk_{}, btnPage_{};
+    bool muted_=false;
     int attackStyle_ = 0;
     int checkpointSlot_ = -1;
     bool helpFromSystem_ = false;
     float unit_=1;
     struct SystemLayout {
-        RectF frame,close,left,right,autoBattle,attack,settings,title,help,reimport;
+        RectF frame,close,left,right,audio,autoBattle,attack,settings,title,help,reimport;
         std::array<RectF,4> slots;
         std::array<RectF,3> actions,opacity;
         bool compact=false;

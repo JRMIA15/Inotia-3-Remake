@@ -13,7 +13,8 @@
 
     <application
         android:allowBackup="false"
-        android:label="Inotia 3 Native"
+        android:label="Inotia 3"
+        android:icon="${launcherIcon}"
         android:appCategory="game"
         android:theme="@style/Theme.Inotia3"
         android:hardwareAccelerated="true">

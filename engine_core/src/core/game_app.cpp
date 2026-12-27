@@ -1,4 +1,5 @@
 #include "game_app.hpp"
+#include <fstream>
 #include "phone_skill_text.hpp"
 #include "carnia_glyphs.hpp"
 
@@ -230,6 +231,7 @@ void GameApp::clearCombatPools() {
     for (auto& pf : floatPool_) pf.active = false;
     for (auto& pr : projectilePool_) pr.active = false;
     pendingStrike_ = {};
+    manualPassiveId_=0;
     lockedTargetMonsterId_ = 0;
 }
 
@@ -512,6 +514,8 @@ void GameApp::setViewport(ViewportConfig vp) {
     vp_ = vp;
     if (changedControls && mode_ == AppMode::PauseMenu) {
         phoneHome_ = phoneItem_ = false;
+        use_={};
+        stagedStats_={};
         pauseSkillAction_ = -1;
     }
     if (resized && !classPreviews_[0].name.empty()) prepareClassLabels();
@@ -901,8 +905,14 @@ bool GameApp::init(const std::string& resDir, const std::string& saveDir,
                    ViewportConfig vp, IAudioSink* audio) {
     resDir_ = resDir;
     saveDir_ = saveDir;
+    if (phoneUi_) {
+        std::ifstream options(saveDir_+"/phone-options.txt");
+        bool mute,climate;
+        if(options>>mute>>climate) { audioMuted_=mute; climate_=climate; }
+    }
     vp_ = vp;
     audio_ = audio;
+    if (audio_ && audioMuted_) audio_->setVolume(0,0);
 
     if (!db_.load(resDir_)) return false;
     monsterInfoCache_.clear();
@@ -1016,7 +1026,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
         }
     };
     cb.onPlayBgm = [this](uint8_t bgmId) {
-        if (audio_ && bgmId != 255) {
+        if (audio_ && !audioMuted_ && bgmId != 255) {
             std::string bgm = db_.bgmFilename(bgmId);
             if (!bgm.empty()) audio_->playBgm(bgm, true);
         }
@@ -1025,7 +1035,7 @@ EventCallbacks GameApp::makeEventCallbacks() {
         if (audio_) audio_->stopBgm();
     };
     cb.onPlaySfx = [this](uint16_t sfxId) {
-        if (audio_) {
+        if (audio_ && !audioMuted_) {
             std::string sfx = db_.sfxFilename(static_cast<int16_t>(sfxId));
             if (!sfx.empty()) audio_->playSfx(sfx);
         }
@@ -2002,6 +2012,50 @@ void GameApp::startNewGame(int classId) {
     map_.snapCamera(hero.pos, vp_);
 }
 
+bool GameApp::visibleMonster(const Entity& m) const {
+    if (!phoneUi_ || mode_!=AppMode::Cutscene || events_.dialogText.empty()) return true;
+    return m.eventCombatant || m.hasCutsceneMove || m.actorActionTimer>0 ||
+           m.persistentActionPose>=0 || (m.isBoss && m.aggroed) ||
+           (events_.activeSpeakerType==1 && m.refId==events_.activeSpeakerId);
+}
+
+void GameApp::drawClimate(IRender2D& r,const WorldView& v) const {
+    if (!phoneUi_ || !climate_ || mapEffectMode_ || mode_!=AppMode::Gameplay || events_.active) return;
+    // Explicit exterior list. MAPINFOBASE flag 8 also appears on temple floors.
+    switch(map_.mapId()) {
+        case 0: case 1: case 2: case 3: case 4: case 5: case 10: case 12: case 15:
+        case 25: case 29: case 33: case 37: case 38: case 39: case 44: case 45: case 46:
+        case 47: case 48: case 50: case 51: case 59: case 65: case 67: case 68:
+        case 80: case 81: case 87: case 91: case 98: case 103: case 106: case 107:
+        case 108: case 109: case 113: case 120: case 121: case 132: case 133:
+        case 181: case 182: break;
+        default: return;
+    }
+    const float t=float(daySeconds_);
+    const Rect field{0,0,v.viewW*v.scale,v.viewH*v.scale};
+    auto ramp=[](float x){return std::clamp(x,0.f,1.f);};
+    const float sun=ramp(1.f-std::abs(t-510.f)/130.f)+ramp(1.f-std::abs(t-1110.f)/90.f);
+    const float night=ramp((t-505)/155)*ramp((1140-t)/150);
+    if(sun>0) r.drawRect(field,{248,122,48,uint8_t(sun*51)});
+    if(night>0) r.drawRect(field,{13,22,67,uint8_t(night*112)});
+    if(map_.weatherCount()) return;
+    const int period=int(t/150);
+    const float strength=ramp(std::min(std::fmod(t,150.f),150-std::fmod(t,150.f))/10);
+    if(period%4==1) {
+        r.drawRect(field,{32,52,77,uint8_t(34*strength)});
+        for(int i=0;i<80;++i) {
+            const float x=std::floor(std::fmod(200000.f+i*97.f-t*24.f-v.camX,v.viewW));
+            const float y=std::floor(std::fmod(10000.f+i*71.f+t*(124+i%5*6)-v.camY,v.viewH));
+            r.drawRect({x*v.scale,y*v.scale,v.scale,(3+i%3)*v.scale},{180,213,236,uint8_t(strength*(65+i%40))});
+        }
+    } else if(period%4==3) {
+        for(int y=0;y<v.viewH;y+=5) {
+            float alpha=27+9*std::sin((y+v.camY)*.06f+t*.32f)+6*std::sin(y*.11f-t*.5f);
+            r.drawRect({0,y*v.scale,field.w,5*v.scale},{206,215,217,uint8_t(alpha*strength)});
+        }
+    }
+}
+
 void GameApp::restoreMapAudio() {
     if (audioMuted_ || !audio_) return;
     const MapInfo& mi = db_.mapInfo(static_cast<uint16_t>(map_.mapId()));
@@ -2873,6 +2927,79 @@ void GameApp::dedupePartyNpcs() {
     }), npcs_.end());
 }
 
+// Reuse short routes. A search is needed only for blocked segments, never
+// for the joystick. All edges use the same foot box as normal walking.
+Vec2 GameApp::navigate(Entity& actor, Vec2 goal, float distance) {
+    const Vec2 start=actor.pos;
+    auto& path=actor.route;
+    const auto& grid=map_.collision();
+    auto sq=[](Vec2 a,Vec2 b){return (a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y);};
+    auto clear=[&](Vec2 a,Vec2 b){
+        if (!grid.clearWalkSegment(a,b)) return false;
+        const int n=1+int(std::sqrt(sq(a,b))/8);
+        Vec2 prev=a;
+        for(int j=1;j<=n;++j) {
+            Vec2 p{a.x+(b.x-a.x)*j/n,a.y+(b.y-a.y)*j/n};
+            if (isBlockedBySolidNpc(prev,p,&actor)) return false;
+            prev=p;
+        }
+        return true;
+    };
+    if (distance<=0 || sq(start,goal)<.001f) return start;
+    if (!phoneUi_) {
+        const float k=distance/std::sqrt(sq(start,goal));
+        return grid.moveWithSlide(start,{(goal.x-start.x)*k,(goal.y-start.y)*k});
+    }
+    if (sq(goal,path.goal)>24*24 || (path.unreachable && sq(goal,path.goal)>8*8)) path={};
+    if (path.cursor>=path.count && animTime_>=path.retry) {
+        path={};
+        path.goal=goal;
+        path.retry=animTime_+.16f;
+        if (!clear(start,goal)) {
+            constexpr int side=27, center=side*side/2;
+            std::array<int,side*side> parent,queue;
+            parent.fill(-1);
+            parent[center]=center;
+            queue[0]=center;
+            auto point=[&](int idx) {
+                if (idx==center) return start;
+                return Vec2{(std::floor(start.x/16)+idx%side-side/2)*16+8,
+                            (std::floor(start.y/16)+idx/side-side/2)*16+8};
+            };
+            int end=-1,tail=1;
+            for (int head=0;head<tail && head<400;++head) {
+                const int u=queue[head];
+                const auto p=point(u);
+                if (u!=center && sq(p,goal)<48*48 && clear(p,goal)) { end=u; break; }
+                for (int k:{-1,1,-side,side}) {
+                    const int v=u+k;
+                    if (v<0 || v>=side*side || std::abs(v%side-u%side)>1 ||
+                        parent[v]!=-1 || !clear(p,point(v))) continue;
+                    parent[v]=u;
+                    queue[tail++]=v;
+                }
+            }
+            if (end<0) {
+                path.unreachable=true;
+                path.retry=animTime_+.65f;
+                return start;
+            }
+            int n=0;
+            for(int v=end;v!=center;v=parent[v]) queue[n++]=v;
+            while(n && path.count<int(path.steps.size())) path.steps[path.count++]=point(queue[--n]);
+        }
+    }
+    if (path.unreachable) return start;
+    const bool detour=path.cursor<path.count;
+    const Vec2 p=detour?path.steps[path.cursor]:goal;
+    const float len=std::sqrt(sq(start,p));
+    const float k=std::min(1.f,distance/std::max(.001f,len));
+    Vec2 next{start.x+(p.x-start.x)*k,start.y+(p.y-start.y)*k};
+    if (!clear(start,next)) { path={}; return start; }
+    if (detour && len<=distance) { ++path.cursor; path.retry=0; }
+    return next;
+}
+
 bool GameApp::isBlockedBySolidNpc(Vec2 from, Vec2 to, const Entity* ignoreSelf) const {
     // 1:1 CHARSYSTEM_GetCharacterBlock @0x76234 (anti-entrapment: block only if overlap grows)
     auto interArea = [](float l1, float t1, float r1, float b1,
@@ -3049,9 +3176,26 @@ bool GameApp::triggerAttack() {
     const float atkRange = isRanged ? 96.0f : 48.0f;
 
     Entity* best = nullptr;
-    if (lockedTargetMonsterId_ != 0) {
+    const bool manual=phoneUi_ && !autoBattleEnabled_;
+    if (manual) {
+        lockedTargetMonsterId_=0;
+        float nearest=atkRange*atkRange;
+        for (auto& m:monsters_) {
+            if (!m.alive || !hero.isHostileTo(m)) continue;
+            if (isUnprovokedPassive(m) && manualPassiveId_ && manualPassiveId_!=m.id) continue;
+            const float dx=m.pos.x-hero.pos.x,dy=m.pos.y-hero.pos.y;
+            if (dx*dx+dy*dy>nearest || !map_.collision().hasLineOfSight(hero.pos,m.pos)) continue;
+            if (!isRanged && !map_.collision().clearWalkSegment(hero.pos,m.pos)) continue;
+            nearest=dx*dx+dy*dy;
+            best=&m;
+        }
+        // A held press cannot pull a passive that enters range later.
+        if (!manualPassiveId_) manualPassiveId_=best ? best->id : UINT32_MAX;
+        if (!best) return false;
+    } else if (lockedTargetMonsterId_ != 0) {
         for (auto& m : monsters_) {
-            if (!m.alive || !hero.isHostileTo(m) || m.id != lockedTargetMonsterId_) continue;
+            if (!m.alive || !hero.isHostileTo(m) || m.id != lockedTargetMonsterId_ ||
+                (phoneUi_ && isUnprovokedPassive(m))) continue;
             float dx = m.pos.x - hero.pos.x;
             float dy = m.pos.y - hero.pos.y;
             if (dx * dx + dy * dy <= 165.0f * 165.0f &&
@@ -3065,7 +3209,7 @@ bool GameApp::triggerAttack() {
             float dx = m.pos.x - hero.pos.x;
             float dy = m.pos.y - hero.pos.y;
             float dSq = dx * dx + dy * dy;
-            if (dSq > 165.0f * 165.0f) continue;
+            if (dSq > 165.0f * 165.0f || (phoneUi_ && isUnprovokedPassive(m))) continue;
             if (!map_.collision().hasLineOfSight(hero.pos, m.pos)) continue;
             bool inFront = (hero.facing == 0 && dy >= -6.0f) || (hero.facing == 2 && dy <= 6.0f) ||
                            (hero.facing == 1 && dx <= 6.0f) || (hero.facing == 3 && dx >= -6.0f);
@@ -3079,7 +3223,8 @@ bool GameApp::triggerAttack() {
         float dy = best->pos.y - hero.pos.y;
         if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
         else hero.facing = (dy < 0.0f) ? 2 : 0;
-        if (dx * dx + dy * dy > atkRange * atkRange) {
+        if (dx * dx + dy * dy > atkRange * atkRange ||
+            (phoneUi_ && !isRanged && !map_.collision().clearWalkSegment(hero.pos,best->pos))) {
             return false; // Target locked; auto-engage in tick() walks closer
         }
     }
@@ -4358,7 +4503,16 @@ void GameApp::confirmDrop() {
     dropCount_ = 0;
     if (raw < 0 || count <= 0 || count > inventory_.bag[raw].count) return;
     const auto itemId = inventory_.bag[raw].itemId;
-    if (db_.isQuestItem(itemId) || !inventory_.removeBagIndex(raw, count)) return;
+    if (db_.isQuestItem(itemId)) return;
+    if (phoneUi_) {
+        const auto pos=map_.collision().findNearestWalkable(party_[activePartyIdx_].pos);
+        if (!map_.collision().isWalkable(pos.x,pos.y) || !groundLoot_.dropFromBag(inventory_,raw,count,pos)) {
+            eventTipToast_="No space on ground"; eventTipTimer_=2;
+            return;
+        }
+        pauseDetailOpen_=false;
+        eventTipToast_="Walk away and return to pick up"; eventTipTimer_=2;
+    } else if (!inventory_.removeBagIndex(raw,count)) return;
     quests_.onItemChanged(itemId, inventory_.itemCount(itemId), db_, events_.completedEvents);
     playSfxById(1);
 }
@@ -4375,12 +4529,15 @@ int GameApp::preferredEquipSlot(int ci, uint16_t itemId) const {
         worn[6]!=0 && worn[7]==0 && !db_.isTwoHandedWeapon(worn[6]) && db_.isDualWieldWeapon(worn[6]) ? 7 : -1;
 }
 
+#include "phone_items.inl"
+
 bool GameApp::useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx) {
     if (targetPartyIdx < 0 || targetPartyIdx >= 3 || !partyPresent_[targetPartyIdx]) return false;
     if (bagIdx < 0 || bagIdx >= static_cast<int>(inventory_.bag.size())) return false;
     const uint16_t itemId = inventory_.bag[static_cast<size_t>(bagIdx)].itemId;
     if (itemId == 34 || itemId == 35) return false;
     Entity& target = party_[targetPartyIdx];
+    if (phoneTouch() && previewItemUse(bagIdx,targetPartyIdx)) return false;
 
     if (db_.isMercenarySoulItem(itemId)) {
         return recruitMercenaryFromBag(bagIdx);
@@ -4441,7 +4598,11 @@ bool GameApp::useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx) {
             const ClassStarterInfo ci = db_.classStarterInfo(target.classId);
             bStr = ci.str; bDex = ci.dex; bVit = ci.vit; bInt = ci.intel; bMen = ci.men;
         }
-        const int refund = std::max(0, target.baseStats.str - bStr) +
+        // A Dice roll can move points below the initial class value.
+        const int refund = phoneUi_ ? std::max(0, target.baseStats.str - bStr +
+            target.baseStats.dex - bDex + target.baseStats.vit - bVit +
+            target.baseStats.intel - bInt + target.baseStats.men - bMen) :
+                           std::max(0, target.baseStats.str - bStr) +
                            std::max(0, target.baseStats.dex - bDex) +
                            std::max(0, target.baseStats.vit - bVit) +
                            std::max(0, target.baseStats.intel - bInt) +
@@ -4760,6 +4921,10 @@ void GameApp::selectPauseStat(int row, bool spend) {
     if (ci < 0 || ci >= 3 || !partyPresent_[ci]) return;
     auto& member = party_[ci];
     if (member.statPoints <= 0) return;
+    if (phoneTouch()) {
+        if (stagedPoints()<member.statPoints) ++stagedStats_[row];
+        return;
+    }
     auto& stats = member.baseStats;
     switch (row) {
         case 0: ++stats.str; break;
@@ -4769,6 +4934,18 @@ void GameApp::selectPauseStat(int row, bool spend) {
         case 4: ++stats.men; break;
     }
     --member.statPoints;
+    recomputePartyStats();
+    playSfxById(1);
+}
+
+void GameApp::applyStats() {
+    const int n=stagedPoints(),ci=menuCharIdx_;
+    if (!n || ci<0 || ci>=3 || !partyPresent_[ci] || party_[ci].statPoints<n) return;
+    auto& b=party_[ci].baseStats;
+    b.str+=stagedStats_[0]; b.dex+=stagedStats_[1]; b.vit+=stagedStats_[2];
+    b.intel+=stagedStats_[3]; b.men+=stagedStats_[4];
+    party_[ci].statPoints-=n;
+    stagedStats_={};
     recomputePartyStats();
     playSfxById(1);
 }
@@ -5124,6 +5301,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
         ? std::max(0.0f, unequipErrorTime_ - uiDt) : 0.0f;
     if (phoneUi_ && mode_ == AppMode::PauseMenu) dt = 0.0f;
     animTime_ += dt;
+    if (phoneUi_ && climate_ && mode_==AppMode::Gameplay && !events_.active)
+        daySeconds_=std::fmod(daySeconds_+uiDt,1200.0);
     if (flashAlpha_ > 0.0f) flashAlpha_ = std::max(0.0f, flashAlpha_ - uiDt * 2.4f);
     if (mode_ != AppMode::Cutscene) {
         dialogActorType_ = 255;
@@ -5160,6 +5339,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
     const bool prevTabJust = input.prevTab && !prevTab_;
     const bool autoBattleJust = input.autoBattleToggle && !prevAutoBattleToggle_;
     const bool cycleJust = input.cycleParty && !prevCycleParty_;
+    if (!input.attack || attackJust) manualPassiveId_=0;
+    if (phoneUi_ && !autoBattleEnabled_ && !input.attack) lockedTargetMonsterId_=0;
     prevAttack_ = input.attack;
     prevBack_ = input.back;
     prevPauseActionX_ = input.pauseActionX;
@@ -5257,7 +5438,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
         if (phoneTouch() && !pauseConfirmation() && !pauseMercPickerOpen_) {
             if (phoneHome_ || phoneItem_) {
                 if (backJust || menuJust) {
-                    if (phoneItem_) phoneItem_ = false;
+                    if (phoneItem_) { phoneItem_ = false; use_={}; }
                     else setMode(AppMode::Gameplay);
                 }
                 return;
@@ -5931,7 +6112,9 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 continue;
             }
             bool added = false;
-            if (db_.itemEquipSlot(picked.itemId) >= 0) {
+            if (picked.original.itemId) {
+                added=inventory_.addItemStack(picked.original,&db_);
+            } else if (db_.itemEquipSlot(picked.itemId) >= 0) {
                 ItemStack inst;
                 inst.itemId = picked.itemId;
                 inst.count = 1;
@@ -5956,7 +6139,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             } else {
                 // Bag full: return drop to ground so nothing is lost (never re-drop backpack items)
                 if (!GameDatabase::isBackpackItem(picked.itemId)) {
-                    groundLoot_.spawnDrop(picked.itemId, picked.count, picked.pos, true);
+                    groundLoot_.restorePickup(picked);
                 }
                 groundLoot_.pushPickupMsg("Bag is full!");
                 break;
@@ -5998,11 +6181,19 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             pendingStrike_.active = false;
             Entity& atk = party_[std::clamp(ps.attackerPartyIdx, 0, 2)];
             ActSkillData meta = db_.actSkillMeta(ps.actId, ps.skillLv);
-            if (meta.isProjectile) {
+            const bool canStrike=!phoneUi_ || ps.isSkill ||
+                std::any_of(monsters_.begin(),monsters_.end(),[&](const Entity& m){
+                    if (!m.alive || m.id!=ps.targetMonsterId) return false;
+                    const bool ranged=meta.isProjectile || (atk.classId>=3 && atk.classId<=5);
+                    return std::hypot(m.pos.x-atk.pos.x,m.pos.y-atk.pos.y)<=(ranged?96.f:48.f) &&
+                        map_.collision().hasLineOfSight(atk.pos,m.pos) &&
+                        (ranged || map_.collision().clearWalkSegment(atk.pos,m.pos));
+                });
+            if (canStrike && meta.isProjectile) {
                 int16_t projEff = (meta.castEffectId3 >= 0) ? meta.castEffectId3
                                 : ((atk.classId == 4 || atk.classId == 5) ? static_cast<int16_t>(40) : static_cast<int16_t>(47));
                 spawnProjectile(atk.pos, ps.targetMonsterId, ps.attackerPartyIdx, ps.actId, ps.skillLv, ps.isSkill, projEff);
-            } else {
+            } else if (canStrike) {
                 for (auto& m : monsters_) {
                     if (m.id == ps.targetMonsterId && m.alive) {
                         dealDamageToMonster(atk, m, ps.isSkill ? &meta : nullptr, ps.skillLv);
@@ -6057,10 +6248,11 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             }
             if (!keep) lockedTargetMonsterId_ = 0;
         }
-    } else if (!moveLocked && !manualMove && lockedTargetMonsterId_ != 0) {
+    } else if (!moveLocked && !manualMove && lockedTargetMonsterId_ != 0 && (!phoneUi_ || autoBattleEnabled_)) {
         Entity* lockTgt = nullptr;
         for (auto& m : monsters_) {
-            if (m.id == lockedTargetMonsterId_ && m.alive) { lockTgt = &m; break; }
+            if (m.id == lockedTargetMonsterId_ && m.alive &&
+                (!phoneUi_ || !isUnprovokedPassive(m))) { lockTgt = &m; break; }
         }
         if (lockTgt) {
             float dx = lockTgt->pos.x - hero.pos.x;
@@ -6071,13 +6263,15 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 const ActSkillData heroAtkMeta = db_.actSkillMeta(heroAtkAct, 1);
                 const bool isRanged = heroAtkMeta.isProjectile || hero.classId == 3 || hero.classId == 4 || hero.classId == 5;
                 const float desiredRange = isRanged ? 94.0f : 38.0f;
-                const bool hasLos = map_.collision().hasLineOfSight(hero.pos, lockTgt->pos);
+                const bool hasLos = map_.collision().hasLineOfSight(hero.pos, lockTgt->pos) &&
+                    (!phoneUi_ || isRanged || map_.collision().clearWalkSegment(hero.pos,lockTgt->pos));
                 if (std::abs(dx) > std::abs(dy)) hero.facing = (dx < 0.0f) ? 1 : 3;
                 else hero.facing = (dy < 0.0f) ? 2 : 0;
                 if (d2 > desiredRange * desiredRange || !hasLos) {
                     const float d = std::sqrt(d2);
                     if (d > 0.001f) {
-                        hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * hero.moveSpeed * dt, (dy / d) * hero.moveSpeed * dt});
+                        hero.pos = navigate(hero,lockTgt->pos,hero.moveSpeed * dt);
+                        if (hero.route.unreachable) lockedTargetMonsterId_=0;
                         hero.state = CharState::Walk;
                     }
                 } else if (hero.atkCooldown <= 0.0f) {
@@ -6098,7 +6292,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             float dx = m.pos.x - hero.pos.x;
             float dy = m.pos.y - hero.pos.y;
             float d2 = dx * dx + dy * dy;
-            if (d2 > 160.0f * 160.0f) continue;
+            if (d2 > 160.0f * 160.0f || (hero.route.unreachable && animTime_<hero.route.retry &&
+                std::hypot(hero.route.goal.x-m.pos.x,hero.route.goal.y-m.pos.y)<8)) continue;
             const bool los = map_.collision().hasLineOfSight(hero.pos, m.pos);
             const float score = d2 + (los ? 0.0f : 100000.0f);
             if (score < bestScore) { bestScore = score; autoTgt = &m; }
@@ -6108,7 +6303,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             const ActSkillData heroAtkMeta = db_.actSkillMeta(heroAtkAct, 1);
             const bool isRanged = heroAtkMeta.isProjectile || hero.classId == 3 || hero.classId == 4 || hero.classId == 5;
             const float desiredRange = isRanged ? 94.0f : 38.0f;
-            const bool hasLos = map_.collision().hasLineOfSight(hero.pos, autoTgt->pos);
+            const bool hasLos = map_.collision().hasLineOfSight(hero.pos, autoTgt->pos) &&
+                (!phoneUi_ || isRanged || map_.collision().clearWalkSegment(hero.pos,autoTgt->pos));
             float dx = autoTgt->pos.x - hero.pos.x;
             float dy = autoTgt->pos.y - hero.pos.y;
             float d2 = dx * dx + dy * dy;
@@ -6117,7 +6313,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             if (d2 > desiredRange * desiredRange || !hasLos) {
                     float d = std::sqrt(d2);
                     if (d > 0.001f) {
-                        hero.pos = map_.collision().moveWithSlide(hero.pos, {(dx / d) * hero.moveSpeed * dt, (dy / d) * hero.moveSpeed * dt});
+                        hero.pos = navigate(hero,autoTgt->pos,hero.moveSpeed*dt);
                     }
                     hero.state = CharState::Walk;
                 } else if (hero.atkCooldown <= 0.0f) {
@@ -6185,6 +6381,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             float bestScore = 1e9f;
             for (auto& m : monsters_) {
                 if (!m.alive || !hero.isHostileTo(m) || isUnprovokedPassive(m)) continue;
+                if (phoneUi_ && !autoBattleEnabled_ && ally.aiMode!=PartyAiMode::Aggressive &&
+                    !m.aggroed && !m.eventCombatant && m.id!=lockedTargetMonsterId_) continue;
                 float mdx = m.pos.x - hero.pos.x;
                 float mdy = m.pos.y - hero.pos.y;
                 float dSq = mdx * mdx + mdy * mdy;
@@ -6198,10 +6396,10 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 float dx = target->pos.x - ally.pos.x;
                 float dy = target->pos.y - ally.pos.y;
                 float dSq = dx * dx + dy * dy;
-                const bool hasLos = map_.collision().hasLineOfSight(ally.pos, target->pos);
+                const bool hasLos = map_.collision().hasLineOfSight(ally.pos, target->pos) &&
+                    (!phoneUi_ || isRanged || map_.collision().clearWalkSegment(ally.pos,target->pos));
                 if (dSq > desiredDist * desiredDist || !hasLos) {
-                    float d = std::max(0.001f, std::sqrt(dSq));
-                    Vec2 next = map_.collision().moveWithSlide(ally.pos, {(dx / d) * 80.0f * dt, (dy / d) * 80.0f * dt});
+                    Vec2 next = navigate(ally,target->pos,80.f*dt);
                     if (!isBlockedBySolidNpc(ally.pos, next, &ally)) ally.pos = next;
                     if (std::abs(dx) > std::abs(dy)) ally.facing = (dx < 0.0f) ? 1 : 3;
                     else ally.facing = (dy < 0.0f) ? 2 : 0;
@@ -6229,7 +6427,9 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
             float dx = hero.pos.x - ally.pos.x;
             float dy = hero.pos.y - ally.pos.y;
             float dSq = dx * dx + dy * dy;
-            if (dSq > 34.0f * 34.0f) {
+            const float threshold=phoneUi_ && ally.following ? 26.f : 34.f;
+            ally.following=dSq>threshold*threshold;
+            if (ally.following) {
                 const float d = std::sqrt(dSq);
                 const float followSpd = std::max(84.0f, heroActualSpd * (d > 64.0f ? 1.18f : 1.05f));
                 const float movedSq = (ally.pos.x - ally.lastProgressPos.x) * (ally.pos.x - ally.lastProgressPos.x) +
@@ -6238,18 +6438,16 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 else { ally.stuckTimer = 0.0f; ally.lastProgressPos = ally.pos; }
 
                 // Phase 13B #7: Hard catch-up leash warp if far behind or stuck on obstacle
-                if (d > 176.0f || (ally.stuckTimer > 1.2f && d > 96.0f)) {
+                if (d > 176.0f || (!phoneUi_ && ally.stuckTimer > 1.2f && d > 96.0f)) {
                     Vec2 behind = {hero.pos.x - (dx / d) * 24.0f, hero.pos.y - (dy / d) * 24.0f};
                     ally.pos = map_.collision().findNearestWalkable(behind);
                     ally.prevPos = ally.pos;
+                    ally.route={};
                     ally.lastProgressPos = ally.pos;
                     ally.stuckTimer = 0.0f;
                 } else {
-                    Vec2 step = {(dx / d) * followSpd * dt, (dy / d) * followSpd * dt};
-                    if (ally.stuckTimer > 0.5f) {
-                        step = {-step.y, step.x};
-                    }
-                    Vec2 next = map_.collision().moveWithSlide(ally.pos, step);
+                    const float travel=phoneUi_?std::min(followSpd*dt,std::max(0.f,d-26.f)):followSpd*dt;
+                    Vec2 next=navigate(ally,hero.pos,travel);
                     if (!isBlockedBySolidNpc(ally.pos, next, &ally)) ally.pos = next;
                 }
                 if (std::abs(dx) > std::abs(dy)) ally.facing = (dx < 0.0f) ? 1 : 3;
@@ -6343,8 +6541,7 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 if (spawnDistSq <= 12.0f * 12.0f) {
                     m.returningHome = false;
                 } else if ((m.monFlags & 0x02u) == 0u) {
-                    float sd = std::sqrt(spawnDistSq);
-                    m.pos = map_.collision().moveWithSlide(m.pos, {(sdx / sd) * (m.moveSpeedPx * 1.25f) * dt, (sdy / sd) * (m.moveSpeedPx * 1.25f) * dt});
+                    m.pos=navigate(m,m.spawnPos,m.moveSpeedPx*1.25f*dt);
                     if (std::abs(sdx) > std::abs(sdy)) m.facing = (sdx < 0.0f) ? 1 : 3;
                     else m.facing = (sdy < 0.0f) ? 2 : 0;
                 }
@@ -6353,7 +6550,9 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                                                     4, m.baseSightHalfTiles + 8);
                 const float manhattanPx = target ? (std::abs(target->pos.x - m.pos.x) + std::abs(target->pos.y - m.pos.y)) : 1e9f;
                 const float maxSightPx = static_cast<float>(effHalfTiles) * 8.0f;
-                const bool canAggro = m.aggroed || manhattanPx <= maxSightPx;
+                const bool scripted=!phoneUi_ || m.isBoss || m.eventCombatant;
+                const bool canAggro = m.aggroed || (manhattanPx<=maxSightPx && target &&
+                    (scripted || map_.collision().hasLineOfSight(m.pos,target->pos)));
                 bool handledByBoss = false;
                 if (target && canAggro && distSq < 260.0f * 260.0f && m.isBoss && BossAi::isNamedBoss(m.refId)) {
                     m.aggroed = true;
@@ -6380,7 +6579,8 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 }
                 if (handledByBoss) {
                     // Boss skill/phase handled this tick.
-                } else if (target && distSq <= 28.0f * 28.0f) {
+                } else if (target && distSq <= 28.0f * 28.0f &&
+                           (scripted || map_.collision().clearWalkSegment(m.pos,target->pos))) {
                     m.aggroed = true;
                     m.targetId = target->id;
                     float dx = target->pos.x - m.pos.x;
@@ -6460,9 +6660,9 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                     if ((m.monFlags & 0x02u) == 0u) {
                         float dx = target->pos.x - m.pos.x;
                         float dy = target->pos.y - m.pos.y;
-                        float dist = std::sqrt(distSq);
                         const float mSpd = m.moveSpeedPx * computeMoveSpeedPct(m, db_);
-                        m.pos = map_.collision().moveWithSlide(m.pos, {(dx / dist) * mSpd * dt, (dy / dist) * mSpd * dt});
+                        m.pos=navigate(m,target->pos,mSpd*dt);
+                        if (m.route.unreachable && !scripted) m.returningHome=true;
                         if (std::abs(dx) > std::abs(dy)) m.facing = (dx < 0.0f) ? 1 : 3;
                         else m.facing = (dy < 0.0f) ? 2 : 0;
                     }
@@ -6539,7 +6739,9 @@ void GameApp::tick(float dt, const InputSnapshot& input, float elapsed) {
                 if (!inAction) pe.animTimer = 0.0f;
             }
         } else {
-            if (pmoved != pe.isMoving) { pe.isMoving = pmoved; if (!inAction) pe.animTimer = 0.0f; }
+            if (phoneUi_) pe.stopGraceTimer=pmoved?.08f:std::max(0.f,pe.stopGraceTimer-dt);
+            const bool walking=pmoved || (phoneUi_ && pe.stopGraceTimer>0);
+            if (walking != pe.isMoving) { pe.isMoving = walking; if (!inAction) pe.animTimer = 0.0f; }
         }
         advanceActionEffects(i, dt, false);
         pe.animTimer += dt * ((i == activePartyIdx_ && !inAction && pmoved) ? stride : 1.0f);
@@ -7532,7 +7734,7 @@ void GameApp::render(IRender2D& r) const {
     // Approximate it with additive blending so opaque black leaves the floor unchanged.
     if (lockedTargetMonsterId_ != 0) {
         for (const auto& m : monsters_) {
-            if (!m.alive || m.id != lockedTargetMonsterId_) continue;
+            if (!m.alive || !visibleMonster(m) || m.id != lockedTargetMonsterId_) continue;
             float mx = wv.snapX((m.pos.x - wv.camX) * wv.scale);
             float my = wv.snapY((m.pos.y - wv.camY) * wv.scale);
             CachedSprite fcs = getEntitySprite(r, 19, 69, 0, nullptr, -1, false, false);
@@ -7559,9 +7761,11 @@ void GameApp::render(IRender2D& r) const {
                 pos = owner.pos;
                 flip = owner.facing == 1;
             } else if (ef.ownerMonsterId != 0) {
+                bool hidden=false;
                 for (const auto& owner : monsters_) {
-                    if (owner.id == ef.ownerMonsterId) { pos = owner.pos; break; }
+                    if (owner.id == ef.ownerMonsterId) { hidden=!visibleMonster(owner); pos = owner.pos; break; }
                 }
+                if (hidden) continue;
             }
             const auto step = std::min(ef.frameCount - 1u,
                 static_cast<uint32_t>(ef.age * ef.frameCount / ef.duration));
@@ -7588,7 +7792,7 @@ void GameApp::render(IRender2D& r) const {
     }
     if (summonActive_ && summon_.alive) drawEntityOngoingAuras(r, summon_, wv, true);
     for (const auto& m : monsters_) {
-        if (m.alive) drawEntityOngoingAuras(r, m, wv, true);
+        if (m.alive && visibleMonster(m)) drawEntityOngoingAuras(r, m, wv, true);
     }
 
     renderProps_.clear();
@@ -7646,6 +7850,7 @@ void GameApp::render(IRender2D& r) const {
     }
 
     for (const auto& m : monsters_) {
+        if (!visibleMonster(m)) continue;
         const float duration = m.isBoss ? .62f : .42f;
         const float age = animTime_ - m.defeatedAt;
         if (!m.alive && (m.defeatedAt < 0 || age >= duration)) continue;
@@ -7836,7 +8041,7 @@ void GameApp::render(IRender2D& r) const {
         else r.drawTexture(d.tex, d.src, d.dst, d.flipH, d.tint, d.additive);
     }
     for (const auto& m : monsters_) {
-        if (m.alive && m.isBoss && BossAi::classify(m.refId) == BossArchetype::DarkDevil && m.bossTetherTargetId != 0) {
+        if (m.alive && visibleMonster(m) && m.isBoss && BossAi::classify(m.refId) == BossArchetype::DarkDevil && m.bossTetherTargetId != 0) {
             drawBossInternalDarkness(r, m, wv);
         }
     }
@@ -7886,6 +8091,7 @@ void GameApp::render(IRender2D& r) const {
 
     map_.renderOverlayLayers(r, sprites_, vp_);
     map_.renderWeather(r, sprites_, vp_);
+    drawClimate(r,wv);
     if (map_.pixelScale()) r.setUniformWorldScale(false);
 
     if (mapEffectMode_ == 1) {
@@ -8011,7 +8217,7 @@ void GameApp::render(IRender2D& r) const {
     }
     if (summonActive_ && summon_.alive) drawEntityOngoingAuras(r, summon_, wv, false);
     for (const auto& m : monsters_) {
-        if (m.alive) drawEntityOngoingAuras(r, m, wv, false);
+        if (m.alive && visibleMonster(m)) drawEntityOngoingAuras(r, m, wv, false);
     }
     drawEffects(2);
     drawEffects(3);
@@ -8869,6 +9075,24 @@ void GameApp::leaveSystemPage() {
     playSfxById(0);
 }
 
+void GameApp::savePhoneOptions() const {
+    if (phoneUi_) std::ofstream(saveDir_+"/phone-options.txt")<<audioMuted_<<" "<<climate_;
+}
+
+void GameApp::toggleAudio() {
+    audioMuted_=!audioMuted_;
+    savePhoneOptions();
+    if (audio_) {
+        const int vol=audioMuted_ ? 0 : 100;
+        audio_->setVolume(vol,vol);
+        if (audioMuted_) { audio_->stopBgm(); audio_->stopAmbient(); }
+        else if (mode_==AppMode::Title) audio_->playBgm("Title.ogg",true);
+        else restoreMapAudio();
+    }
+    eventTipToast_=audioMuted_?"Audio: OFF":"Audio: ON";
+    eventTipTimer_=1.5f;
+}
+
 void GameApp::activateSystemRow() {
     if (pauseCursor_ < 0 || pauseCursor_ >= systemRowCount()) return;
     if (systemPage_ == SystemPage::Slots) {
@@ -8943,20 +9167,7 @@ void GameApp::executeSystemMenuAction(int idx) {
         eventTipTimer_ = 1.5f;
         playSfxById(1);
     } else if (idx == 5) {
-        audioMuted_ = !audioMuted_;
-        if (audio_) {
-            const int volume = audioMuted_ ? 0 : 100;
-            audio_->setVolume(volume, volume);
-            if (audioMuted_) {
-                audio_->stopBgm();
-                audio_->stopAmbient();
-            } else {
-                restoreMapAudio();
-            }
-        }
-        eventTipToast_ = audioMuted_ ? "Audio: OFF" : "Audio: ON";
-        eventTipTimer_ = 1.5f;
-        playSfxById(1);
+        toggleAudio();
     } else if (idx == 6) {
         pauseHelpRequested_ = true;
         playSfxById(1);
@@ -8998,6 +9209,10 @@ inline PauseUiRect pauseTabHitRect(int t) {
 }
 inline PauseUiRect pauseStatRowRect(int s) {
     return {194.0f, 56.0f + s * 22.0f, 266.0f, 20.0f};
+}
+constexpr PauseUiRect statCancel{197,238,119,37},statApply{334,238,119,37};
+inline PauseUiRect statAdjust(int row,bool plus) {
+    return {plus?403.f:342.f, pauseStatRowRect(row).y,56,20};
 }
 inline PauseUiRect pauseStatPlusRect(int s) {
     return {440.0f, pauseStatRowRect(s).y + 2.0f, 16.0f, 16.0f};
@@ -9248,7 +9463,7 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
 
         ironPanel(r,R(184,34,286,144),true);
         textAt(196,40,"Core Attributes",brightGold);
-        badge(r,R(380,38,82,15),std::to_string(m.statPoints)+" Pts Free");
+        badge(r,R(380,38,82,15),std::to_string(m.statPoints-stagedPoints())+" Pts Free");
         static const char* kStatNames[5] = {"STR", "DEX", "VIT", "INT", "MEN"};
         const BaseStats& ep = (m.stats.effectivePrimary.str > 0 || m.stats.effectivePrimary.vit > 0)
             ? m.stats.effectivePrimary
@@ -9262,6 +9477,13 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             bool active=i==pauseCursor_;
             ironInset(r,RP(row),active);
             textAt(row.x+8,row.y+6,kStatNames[i],brightGold);
+            if(phoneTouch() && m.statPoints>0) {
+                textAt(row.x+51,row.y+6,std::to_string(statVals[i])+"  +"+std::to_string(stagedStats_[i]),
+                       stagedStats_[i]?positiveInk:warmText);
+                phoneButton(r,RP(statAdjust(i,false)),"-",false,stagedStats_[i]>0);
+                phoneButton(r,RP(statAdjust(i,true)),"+",i==pauseCursor_,stagedPoints()<m.statPoints);
+                continue;
+            }
             textAt(row.x+56,row.y+6,"Base "+std::to_string(bases[i]),mutedText);
             int bonus=statVals[i]-bases[i];
             textAt(row.x+124,row.y+6,(bonus>=0?"+":"")+std::to_string(bonus),bonus>=0?positiveInk:dangerInk);
@@ -9274,6 +9496,13 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
         }
 
         ironPanel(r,R(184,184,286,108));
+        if (phoneTouch() && stagedPoints()) {
+            centerLabel(r,R(192,190,270,18),"Preview  /  "+m.name,brightGold);
+            centerLabel(r,R(192,210,270,18),std::to_string(stagedPoints())+" pending   "+
+                        std::to_string(m.statPoints-stagedPoints())+" left",warmText);
+            phoneButton(r,RP(statCancel),"Cancel");
+            phoneButton(r,RP(statApply),"Apply",true);
+        } else {
         centerLabel(r,R(186,187,282,14),"Combat Statistics",brightGold);
         r.drawRect(R(192,201,270,1),brass);
         auto pct=[](int n){return std::to_string(n/10)+"."+std::to_string(std::abs(n%10))+"%";};
@@ -9292,6 +9521,7 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             centerLabel(r,R(192.0f+c*54.0f,208.0f+rw*40.0f,50.0f,13.0f),metrics[i],brightGold);
             centerLabel(r,R(192.0f+c*54.0f,222.0f+rw*40.0f,50.0f,15.0f),vals[i],warmText);
         }
+        }
     } else if (pauseTab_ == 1) {
         if (dropCount_ > 0) {
             const int raw = inventory_.bagIndexForCell(pauseCursor_);
@@ -9301,7 +9531,8 @@ void GameApp::renderPauseMenu(IRender2D& r) const {
             auto label = [&](int x, int y, const std::string& text) {
                 r.drawText(ox + x * uiScale, oy + y * uiScale, 1, text, kInkLight);
             };
-            label(78, 66, "Discard permanently?");
+            label(78, 66, phoneUi_?"Drop on ground?":"Discard permanently?");
+            if (phoneUi_) label(72, 211, "Leaving map or reloading clears drops.");
             label(78, 92, pauseLabel(formatItemDisplayName(item, db_), 36));
             drawButton(RP(dropLess));
             drawButton(RP(dropMore));
@@ -10488,10 +10719,12 @@ bool GameApp::triggerMixtureCraft() {
 }
 
 void GameApp::setMode(AppMode next) {
+    if (mode_!=next) stagedStats_={};
     if (mode_ == next) return;
     if (phoneUi_ && next == AppMode::Title) bindCheckpoint(-1);
     if (mode_ == AppMode::PauseMenu || next == AppMode::PauseMenu) {
         phoneItem_ = false;
+        use_={};
         phoneHome_ = next == AppMode::PauseMenu && phoneTouch();
         if (phoneHome_) {
             menuCharIdx_ = activePartyIdx_;
@@ -10898,8 +11131,16 @@ bool GameApp::handleScreenTouch(float lx, float ly, int action) {
             }
         }
         if (pauseTab_ == 0) {
+            if (phoneTouch() && stagedPoints()) {
+                if (RP(statApply).contains(lx,ly)) { applyStats(); return true; }
+                if (RP(statCancel).contains(lx,ly)) { stagedStats_={}; return true; }
+            }
             for (int s = 0; s < 5; ++s) {
-                if (party_[ci].statPoints > 0 && RP(pauseStatPlusRect(s)).contains(lx, ly)) {
+                if (phoneTouch() && RP(statAdjust(s,false)).contains(lx,ly)) {
+                    if (stagedStats_[s]>0) --stagedStats_[s];
+                    return true;
+                }
+                if (party_[ci].statPoints > 0 && RP(phoneTouch()?statAdjust(s,true):pauseStatPlusRect(s)).contains(lx, ly)) {
                     selectPauseStat(s, true);
                     return true;
                 }

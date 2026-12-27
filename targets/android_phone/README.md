@@ -28,7 +28,7 @@ For this private beta the signing certificate SHA-256 fingerprint is `1c101f254f
 
 ## First launch
 
-Install the downloaded engine APK and open **Inotia 3 Native**. Tap **IMPORT APK / ZIP** and select your own game archive. The engine installer itself has no game resources.
+Install the downloaded engine APK and open **Inotia 3**. Tap **IMPORT APK / ZIP** and select your own game archive. The engine installer itself has no game resources.
 
 The importer accepts files under `assets/common/game_res/`, `assets/game_res/` or `game_res/`. Include the full directory, including `game.dat.jpg`. The original native library is optional. If the importer reports a missing file, check the archive layout and use **RETRY IMPORT**. **SYS → Reload assets** opens the import flow again.
 

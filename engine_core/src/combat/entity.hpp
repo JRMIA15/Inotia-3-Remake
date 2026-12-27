@@ -115,6 +115,14 @@ struct Entity {
     float defeatedAt = -1.0f;
     float respawnTimerSec = -1.0f;
     bool canAutoRespawn = false;
+    bool following=false;
+    struct {
+        std::array<Vec2,24> steps{};
+        int count=0, cursor=0;
+        Vec2 goal{};
+        float retry=0;
+        bool unreachable=false;
+    } route;
     float stuckTimer = 0.0f;
     Vec2 lastProgressPos{};
     CharState state = CharState::Idle;

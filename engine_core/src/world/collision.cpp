@@ -70,6 +70,18 @@ bool CollisionGrid::isBlockedByMapFeature(Vec2 from, Vec2 to) const {
     return false;
 }
 
+bool CollisionGrid::clearWalkSegment(Vec2 from, Vec2 to) const {
+    const float dx=to.x-from.x,dy=to.y-from.y;
+    const int n=std::max(1,int(std::ceil(std::max(std::abs(dx),std::abs(dy))/4)));
+    Vec2 prev=from;
+    for (int i=1;i<=n;++i) {
+        Vec2 p{from.x+dx*i/n,from.y+dy*i/n};
+        if (!isWalkable(p.x,p.y) || isBlockedByMapFeature(prev,p)) return false;
+        prev=p;
+    }
+    return true;
+}
+
 bool CollisionGrid::hasLineOfSight(Vec2 from, Vec2 to) const {
     if (!map_ || map_->width == 0 || map_->height == 0) return true;
     const float dx = to.x - from.x;

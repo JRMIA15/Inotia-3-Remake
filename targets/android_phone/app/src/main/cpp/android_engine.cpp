@@ -188,6 +188,7 @@ int AndroidEngine::onDrawFrame(int targetFps,int savedScale) {
         uiAssets_.prepareMinimap(app_.worldMap().data(), snap.mapId);
     }
     hud_.setCheckpointSlot(app_.checkpointSlot());
+    hud_.setMuted(app_.isAudioMuted());
     hud_.setAttackStyle(app_.phoneAttackStyle());
     hud_.render(uiRenderer_, uiAssets_, app_.worldMap().data(), snap, saveSummaries_,
                 app_.gameSpeed(), app_.selectedSaveSlot(), slotExists_,
@@ -240,6 +241,7 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     }
     if (act.openSettings || act.returnTitle) app_.openPhoneSystem(act.returnTitle);
     if (act.cycleAttack) app_.cyclePhoneAttack();
+    if (act.toggleAudio) app_.toggleAudio();
     if (act.toggleAutoBattle) {
         app_.setAutoBattleEnabled(!app_.autoBattleEnabled());
         showToast(app_.autoBattleEnabled() ? "Auto-Battle: ON" : "Auto-Battle: OFF");

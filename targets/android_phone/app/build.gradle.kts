@@ -12,6 +12,7 @@ android {
         applicationId = "com.inotia3.engine"
         minSdk = 24
         targetSdk = 34
+        manifestPlaceholders["launcherIcon"] = "@android:drawable/sym_def_app_icon"
         versionCode = 2
         versionName = "0.1.0-beta"
 
@@ -36,6 +37,9 @@ android {
         }
         debug {
             isDebuggable = true
+            if (file("src/debug/res/drawable-xhdpi/inotia_icon.png").isFile) {
+                manifestPlaceholders["launcherIcon"] = "@drawable/inotia_icon"
+            }
         }
     }
 

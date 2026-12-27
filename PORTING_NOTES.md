@@ -1,5 +1,18 @@
 # PORTING_NOTES.md — Inotia 3: Children of Carnia (Cleanroom C++17 Rebuild)
 
+## Local Android gameplay changes after Beta 0.1
+
+This work stays on the development branch. No installer was published or installed on the phone. No save format change.
+
+- Phone followers resume at 34 px and settle at 26 px. Local obstacle routing checks terrain, props and solid NPCs, with a 27 x 27 search window and up to 400 expansions. The existing long-distance party recovery at 176 px remains. Scripted boss behavior is separate.
+- Manual Basic Attack selects the nearest hostile in any direction with line of sight and a reach of 48 or 96 px. Holding does not authorize another passive target. Auto-battle can chase. Ambient monsters are filtered from story dialogue rendering only.
+- Settings controls an in-session 20-minute day with clear, rain and mist intervals on an explicit exterior list. Authored weather takes priority. SYS and Settings share a mute flag. Both preferences are stored in phone-options.txt under the save directory.
+- Gear drops retain original stacks until pickup, map exit or reload. Step away and return to collect. The 16 ground slots protect player drops. A full pool rejects a manual drop. Stats stage changes until Apply.
+- Touch Gear supports weapon and armor books (23, 24, 971, 972), Awakening Emblems (665, 666, 719), sealed emblems (838), sealed books (839, 974-979), skill points (366, 1075) and Dice (811, 812). Fortification uses the existing enchantment service. Failure above the safe range can reset the level to zero. Choose a companion for an eligible rank-one skill. Class seals require a matching member and yield a regular Skill Book.
+- Port-specific rules include skill choice and Dice distribution. Dice preserves the five-stat total and Chaos selects the more class-aligned of two distributions. Original probabilities are unverified. Sealed Dice (813) stays in the bag because its description does not identify what it yields.
+- Debug builds use local drawable-{ldpi,mdpi,hdpi,xhdpi}/inotia_icon.png under app/src/debug/res when supplied. Artwork is ignored by Git. The package remains com.inotia3.engine and the launcher label is Inotia 3.
+- Native checks cover a synthetic obstacle, nearest target, passive hold, item previews, protected drops and isolated save reload. A three-second leader trace replayed with the old threshold gave 7 stopped follower frames at 60 Hz and 15 at 120 Hz. The new rule gave zero at both rates. Verify physical frame pacing, audio, scene transitions and outdoor visuals in a later device pass.
+
 ## Android Beta 0.1
 
 [Release notes](CHANGELOG.md) | [Install and build](targets/android_phone/README.md) | [Phone UI](DESIGN.md)

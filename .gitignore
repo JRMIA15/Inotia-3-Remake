@@ -45,3 +45,6 @@ Thumbs.db
 # Local QA artifacts & agent scratch
 artifacts/
 .superpowers/
+
+# Personal Android launcher artwork
+targets/android_phone/app/src/debug/res/drawable-*/inotia_icon.png

@@ -2,7 +2,7 @@
 
 // Original 13 px menu glyphs. Rows of equal colour are submitted as a single quad.
 namespace inotia3::native::phone_art {
-enum Glyph { Bag, Spark, Shield, Scroll, Party, Globe, Tome, Gear, Sword, Help, Gate, Scale, Save, Trash, Close, Reload, Eye };
+enum Glyph { Bag, Spark, Shield, Scroll, Party, Globe, Tome, Gear, Sword, Help, Gate, Scale, Save, Trash, Close, Reload, Eye, Audio };
 inline constexpr const char* glyphs[][13] = {
     { "....kkkkk....","...khgggbk...","..kkbkkkbkk..",".kgghhhhggbk.","kgbbbbbbbbbbk",
       "kggrrrrrrrrbk","kbbbbgggbbbbk","khggkgwgkggbk","kbrbkgggkbrbk","kbrbbkkkbbrbk",
@@ -42,7 +42,10 @@ inline constexpr const char* glyphs[][13] = {
     { "....kkkkk....", "....khghk....", ".kkkkkkkkkkk.", "khhhhhhhhhhgk", ".kkkkkkkkkkk.", "..krhrrrhrk..", "..krbrrrbrk..", "..krbrrrbrk..", "..krbrrrbrk..", "..krbrrrbrk..", "..krrrrrrrk..", "...kbbbbbk...", "....kkkkk...." },
     { ".............", "..kk.....kk..", ".khhk...khhk.", ".kghhk.khhgk.", "..kghhkhhgk..", "...kghhhgk...", "....kghgk....", "...khhhhgk...", "..khhgkhhgk..", ".khhgk.khhgk.", ".kggk...kggk.", "..kk.....kk..", "............." },
     { ".....kkkk....", "...kkhhhgkk..", "..khggkkhgkk.", ".khgkk..kggk.", ".kgk...kkggkk", ".kk....kggggk", "........kkkk.", "..kkkk.......", ".kttttk...kk.", "..kttk...ktk.", "...kttkkttk..", "....knntnk...", ".....kkkk...." },
-    { ".............", ".............", "....kkkkk....", "..kkghhhgkk..", ".khwkkkkkwhk.", "khwktwwtnkwhk", "kgwktwtnnkwgk", "kbwknnnnnkwbk", ".kgwkkkkkwgk.", "..kkgggggkk..", "....kkkkk....", ".............", "............." }
+    { ".............", ".............", "....kkkkk....", "..kkghhhgkk..", ".khwkkkkkwhk.", "khwktwwtnkwhk", "kgwktwtnnkwgk", "kbwknnnnnkwbk", ".kgwkkkkkwgk.", "..kkgggggkk..", "....kkkkk....", ".............", "............." },
+    { ".............","......kk.....",".....khk..k..","....khgk...k.","..kkhggk.k..k",
+      ".khhwggk..k.k",".khhwggk..k.k",".kgghbgk..k.k","..kkhbgk.k..k","....khbk...k.",
+      ".....khk..k..","......kk.....","............." }
 };
 
 template<class Draw>

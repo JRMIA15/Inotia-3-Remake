@@ -15,6 +15,202 @@
 
 namespace inotia3::native {
 struct CheckpointTest {
+    static bool phoneMovement(GameApp& app) {
+        app.setMode(AppMode::Gameplay);
+        app.events_.active=false;
+        app.npcs_.clear();
+        app.monsters_.clear();
+        app.autoBattleEnabled_=false;
+        auto& terrain=const_cast<MapData&>(app.map_.data());
+        terrain={}; terrain.width=40; terrain.height=20;
+        terrain.baseLayer.resize(800);
+        auto& leader=app.party_[0];
+        leader.state=CharState::Idle;
+        leader.pos={104,104};
+        leader.faction=0;
+        Entity enemy{};
+        enemy.alive=true; enemy.faction=1; enemy.kind=EntityKind::Monster;
+        enemy.id=17; enemy.pos={136,104};
+        app.monsters_.push_back(enemy);
+        enemy.id=18; enemy.pos={88,104}; enemy.monFlags=1;
+        app.monsters_.push_back(enemy);
+        leader.atkCooldown=0;
+        app.manualPassiveId_=0; // Fresh button press.
+        if (!app.triggerAttack() || app.pendingStrike_.targetMonsterId!=18) {
+            std::cerr<<"Nearest passive target missed"<<std::endl;
+            return false;
+        }
+        app.monsters_.back().id=19;
+        leader.atkCooldown=0;
+        if (!app.triggerAttack() || app.pendingStrike_.targetMonsterId!=17) {
+            std::cerr<<"Held press pulled another passive"<<std::endl;
+            return false;
+        }
+        app.monsters_.pop_back();
+        terrain.baseLayer[6*40+7]=0x8222;
+        leader.atkCooldown=0;
+        if (app.triggerAttack()) return false;
+        app.pendingStrike_={};
+        app.monsters_.clear();
+        leader.state=CharState::Idle;
+        leader.attackAnimTimer=leader.stateTimer=0;
+        Entity walker=leader;
+        for (int j=0;j<150 && walker.pos.x<136;++j) {
+            walker.pos=app.navigate(walker,{136,104},1.f);
+            if (!app.map_.collision().isWalkable(walker.pos.x,walker.pos.y)) return false;
+        }
+        if (walker.pos.x<136) return false;
+        for (int y=0;y<20;++y) terrain.baseLayer[y*40+7]=0x8222;
+        walker=leader;
+        app.navigate(walker,{136,104},1.f);
+        if (!walker.route.unreachable) return false;
+        std::fill(terrain.baseLayer.begin(),terrain.baseLayer.end(),0);
+        app.partyPresent_[1]=true;
+        auto& ally=app.party_[1];
+        bool smooth=true;
+        for (int hz:{60,120}) {
+            leader.pos={104,104};
+            ally=leader;
+            ally.pos.x-=35;
+            InputSnapshot input{};
+            input.moveX=1;
+            app.setPhonePixelScale(hz==60?4:5);
+            int stalls=0,oldStalls=0;
+            float oldX=ally.pos.x;
+            for (int j=0;j<3*hz;++j) {
+                float before=ally.pos.x,oldLead=leader.pos.x;
+                app.tick(1.f/hz,input,1.f/hz);
+                if (ally.pos.x<=before) ++stalls;
+                // Replay the previous 34 px stop rule against this exact leader trace.
+                if (leader.pos.x-oldX>34) oldX+=std::max(84.f/hz,(leader.pos.x-oldLead)*1.05f);
+                else ++oldStalls;
+            }
+            std::cout<<"Follower "<<hz<<" Hz, prior rule "<<oldStalls<<", stalls "<<stalls<<", gap "<<leader.pos.x-ally.pos.x<<std::endl;
+            smooth=smooth && stalls==0 && leader.pos.x>200;
+            for (int j=0;j<hz;++j) app.tick(1.f/hz,{},1.f/hz);
+            smooth=smooth && !ally.isMoving;
+        }
+        return smooth;
+    }
+    static bool phoneRegression(GameApp& app) {
+        auto& hero=app.party_[0];
+        app.inventory_.bag.clear();
+        ItemStack st{};
+        st.itemId=app.db_.classStarterInfo(0).starterWeaponId;
+        st.uid=42; st.enchantLevel=3; st.count=1;
+        app.inventory_.bag.push_back(st);
+        app.pauseCursor_=0; app.dropCount_=1;
+        app.confirmDrop();
+        GroundDrop drop{};
+        bool dropped=app.inventory_.bag.empty() && app.groundLoot_.activeDropCount()==1 &&
+            !app.groundLoot_.tryPickupNearest(hero.pos,18,drop);
+        app.groundLoot_.tryPickupNearest({hero.pos.x+64,hero.pos.y},18,drop);
+        dropped=dropped && app.groundLoot_.tryPickupNearest(hero.pos,18,drop) &&
+            drop.original.uid==42 && drop.original.enchantLevel==3;
+        app.setMode(AppMode::Gameplay);
+        app.monsters_.clear();
+        Entity enemy{};
+        enemy.id=111; enemy.alive=true; enemy.faction=1; enemy.kind=EntityKind::Monster;
+        enemy.pos={hero.pos.x+110,hero.pos.y};
+        app.monsters_.push_back(enemy);
+        app.autoBattleEnabled_=false; hero.atkCooldown=0;
+        app.triggerAttack();
+        bool manual=!app.lockedTargetMonsterId_;
+        app.setMode(AppMode::PauseMenu); app.openPhonePage(0);
+        hero.statPoints=2;
+        app.selectPauseStat(0,true);
+        bool preview=hero.statPoints==2;
+        std::cout<<"Protected drop "<<dropped<<" manual range "<<manual<<" stat preview "<<preview<<std::endl;
+        const int oldStr=hero.baseStats.str;
+        app.applyStats(); app.applyStats();
+        preview=preview && hero.statPoints==1 && hero.baseStats.str==oldStr+1;
+        auto& bag=app.inventory_.bag;
+        app.openPhonePage(1);
+        app.pauseDetailOpen_=true;
+        bag.clear();
+        st.enchantLevel=0;
+        bag.push_back(st);
+        bag.push_back({23,1});
+        app.useOrEquipBagIndexForChar(1,0);
+        bool fortify=!app.use_.targets.empty() && bag.size()==2;
+        app.applyItemUse();
+        fortify=fortify && bag.size()==1 && bag[0].uid==42 && bag[0].enchantLevel==1;
+        bag.clear(); bag.push_back({811,1});
+        const auto seed=app.rngSeed_;
+        app.useOrEquipBagIndexForChar(0,0);
+        auto stats=app.use_.stats;
+        app.openPhonePage(1);
+        bool dice=app.use_.raw<0 && app.rngSeed_==seed && bag.size()==1;
+        app.useOrEquipBagIndexForChar(0,0);
+        app.applyItemUse();
+        dice=dice && bag.empty() && stats[0]==hero.baseStats.str && app.rngSeed_!=seed;
+        bag.clear(); bag.push_back({839,1});
+        app.useOrEquipBagIndexForChar(0,0);
+        app.applyItemUse();
+        bool seal=app.inventory_.itemCount(366)==1;
+        app.partyPresent_[1]=true;
+        auto& ally=app.party_[1];
+        ally=hero;
+        ally.level=50;
+        ally.skillLevels.clear();
+        app.setMenuCharIdx(1);
+        bag.push_back({665,1});
+        app.useOrEquipBagIndexForChar(1,1);
+        app.applyItemUse();
+        bool awaken=ally.skillLevels.size()==1 && app.inventory_.itemCount(665)==0;
+        bag.push_back({974,1});
+        ally.classId=2;
+        app.useOrEquipBagIndexForChar(1,1);
+        app.applyItemUse();
+        seal=seal && app.inventory_.itemCount(974)==1;
+        app.setMenuCharIdx(0);
+        app.openPhonePage(0);
+        app.selectPauseStat(0,true);
+        app.selectPauseStat(1,true);
+        preview=preview && app.stagedPoints()==1;
+        app.setMenuCharIdx(1);
+        preview=preview && !app.stagedPoints();
+        app.setMenuCharIdx(0);
+        app.partyPresent_[1]=false;
+        bag.clear();
+        st.enchantLevel=1;
+        bag.push_back(st);
+        bool reload=app.saveSlot(1) && app.loadSlot(1) && app.inventory_.bag.size()==1 &&
+            app.inventory_.bag[0].enchantLevel==1 && app.party_[0].baseStats.str==stats[0];
+        app.groundLoot_.clearAll();
+        bag.assign(GroundLootSystem::kMaxMapDrops+1,st);
+        for (size_t i=0;i<GroundLootSystem::kMaxMapDrops;++i)
+            dropped=dropped && app.groundLoot_.dropFromBag(app.inventory_,0,1,hero.pos);
+        dropped=dropped && !app.groundLoot_.dropFromBag(app.inventory_,0,1,hero.pos) &&
+            bag.size()==1 && !app.groundLoot_.spawnDrop(23,1,hero.pos);
+        app.groundLoot_.clearAll();
+        app.groundLoot_.spawnDrop(st.itemId,1,hero.pos);
+        dropped=dropped && !app.groundLoot_.tryPickupNearest(hero.pos,18,drop);
+        app.groundLoot_.tick(.4f);
+        dropped=dropped && app.groundLoot_.tryPickupNearest(hero.pos,18,drop);
+        app.groundLoot_.restorePickup(drop);
+        dropped=dropped && app.groundLoot_.activeDropCount()==1;
+        app.setMode(AppMode::Cutscene);
+        app.events_.dialogText="Hi";
+        enemy.refId=11;
+        bool dialog=!app.visibleMonster(enemy);
+        enemy.eventCombatant=true;
+        dialog=dialog && app.visibleMonster(enemy);
+        app.events_.dialogText.clear();
+        app.setMode(AppMode::Gameplay);
+        app.openPhoneSystem(false);
+        const auto before=app.climate_;
+        app.handleScreenTouch(80+.75f*420,40+.75f*285,0);
+        bool weather=before!=app.climate_;
+        const auto mute=app.isAudioMuted();
+        app.toggleAudio();
+        bool audio=app.isAudioMuted()!=mute;
+        app.toggleAudio();
+        std::cout<<"Awakening "<<awaken<<" reload "<<reload<<" drop pool "<<dropped<<std::endl;
+        std::cout<<"Fortify "<<fortify<<" dice "<<dice<<" seal "<<seal<<" dialog "<<dialog
+                 <<" weather "<<weather<<" audio "<<audio<<std::endl;
+        return dropped && manual && preview && fortify && dice && seal && dialog && weather && audio && awaken && reload;
+    }
     static void reward(GameApp& app) {
         QuestRewardInfo reward{};
         reward.gold=17;
@@ -951,6 +1147,10 @@ int main(int argc, char** argv) {
         GameApp phone;
         phone.enablePhoneUI();
         CHECK(phone.init(resDir,saveDir,{640,320,false,false,false},nullptr),"Phone init failed");
+        phone.startNewGame(0);
+        CHECK(CheckpointTest::phoneRegression(phone),"Phone gameplay regression");
+        phone.startNewGame(0);
+        CHECK(CheckpointTest::phoneMovement(phone),"Nearest, obstacle, detour and follower checks");
         phone.startNewGame(0);
         auto& ally=const_cast<Entity&>(phone.partyEntities()[1]);
         ally=phone.partyEntities()[0];
