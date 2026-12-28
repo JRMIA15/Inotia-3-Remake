@@ -115,6 +115,7 @@ public:
     void setPauseTab(int t) {
         int clamped = (t < 0) ? 0 : ((t > 5) ? 5 : t);
         if (clamped != pauseTab_) {
+            upgrade_={};
             pauseTab_ = clamped;
             systemPage_ = SystemPage::Root;
             pauseSkillAction_ = -1;
@@ -191,6 +192,8 @@ public:
     bool isAudioMuted() const { return !bgmVolume_ && !sfxVolume_; }
     void setSoundLevels(int bgm, int sfx);
     void commitSoundLevels();
+    int hudOpacity() const { return hudOpacity_; }
+    void setHudOpacity(int percent);
     bool consumeSoundRequest() { bool r = soundRequested_; soundRequested_ = false; return r; }
     int titleCursor() const { return titleCursor_; }
     int titleFocus() const { return titleSavePickerOpen_ ? titleSaveSlot_ + 2 : titleCursor_; }
@@ -207,7 +210,7 @@ public:
     int menuCharIdx() const { return menuCharIdx_; }
     void setMenuCharIdx(int idx) {
         if (idx < 0 || idx >= 3 || !partyPresent_[idx]) return;
-        if (idx!=menuCharIdx_) stagedStats_={};
+        if (idx!=menuCharIdx_) { stagedStats_={}; upgrade_={}; }
         menuCharIdx_ = idx;
         pauseSkillAction_ = -1;
         if (pauseTab_ == 3 && !pauseMercPickerOpen_) pauseCursor_ = idx;
@@ -222,9 +225,9 @@ public:
     void setMode(AppMode m);
     bool switchPartyMember(int idx0to2);
     void toggleShortcutPage() { shortcutPage_ = (shortcutPage_ == 0) ? 6 : 0; }
-    bool triggerAttack();
+    bool triggerAttack(bool buttonPress=false);
     bool interactNearestNpc();
-    bool castShortcutSlot(int slot0to5);
+    bool castShortcutSlot(int slot0to5,bool automatic=false);
     bool useOrEquipBagIndex(int bagIdx);
     bool useOrEquipBagIndexForChar(int bagIdx, int targetPartyIdx);
     std::string skillUpgradeBlock(int charIdx, uint16_t actId, int cachedMaxLevel = 0) const;
@@ -341,6 +344,11 @@ private:
     bool phoneSystemBack_ = false;
     bool phoneHome_ = false;
     bool phoneItem_ = false;
+    struct BookDrag {
+        int raw=-1;
+        Vec2 pointer{};
+    } bookDrag_;
+    bool moveBook(float x,float y,int action);
     struct ItemUsePreview {
         int raw=-1, member=-1;
         uint16_t id=0, result=0;
@@ -356,6 +364,14 @@ private:
     int phoneSection_ = 0;
     int phoneAttack_ = 0;
     int phoneBindPage_ = 0;
+    struct UpgradePreview {
+        int member=-1,rank=0;
+        uint16_t act=0;
+        std::array<GameDatabase::SkillChange,3> rows{};
+    } upgrade_;
+    void requestSkillUpgrade(int ci,uint16_t actId);
+    void finishSkillUpgrade(bool confirm);
+    void drawSkillUpgrade(IRender2D& r) const;
     int phoneTextPage_ = 0;
     static constexpr float phonePauseScale = 0.75f;
     bool phoneTouch() const { return phoneUi_ && !vp_.showControllerHints; }
@@ -389,6 +405,7 @@ private:
     int bgmVolume_ = 100, sfxVolume_ = 100;
     bool soundRequested_ = false, soundDirty_ = false;
     bool climate_=true;
+    int hudOpacity_=80;
     double daySeconds_=0;
     void savePhoneOptions() const;
     bool visibleMonster(const Entity& m) const;
@@ -602,6 +619,7 @@ private:
 
     void recomputePartyStats();
     void populateMapEntities(int mapId);
+    void spaceArrivingParty();
     bool hasNpcInteraction(uint16_t npcId) const;
     int revivalQuote_ = -1;
     int partyRevivalCost() const;
@@ -658,6 +676,8 @@ private:
     void playCombatHitSound(const Entity& attacker, int attackerPartyIdx, uint16_t actId, CombatOutcome outcome) const;
     void spawnProjectile(Vec2 start, uint32_t targetId, int attackerIdx, uint16_t actId, int skillLv, bool isSkill, int16_t effectId,
                          Vec2 fallbackDir = {0.0f, 1.0f});
+    void cancelPartyAttacks(int slot);
+    bool tryPartyPrayer(int slot);
     void updateProjectiles(float dt);
     void clearCombatPools();
     void drawItemIconScaled(IRender2D& r, uint16_t itemId, const Rect& dst, Color tint = {255, 255, 255, 255}) const;

@@ -7,6 +7,13 @@ struct PhoneLayout {
           top(std::floor((vp.logicalH-320)*.5f)), rail(std::floor(w*.18f)),
           mid(std::floor(w*.41f)), right(rail+mid+10), end(w-right-6) {}
     Rect at(float x,float y,float w,float h) const { return {left+x,top+y,w,h}; }
+    // The 0.75 menu transform leaves room for the rim outside the content.
+    // Compact pages use the original 480x320 input space, centered like nav().
+    Rect frame(bool compact=false) const {
+        const float width=compact?480.f:w;
+        constexpr float rim=10;
+        return at(std::floor((w-width)*.5f)-rim,-rim,width+2*rim,320+2*rim);
+    }
     Rect climate() const { return at(w-249,269,226,36); }
     Rect option(int i) const { return at(23,49+i*44,w-46,40); }
     Rect fileAction(int i) const { return at(24+i*(w-40)/2,163,(w-56)/2,48); }
@@ -26,6 +33,7 @@ struct PhoneLayout {
     }
     Rect bag(int i) const { return at(right+end/4*(i%4),78+49*(i/4),end/4-4,45); }
     Rect item() const { return at(w/2-177,52,354,216); }
+    Rect gearDetails() const { return at(w/2-167,105,334,106); }
     Rect action(int i) const { return at(w/2-166+112*i,216,107,40); }
     Rect pane(int i) const { return at(rail+12+mid*i/2,40,mid/2-5,33); }
     Rect more() const { return at(right,84,end,112); }
@@ -43,7 +51,74 @@ void drawPhoneHeader(IRender2D& r,const PhoneLayout& l,const std::string& title)
 constexpr int gearSlots[]={0,4,1,5,6,7,2,3};
 constexpr int phoneRows[]={3,3};
 constexpr int skillLinesPerPage=6;
+
+std::string displayValue(int value,bool percent) {
+    if (!percent) return std::to_string(value);
+    const int n=std::abs(value);
+    return (value<0?"-":"")+std::to_string(n/10)+(n%10 ? "."+std::to_string(n%10) : "")+"%";
+}
+
+bool phoneItemUsable(const GameDatabase& db,uint16_t id) {
+    if (!pauseShowUse(id) || db.isQuestItem(id) || db.itemClassId(id)==30) return false;
+    if (db.itemEquipSlot(id)>=0 || db.itemBuffId(id)>=0 || db.itemRecoverInfo(id).type ||
+        db.isMercenarySoulItem(id) || db.isSkillBookItem(id) || db.isRecipeBookItem(id) ||
+        isFortifyBook(id)) return true;
+    switch (id) {
+        case 347: case 647: case GameApp::kResurrectionScrollItemId:
+        case 665: case 666: case 719: case 811: case 812: case 830: case 831:
+        case 838: case 839: case 878: case 879: case 949: case 1075: case 1076: return true;
+        default: return (id>=943 && id<=947) || (id>=974 && id<=979);
+    }
+}
+
+std::string skillTargetHint(const ActSkillData& sk) {
+    if (requiresEnemy(sk)) {
+        const char* scope=sk.isAoe ? "Area" : "Enemy";
+        return std::string(scope)+" / auto aim / "+std::to_string(int(skillReach(sk)))+" px"+
+            (sk.condition==19 ? " / Bow or crossbow" : "");
+    }
+    if (sk.targetType==10) return "Requires an active golem";
+    if (sk.targetType==4) return "Lowest HP ally";
+    if (sk.targetType==5) return "Living party members";
+    if (sk.condition==19) return "Self / bow or crossbow required";
+    return "Self / no enemy needed";
+}
 } // namespace
+
+void GameApp::drawSkillUpgrade(IRender2D& r) const {
+    const PhoneLayout l(vp_);
+    const auto& member=party_[upgrade_.member];
+    const int lv=upgrade_.rank;
+    const auto act=upgrade_.act;
+    const auto& list=pauseSkillPane_ ? db_.passiveSkillsForClass(member.classId) :
+                                      db_.activeSkillsForClass(member.classId);
+    const auto it=std::find_if(list.begin(),list.end(),[&](const SkillInfo& s){return s.actId==act;});
+    const auto box=l.confirmPanel();
+    auto cell=[&](float x,float y,float w){return Rect{box.x+x,box.y+y,w,17};};
+    phonePanel(r,box,true);
+    if (it!=list.end()) drawSkillIconScaled(r,it->iconId,{box.x+14,box.y+10,30,30});
+    centerLabel(r,cell(48,8,385),member.name+" / "+db_.actName(act),brightGold);
+    centerLabel(r,cell(48,26,385),"Lv."+std::to_string(lv)+" -> "+std::to_string(lv+1)+
+        "      SP "+std::to_string(member.skillPoints)+" -> "+std::to_string(member.skillPoints-1),warmText);
+    divider(r,box.x+224,box.y+46,208);
+    centerLabel(r,cell(14,49,248),"Skill effect",mutedText);
+    centerLabel(r,cell(264,49,78),"Now",mutedText);
+    centerLabel(r,cell(348,49,84),"Next",positiveInk);
+    int row=0;
+    auto compare=[&](const std::string& label,int before,int after,bool percent,bool cost=false) {
+        const float y=66+row++*17;
+        centerLabel(r,cell(14,y,248),label,warmText);
+        centerLabel(r,cell(264,y,78),lv ? displayValue(before,percent) : "-",mutedText);
+        centerLabel(r,cell(348,y,84),displayValue(after,percent),
+                    lv && before==after ? warmText : cost ? brightGold : positiveInk);
+    };
+    for (const auto& change:upgrade_.rows) if (!change.label.empty())
+        compare(change.label,change.before,change.after,change.percent,change.penalty);
+    if (it!=list.end() && !it->isPassive)
+        compare("MP cost",db_.evalActManaCost(act,std::max(1,lv)),db_.evalActManaCost(act,lv+1),false,true);
+    phoneButton(r,l.confirmAction(false),phoneTouch()?"Cancel":"B Cancel");
+    phoneButton(r,l.confirmAction(true),phoneTouch()?"Spend 1 SP":"A Spend 1 SP",true);
+}
 
 void GameApp::openPhoneSystem(bool returnToTitle) {
     if (!phoneUi_ || mode_!=AppMode::Gameplay) return;
@@ -54,7 +129,9 @@ void GameApp::openPhoneSystem(bool returnToTitle) {
 }
 
 void GameApp::openPhonePage(int tab) {
+    upgrade_={};
     stagedStats_={};
+    bookDrag_={};
     phoneHome_ = tab < 0;
     use_={};
     phoneItem_ = pauseDetailOpen_ = pauseMercPickerOpen_ = false;
@@ -65,6 +142,40 @@ void GameApp::openPhonePage(int tab) {
     pauseCursor_ = tab == 3 ? menuCharIdx_ : 0;
     if (tab >= 0) phoneSection_ = tab == 3 || tab == 4 ? 1 : 0;
     playSfxById(0);
+}
+
+// The same preview supplies the highlights, the hit candidates and Apply.
+bool GameApp::moveBook(float x,float y,int action) {
+    const PhoneLayout l(vp_);
+    const int raw=bookDrag_.raw;
+    bookDrag_.pointer={x,y};
+    if (action==1) return true;
+    bookDrag_={};
+    if (action==2 && use_.raw==raw && use_.member==menuCharIdx_ &&
+        raw>=0 && raw<int(inventory_.bag.size()) && inventory_.bag[raw].itemId==use_.id) {
+        int target=-1;
+        for (int i=0;i<Inventory::kBagPageSize;++i)
+            if (l.bag(i).contains(x,y))
+                target=inventory_.bagIndexForCell(pauseBagPage()*Inventory::kBagPageSize+i);
+        for (int i=0;i<Inventory::kEquipSlots;++i)
+            if (l.cell(i).contains(x,y)) target=int(inventory_.bag.size())+gearSlots[i];
+        if (target==raw) {
+            use_={}; // A tap opens the ordinary details and target picker.
+            return true;
+        }
+        const auto match=std::find(use_.targets.begin(),use_.targets.end(),target);
+        if (match!=use_.targets.end()) {
+            use_.choice=size_t(match-use_.targets.begin());
+            return true;
+        }
+        if (target>=0) {
+            eventTipToast_="Choose matching gear below the level cap";
+            eventTipTimer_=2;
+        }
+    }
+    use_={};
+    phoneItem_=false;
+    return true;
 }
 
 bool GameApp::touchPhonePause(float x, float y) {
@@ -144,10 +255,12 @@ bool GameApp::touchPhonePause(float x, float y) {
         const auto id=raw>=0 ? inventory_.bag[raw].itemId :
             (!pauseDetailOpen_ && pauseCursor_>=0 && pauseCursor_<8 ? inventory_.equipped[ci][pauseCursor_] : 0);
         if (!id || hit(l.action(0)) || !hit(l.item())) phoneItem_=false;
-        else if (hit(l.action(1)) && raw>=0 && !db_.isQuestItem(id)) {
+        else if (hit(l.gearDetails()) && db_.itemEquipSlot(id)>=0) {
+            ++phoneTextPage_;
+        } else if (hit(l.action(1)) && raw>=0 && !db_.isQuestItem(id)) {
             phoneItem_=false;
             adjustDropCount(1);
-        } else if (hit(l.action(2)) && pauseShowUse(id) && !db_.isQuestItem(id)) {
+        } else if (hit(l.action(2)) && phoneItemUsable(db_,id)) {
             if (raw>=0 && db_.itemEquipSlot(id)>=0 &&
                 !db_.canEquipItem(id,m.level,m.classId,nullptr,preferredEquipSlot(ci,id))) return true;
             phoneItem_=false;
@@ -156,6 +269,7 @@ bool GameApp::touchPhonePause(float x, float y) {
         }
         return true;
     }
+    if (pauseTab_==4 && pauseDetailOpen_) return false;
     if (pauseTab_!=1 && pauseTab_!=2) {
         for (int i=0;i<3;++i) if (hit(l.nav(i))) {
             openPhonePage(i==0 ? -1 : i);
@@ -179,6 +293,7 @@ bool GameApp::touchPhonePause(float x, float y) {
     }
     if (pauseTab_==1) {
         for (int i=0;i<8;++i) if (hit(l.cell(i))) {
+            phoneTextPage_=0;
             selectEquipSlot(gearSlots[i]);
             phoneItem_=inventory_.equipped[ci][gearSlots[i]]!=0;
         }
@@ -187,7 +302,13 @@ bool GameApp::touchPhonePause(float x, float y) {
             pauseBagPage_=pauseBagPage();
             pauseCursor_=pauseBagPage_*Inventory::kBagPageSize+i;
             pauseDetailOpen_=true;
-            phoneItem_=inventory_.bagIndexForCell(pauseCursor_)>=0;
+            const int raw=inventory_.bagIndexForCell(pauseCursor_);
+            phoneTextPage_=0;
+            phoneItem_=raw>=0;
+            if (raw>=0 && isFortifyBook(inventory_.bag[raw].itemId)) {
+                previewItemUse(raw,ci);
+                bookDrag_={raw,{x,y}};
+            }
         }
         return true;
     }
@@ -211,7 +332,7 @@ bool GameApp::touchPhonePause(float x, float y) {
     }
     if (pauseCursor_>=0 && pauseCursor_<int(skills.size())) {
         const auto& sk=skills[pauseCursor_];
-        if (hit(l.command(0))) learnOrUpgradeSkill(ci,sk.actId);
+        if (hit(l.command(0))) requestSkillUpgrade(ci,sk.actId);
         else if (hit(l.command(1)) && !sk.isPassive) openSkillBindMode();
         else if (hit(l.more())) {
             const int pages=std::max(1,(int(tomeLines_.size())+skillLinesPerPage-1)/skillLinesPerPage);
@@ -236,8 +357,7 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
             db_.mapName(static_cast<uint16_t>(save.mapId)):"Empty slot";
         if (pauseDetailOpen_) {
             const Rect box=l.confirmPanel();
-            ironPanel(r,box);
-            phoneTrim(r,box);
+            phonePanel(r,box,true);
             phoneGlyph(r,root?phone_art::Gate:phone_art::Tome,box.x+box.w/2-13,box.y+16);
             centerLabel(r,{box.x,box.y+47,box.w,26},root?"Return to title?":
                 (pauseCursor_==0?"Overwrite ":"Load ")+slot+"?",brightGold,2);
@@ -250,14 +370,12 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
             phoneButton(r,l.confirmAction(true),root?"Return to title":pauseCursor_==0?"Overwrite":"Load",false,true,true);
             return true;
         }
-        ironPanel(r,l.at(0,2,l.w,316));
-        r.drawBorder(l.at(2,4,l.w-4,312),1,{169,109,59,255});
-        phoneTrim(r,l.at(0,2,l.w,316));
+        phonePanel(r,l.frame());
         phoneButton(r,l.back(),"< Back");
         centerLabel(r,l.at(82,9,l.w-164,24),slots?"Save / Load":root?"System":"Settings",brightGold,2);
         divider(r,l.left+l.w/2,l.top+44,l.w*.45f);
         if (slots) {
-            ironInset(r,l.at(23,59,l.w-46,82));
+            phoneInset(r,l.at(23,59,l.w-46,82));
             centerLabel(r,l.at(30,70,l.w-60,22),"Slot "+slot,brightGold,2);
             centerLabel(r,l.at(30,101,l.w-60,19),info,warmText);
             phoneButton(r,l.slotArrow(-1),"<");
@@ -281,7 +399,7 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
                 r.drawText(b.x+54,b.y+11,2,label,warmText);
                 if(!root) {
                     const Rect value{b.x+b.w-163,b.y+6,128,26};
-                    ironInset(r,value);
+                    phoneInset(r,value);
                     centerLabel(r,value,values[i],brightGold,2);
                 }
                 r.drawText(b.x+b.w-24,b.y+11,2,">",brightGold);
@@ -295,12 +413,9 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         return true;
     }
     const Rect screen{0,0,float(vp_.logicalW),float(vp_.logicalH)};
-    ironPanel(r,l.at(0,2,l.w,316));
-    r.drawRect(l.at(4,6,l.w-8,308),{47,29,22,255});
-    r.drawBorder(l.at(2,4,l.w-4,312),1,{169,109,59,255});
-    phoneTrim(r,l.at(0,2,l.w,316));
+    phonePanel(r,l.frame());
     const Rect portrait=phoneHome_ ? l.at(10,56,128,187) : l.at(7,40,l.rail,230);
-    ironPanel(r,portrait,false);
+    phoneInset(r,portrait);
     const float cx=portrait.x+portrait.w*.5f, base=portrait.y+portrait.h-66;
     const auto cs=getPartySprite(r,ci,0,0,0);
     const float horizon=portrait.y+(phoneHome_ ? 4.f : 44.f);
@@ -334,7 +449,7 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         for (int i=0;i<phoneRows[phoneSection_];++i) {
             Rect b=l.row(i);
             phoneButton(r,b,"");
-            ironInset(r,{b.x+6,b.y+5,33,32});
+            phoneInset(r,{b.x+6,b.y+5,33,32});
             phoneGlyph(r,static_cast<phone_art::Glyph>(phoneSection_*3+i),b.x+10,b.y+8);
             const char* label=labels[phoneSection_][i];
             const int sc=(b.w-75>=12.f*std::strlen(label))?2:1;
@@ -345,7 +460,7 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         {
             divider(r,l.left+148+(l.w-159)/2,l.top+215,(l.w-180)/2);
             const auto info=l.at(148,230,l.w-159,64);
-            ironInset(r,info);
+            phoneInset(r,info);
             const float half=info.w*.5f;
             centerLabel(r,{info.x,info.y+6,half,17},"Location",mutedText);
             centerLabel(r,{info.x,info.y+24,half,32},map_.mapName(),brightGold,
@@ -390,11 +505,15 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         const bool quest=page==Inventory::kBagPages-1;
         centerLabel(r,l.at(l.rail+10,40,l.mid-4,34),"Gear    ATK "+number(m.stats.physDmg)+"   DEF "+number(m.stats.physDef),brightGold);
         const auto ui=getSheetTex(r,sprites_.ui1Sheet());
+        auto candidate=[&](int target) {
+            return bookDrag_.raw>=0 && std::find(use_.targets.begin(),use_.targets.end(),target)!=use_.targets.end();
+        };
         for (int i=0;i<8;++i) {
             const auto b=l.cell(i);
             const int slot=gearSlots[i];
-            phoneButton(r,b,"",!pauseDetailOpen_ && slot==pauseCursor_);
             const auto id=inventory_.equipped[ci][slot];
+            const bool valid=candidate(int(inventory_.bag.size())+slot);
+            phoneButton(r,b,"",valid || (!pauseDetailOpen_ && slot==pauseCursor_),id && (bookDrag_.raw<0 || valid));
             const Rect icon{b.x+7,b.y+10,23,23};
             if (id) drawItemIconScaled(r,id,icon);
             else if (ui) r.drawTexture(ui,{394.f+35*(slot%2),2.f+35*(slot/2),32,32},icon,false,{240,206,153,180});
@@ -405,13 +524,15 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         for (int i=0;i<Inventory::kBagPageSize;++i) {
             const Rect b=l.bag(i);
             const int raw=inventory_.bagIndexForCell(first+i);
-            phoneButton(r,b,"",pauseDetailOpen_ && first+i==pauseCursor_);
+            const bool valid=candidate(raw);
+            phoneButton(r,b,"",valid || (pauseDetailOpen_ && first+i==pauseCursor_),
+                        raw>=0 && (bookDrag_.raw<0 || valid || raw==bookDrag_.raw));
             if (raw<0) {
-                r.drawRect(insetRect(b,3),{38,24,20,255});
-                r.drawBorder(insetRect(b,5),1,{62,41,29,255});
+                r.drawRect(insetRect(b,3),{17,22,30,255});
+                r.drawBorder(insetRect(b,5),1,{44,53,62,255});
                 continue;
             }
-            r.drawRect(insetRect(b,4),{31,18,12,88});
+            r.drawRect(insetRect(b,4),{8,14,24,88});
             const auto& item=inventory_.bag[raw];
             drawItemIconScaled(r,item.itemId,{b.x+(b.w-32)/2,b.y+6,32,32});
             if (item.count>1) {
@@ -421,6 +542,12 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
             }
         }
         const auto capacity=quest?Inventory::kQuestSlots:Inventory::kNormalSlots;
+        if (bookDrag_.raw>=0) {
+            const auto pos=bookDrag_.pointer;
+            centerLabel(r,footer,use_.targets.empty()?use_.warning:"Drop on gold gear to preview",brightGold);
+            drawItemIconScaled(r,use_.id,{pos.x-16,pos.y-36,32,32});
+            return true;
+        }
         centerLabel(r,footer,unequipErrorTime_>0?"Inventory full":number(inventory_.usedSlots(quest))+
             " / "+number(capacity)+" slots used    Tap an item for details",unequipErrorTime_>0?dangerInk:mutedText);
         if (phoneItem_) {
@@ -442,7 +569,7 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         cellLabel(b,sk.name,lv?"Lv."+number(lv)+"/"+number(sk.maxLevel):"Req Lv."+number(sk.unlockLevel),
                   pauseCursor_==i?brightGold:warmText);
     }
-    ironPanel(r,l.at(l.right,40,l.end,186),false);
+    phoneInset(r,l.at(l.right,40,l.end,186));
     phoneTrim(r,l.at(l.right,40,l.end,186));
     if (pauseCursor_<0 || pauseCursor_>=int(skills.size())) {
         centerLabel(r,footer,"No skills available",mutedText);
@@ -508,7 +635,8 @@ bool GameApp::renderPhonePause(IRender2D& r) const {
         }
         phoneButton(r,l.command(1),binding,false,true,false,1);
     }
-    centerLabel(r,footer,m.name+"   "+number(m.skillPoints)+" SP available"+(!summary && sk.variableEffect?"   N varies by level":""),mutedText);
+    centerLabel(r,footer,sk.isPassive ? "Passive / no target needed" :
+                skillTargetHint(db_.actSkillMeta(sk.actId,std::max(1,lv))),mutedText);
     return true;
 }
 
@@ -535,8 +663,7 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
     auto line=[&](float y,const std::string& text,Color ink) {
         centerLabel(r,{box.x+7,box.y+y,box.w-14,18},text,ink);
     };
-    ironPanel(r,box);
-    phoneTrim(r,box);
+    phonePanel(r,box,true);
     drawItemIconScaled(r,id,{box.x+14,box.y+10,36,36});
     centerLabel(r,{box.x+52,box.y+9,box.w-64,19},formatItemDisplayName(item,db_),brightGold);
     centerLabel(r,{box.x+52,box.y+28,box.w-64,18},m.name+"  /  "+db_.className(m.classId)+" Lv."+num(m.level),warmText);
@@ -566,7 +693,7 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
         line(61,use_.description,brightGold);
         if (!use_.labels.empty()) line(86,use_.labels[use_.choice],warmText);
         if (use_.targets.size()>1) line(107,num(use_.choice+1)+" / "+num(use_.targets.size()),mutedText);
-        if (!use_.targets.empty() && (id==23 || id==24 || id==971 || id==972)) {
+        if (!use_.targets.empty() && isFortifyBook(id)) {
             const int i=use_.targets[use_.choice],slot=i-int(inventory_.bag.size());
             const auto& gear=slot<0?inventory_.bag[i]:inventory_.equippedItems[ci][slot];
             const bool risky=gear.enchantLevel>=std::max<int>(0,db_.constBaseValue(5,3));
@@ -579,7 +706,7 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
     }
     int slot=pauseDetailOpen_ ? db_.itemEquipSlot(id) : pauseCursor_;
     const bool gear=slot>=0 && slot<Inventory::kEquipSlots;
-    bool usable=pauseShowUse(id) && !quest;
+    bool usable=phoneItemUsable(db_,id);
     if (gear) {
         const int preferred=pauseDetailOpen_ ? preferredEquipSlot(ci,id) : -1;
         if (preferred>=0) slot=preferred;
@@ -591,25 +718,70 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
                 st.hasCustomRoll()?st.enchantLevel:0u,lo,hi,def,mdf);
             return "DMG "+num(lo)+"-"+num(hi)+"   DEF "+num(def)+"   MDF "+num(mdf);
         };
-        line(57,std::string(GameDatabase::equipSlotLabel(slot))+"   Requires Lv."+num(db_.itemReqLevel(id))+
-             (item.optionCount?"   Options "+num(item.optionCount):""),mutedText);
-        line(80,stats(item),brightGold);
-        if (pauseDetailOpen_) {
-            ItemStack old=inventory_.equippedItems[ci][slot];
-            old.itemId=inventory_.equipped[ci][slot];
-            line(101,old.itemId?"Worn: "+formatItemDisplayName(old,db_):"Nothing equipped in this slot",warmText);
-            if (old.itemId) line(119,stats(old),mutedText);
-        } else line(109,"Equipped by "+m.name+"   /   Unequip to return to bag",warmText);
-        line(139,reason.empty()?"Base values before bonus effects":reason,reason.empty()?mutedText:dangerInk);
+        std::array<GameDatabase::ItemStaticOpt,8> fixed{};
+        const int fixedCount=db_.itemStaticOptions(id,fixed);
+        const int count=fixedCount+std::min<int>(item.optionCount,ItemStack::kMaxItemOptions);
+        const int pages=1+(count+3)/4,page=phoneTextPage_%pages;
+        if (!page) {
+            line(54,std::string(GameDatabase::equipSlotLabel(slot))+"   Requires Lv."+num(db_.itemReqLevel(id)),mutedText);
+            line(73,stats(item),brightGold);
+            if (pauseDetailOpen_) {
+                ItemStack old=inventory_.equippedItems[ci][slot];
+                old.itemId=inventory_.equipped[ci][slot];
+                line(91,old.itemId?"Worn: "+formatItemDisplayName(old,db_):"Nothing equipped in this slot",warmText);
+                if (old.itemId) line(108,stats(old),mutedText);
+            } else line(99,"Equipped by "+m.name,mutedText);
+            if (!reason.empty()) line(123,reason,dangerInk);
+            line(141,count?num(count)+" bonuses   /   Tap to inspect >":"No bonus options",count?positiveInk:mutedText);
+        } else {
+            for (int i=0;i<4;++i) {
+                const int k=4*(page-1)+i;
+                if (k>=count) break;
+                const auto type=k<fixedCount?fixed[k].optType:item.options[k-fixedCount].optType;
+                const auto val=k<fixedCount?fixed[k].optValue:item.options[k-fixedCount].optValue;
+                const auto& label=db_.itemOptionName(type);
+                line(57+20*i,(label.empty()?"Bonus":label)+"  +"+displayValue(val,db_.itemOptionPercent(type)),positiveInk);
+            }
+            line(141,"Bonuses   "+num(page+1)+"/"+num(pages)+"   /   Tap for next >",brightGold);
+        }
     } else {
         const auto rec=db_.itemRecoverInfo(id);
-        std::string effect="Use this item to apply its effect.";
+        std::string effect="No direct use or combat buff.";
+        const int buff=db_.itemBuffId(id);
         if (quest) effect="Keep this item for a quest.";
+        else if (db_.itemClassId(id)==30) {
+            usable=false;
+            effect="Crafting material for the Fusion Machine.";
+            if (id==364) line(123,"Fortifying books need 10 parchment + other materials.",brightGold);
+        }
+        else if (buff>=0) {
+            std::array<BuffUnitEntry,6> units{};
+            float duration=0;
+            const int count=db_.buffUnitsFor(buff,units,nullptr,&duration,1);
+            line(56,"Living party   /   "+num(int(duration))+" seconds",brightGold);
+            for (int i=0;i<count && i<4;++i) {
+                const auto& unit=units[i];
+                std::string text;
+                if (unit.type==4 && unit.attrOrState==6) text="Invisible to enemies";
+                else if (unit.type==0) {
+                    const int v=evalInotiaFormula(db_.engineTextString(unit.exprTid),1);
+                    switch (unit.attrOrState) {
+                        case 12: text="Physical damage +"+displayValue(v,true); break;
+                        case 18: text="Magic damage +"+displayValue(v,true); break;
+                        case 30: text="Basic attack delay -"+displayValue(v,true)+" (min 0.32s)"; break;
+                        case 32: text="Incoming damage -"+displayValue(v,true); break;
+                        case 86: text="Monster EXP +"+num(v)+"%"; break;
+                    }
+                }
+                line(81+19*i,text.empty()?db_.buffMeta(buff).name:text,positiveInk);
+            }
+            line(139,"Using again refreshes the timer",mutedText);
+        }
         else if (db_.isMercenarySoulItem(id)) effect="Recruit a mercenary.";
         else if (db_.isRecipeBookItem(id)) effect="Learn a crafting recipe.";
         else if (db_.isSkillBookItem(id) || id==1075) effect="Grant 1 skill point to "+m.name+".";
-        else if (id==23 || id==971) effect="Choose a weapon to fortify.";
-        else if (id==24 || id==972) effect="Choose armor to fortify.";
+        else if (id==23 || id==971) effect="Drag onto a weapon or tap Use to choose.";
+        else if (id==24 || id==972) effect="Drag onto armor or tap Use to choose.";
         else if (id==811 || id==812) effect="Rolling costs 1 die, even if you cancel.";
         else if (id==665 || id==666 || id==719) effect="Unlock a skill for a companion.";
         else if (id==838 || id==839 || (id>=974 && id<=979)) effect="Open to receive the item inside.";
@@ -617,17 +789,27 @@ void GameApp::drawPhoneItem(IRender2D& r, int ci, Rect box) const {
         else if (id==830) effect="Reset skills and refund spent skill points.";
         else if (id==831) effect="Reset allocated attributes.";
         else if (id==878) effect="Cleanse party debuffs.";
-        else if (id==879) effect="Damage nearby enemies.";
+        else if (id==879) effect="Deal 10000 damage to up to 16 nearby enemies.";
+        else if (id>=943 && id<=947) {
+            const char* names[]={"STR","DEX","VIT","INT","MEN"};
+            effect="Permanently gain +1 "+std::string(names[id-943])+" for "+m.name+".";
+        }
+        else if (id==949) effect="Reveal current LUK. Does not raise it.";
+        else if (id==348) effect="Chest key. No combat buff.";
+        else if (db_.itemClassId(id)==31) effect="Crafting recipe. No direct combat effect.";
+        else if (db_.itemClassId(id)==39) effect="Portal ticket. No direct combat effect.";
         else if (id==1076) effect="Leave this area and return to town.";
         else if (id==347 || id==647 || id==kResurrectionScrollItemId)
-            effect="Revive "+m.name+" with "+(id==347?"10%":"100%")+" HP.";
+            effect="Revive "+m.name+" with "+(id==347?"10%":"100%")+" HP and MP.";
         else if (rec.type) {
             const auto amount=rec.maxVal==0 && rec.minVal==0 ? std::string("all") :
                 num(rec.minVal)+(rec.maxVal>rec.minVal?"-"+num(rec.maxVal):"");
             effect="Restore "+amount+(rec.type==2?" MP":rec.type==3?" HP and MP":" HP")+" to living allies.";
         }
-        line(66,quest?"Quest item":"Inventory   x"+num(item.count),brightGold);
-        line(98,effect,warmText);
+        if (buff<0) {
+            line(66,quest?"Quest item":"Inventory   x"+num(item.count),brightGold);
+            line(98,effect,warmText);
+        }
     }
     phoneButton(r,l.action(0),"Cancel");
     if (pauseDetailOpen_ && !quest) phoneButton(r,l.action(1),"Drop",false,true,true);

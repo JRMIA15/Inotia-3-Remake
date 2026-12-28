@@ -51,6 +51,7 @@ struct InputSnapshot {
         return moveX > threshold || moveX < -threshold || moveY > threshold || moveY < -threshold;
     }
     bool attack = false;
+    bool interact = false;
     bool back = false;
     bool pauseActionX = false;
     bool menu = false;
@@ -186,6 +187,9 @@ struct HudSkillView {
 enum class HudScope { Full, Field, Map, Quests, Touch };
 
 struct HudSnapshot {
+    // Normalized viewport bounds for HUD overlap. No quest lookups on field frames.
+    std::array<Rect,48> fieldActors{};
+    int fieldActorCount=0;
     AppMode mode = AppMode::Title;
     int mapId = -1;
     int mapWidth = 0;

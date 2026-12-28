@@ -9,9 +9,9 @@ namespace inotia3::android {
 
 namespace {
 
-// Carnia Forged-Iron palette (from DESIGN.md, WCAG AA verified)
-constexpr Color4 kBg      {20,  17,  15,  240}; // #14110F
-constexpr Color4 kSurface {33,  28,  24,  240}; // #211C18
+// Android menu palette, shared visually with the native phone widgets.
+constexpr Color4 kBg      {13,  22,  31,  248};
+constexpr Color4 kSurface {17,  23,  34,  240};
 constexpr Color4 kText    {245, 236, 216, 255}; // #F5ECD8
 constexpr Color4 kMuted   {196, 181, 155, 255}; // #C4B59B
 constexpr Color4 kAccent  {229, 169, 60,  255}; // #E5A93C
@@ -23,7 +23,8 @@ constexpr Color4 brass{182,121,64,255}, gold{242,194,88,255};
 Color4 fade(Color4 c,uint8_t a) { c.a=a; return c; }
 void iron(Gpu2dRenderer& r,float x,float y,float w,float h,uint8_t a,Color4 rim=brass,bool rivets=false) {
     const float t=std::clamp(std::round(std::min(w,h)*.022f),1.f,4.f);
-    r.drawGradientRectV(x,y,w,h,{74,45,30,a},{29,18,15,a});
+    r.drawRect(x,y,w,h,{17,23,34,a});
+    r.drawRect(x,y,w,t*3,{42,52,63,a});
     r.drawBorder(x,y,w,h,t,{25,13,10,a});
     r.drawBorder(x+t,y+t,w-2*t,h-2*t,t,fade(rim,a));
     r.drawRect(x+2*t,y+2*t,w-4*t,t,{253,196,111,uint8_t(a/2)});
@@ -40,19 +41,19 @@ void iron(Gpu2dRenderer& r,float x,float y,float w,float h,uint8_t a,Color4 rim=
 void buttonFace(Gpu2dRenderer& r,float x,float y,float w,float h,uint8_t a,
                 bool active=false,bool enabled=true,bool danger=false) {
     const float p=std::clamp(std::round(h/35.f),1.f,4.f);
-    r.drawRect(x,y,w,h,{21,12,9,a});
+    r.drawRect(x,y,w,h,{9,15,23,a});
     if(!enabled) {
-        r.drawBorder(x+p,y+p,w-2*p,h-2*p,p,{96,72,53,a});
+        r.drawBorder(x+p,y+p,w-2*p,h-2*p,p,{66,93,104,a});
         return;
     }
-    const Color4 rim=danger?Color4{244,126,87}:active?gold:brass;
-    const Color4 top=danger?Color4{151,55,33}:active?Color4{139,72,24}:Color4{103,64,41};
-    const Color4 lower=danger?Color4{100,28,23}:active?Color4{124,64,26}:Color4{70,44,32};
+    const Color4 rim=danger?Color4{255,147,95}:active?gold:Color4{100,211,193};
+    const Color4 top=danger?Color4{151,55,33}:active?Color4{139,72,24}:Color4{38,88,91};
+    const Color4 lower=danger?Color4{100,28,23}:active?Color4{124,64,26}:Color4{24,57,65};
     r.drawBorder(x+p,y+p,w-2*p,h-4*p,p,fade(rim,a));
     r.drawRect(x+2*p,y+2*p,w-4*p,h-6*p,fade(lower,a));
     r.drawRect(x+2*p,y+2*p,w-4*p,.40f*h,fade(top,a));
-    r.drawRect(x+3*p,y+2*p,w-6*p,p,fade(active?kText:gold,a));
-    r.drawRect(x+2*p,y+h-6*p,w-4*p,2*p,{45,22,15,a});
+    r.drawRect(x+3*p,y+2*p,w-6*p,p,fade(active?kText:danger?gold:Color4{155,239,215},a));
+    r.drawRect(x+2*p,y+h-6*p,w-4*p,2*p,{10,22,31,a});
     if(active) for(float edge:{x+p,x+w-3*p}) r.drawRect(edge,y+2*p,2*p,h-6*p,fade(gold,a));
 }
 
@@ -97,15 +98,12 @@ inline int uiScaleFor(int screenH) {
 } // namespace
 
 uint8_t AndroidHud::hudAlpha(uint8_t base) const {
-    float f = static_cast<float>(std::clamp(opacityPct_, 60, 100)) / 100.0f;
-    if (gamepadActive_) f *= 0.35f;
-    return static_cast<uint8_t>(std::clamp(base * f, 28.0f, 255.0f));
+    const int percent=fieldDimmed_ ? (opacityPct_+2)/4 : opacityPct_;
+    return static_cast<uint8_t>((base*percent+50)/100);
 }
 
 void AndroidHud::setOpacityPercent(int pct) {
-    if (pct <= 65) opacityPct_ = 60;
-    else if (pct <= 85) opacityPct_ = 80;
-    else opacityPct_ = 100;
+    opacityPct_=std::clamp(pct,0,100);
 }
 
 void AndroidHud::resetPointers() {
@@ -115,6 +113,7 @@ void AndroidHud::resetPointers() {
     joyX_ = 0.0f;
     joyY_ = 0.0f;
     gameTouchPointerId_ = -1;
+    opacityPointer_ = -1;
     soundPointer_ = -1;
 }
 
@@ -195,6 +194,7 @@ void AndroidHud::recomputeLayout() {
     // Page selector, clear of joystick and skill orbs
     const float maxPageX = slotRects_[3].x - minTap - gap;
     btnPage_ = {maxPageX, sb - insetY - minTap, minTap, minTap};
+    btnInteract_={maxPageX,btnPage_.y-minTap-gap,minTap,minTap};
     btnSkip_={sr-96*dp,st,96*dp,minTap};
 }
 
@@ -219,12 +219,12 @@ void AndroidHud::layoutSystem(float width,float height) {
     };
     s.close=cell(right,0,2,3);
     s.audio=cell(right,0,1,3);
+    s.opacity=cell(right,1,0,1);
     s.left={left-pad,top+step,col+2*pad,h-step-2*gap};
     s.right={right-pad,s.left.y,s.left.w,s.left.h};
     if (shortPanel) {
         for(int i=0;i<4;++i) s.slots[i]=cell(left,1+i/2,i%2,2);
         for(int i=0;i<3;++i) s.actions[i]=cell(left,3,i,3);
-        for(int i=0;i<3;++i) s.opacity[i]=cell(right,1,i,3);
         s.autoBattle=cell(right,2,0,2);
         s.attack=cell(right,2,1,2);
         s.settings=cell(right,3,0,2);
@@ -237,10 +237,7 @@ void AndroidHud::layoutSystem(float width,float height) {
             s.slots[i].y-=inset;
             s.slots[i].h+=2*inset;
         }
-        for(int i=0;i<3;++i) {
-            s.actions[i]=cell(left,5,i,3);
-            s.opacity[i]=cell(right,1,i,3);
-        }
+        for(int i=0;i<3;++i) s.actions[i]=cell(left,5,i,3);
         s.autoBattle=cell(right,2,0,2);
         s.attack=cell(right,2,1,2);
         s.settings=cell(right,3,0,2);
@@ -276,13 +273,6 @@ void AndroidHud::handleSystem(float x,float y,bool field,const std::array<bool,4
     else if(s.title.contains(x,y) && field) { closeModal(); out.returnTitle=true; }
     else if(s.help.contains(x,y)) { openHelp(); returnToSystem_=true; }
     else if(s.reimport.contains(x,y)) out.reimportAssets=true;
-    else {
-        for(int i=0;i<3;++i) if(s.opacity[i].contains(x,y)) {
-            setOpacityPercent(60+i*20);
-            out.setOpacityPct=opacityPct_;
-            return;
-        }
-    }
 }
 
 void AndroidHud::screenToLogical(float px, float py, float& lx, float& ly) const {
@@ -326,7 +316,19 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
         return out;
     }
     if(modal_==AndroidModal::System) {
-        if(action==0) handleSystem(px,py,inField,slotExists,out);
+        if(action==0 && opacityPointer_<0 && sys_.opacity.contains(px,py)) {
+            cancelDelete();
+            opacityPointer_=pointerId;
+        }
+        if (opacityPointer_>=0) {
+            if (pointerId!=opacityPointer_) return out;
+            const auto track=sys_.track();
+            setOpacityPercent(int(std::round(100.f*(px-track.x)/track.w)));
+            if (action>=2) {
+                opacityPointer_=-1;
+                out.setOpacityPct=opacityPct_;
+            }
+        } else if(action==0) handleSystem(px,py,inField,slotExists,out);
         return out;
     }
     // 1. Active modal intercepts touches
@@ -350,6 +352,7 @@ AndroidHudAction AndroidHud::handleTouch(int pointerId, int action, float px, fl
             if (minimapRect_.contains(px, py)) { resetPointers(); modal_ = AndroidModal::Map; return out; }
             if (btnMenu_.contains(px, py)) { resetPointers(); out.menuPressed = true; return out; }
             if (btnAtk_.roundHit(px, py)) { atkPointerId_ = pointerId; out.attackPressed = true; return out; }
+            if (btnInteract_.roundHit(px,py)) { out.interactPressed=true; return out; }
             if (btnPage_.roundHit(px, py)) { out.togglePage = true; return out; }
             for (int i = 0; i < 6; ++i) {
                 if (slotRects_[static_cast<size_t>(i)].roundHit(px, py)) { out.castSlot = i; return out; }
@@ -452,7 +455,19 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
                         const std::string& toast) {
     const int ts = uiScaleFor(screenH_);
     const int tsSm = std::max(1, ts - 1);
-    const uint8_t alpha = hudAlpha(224);
+    uint8_t alpha = hudAlpha(224);
+    auto dimOverActor=[&](RectF b) {
+        fieldDimmed_=false;
+        for (int i=0;i<snap.fieldActorCount;++i) {
+            const auto& actor=snap.fieldActors[i];
+            if (actor.x*screenW_<b.x+b.w && (actor.x+actor.w)*screenW_>b.x &&
+                actor.y*screenH_<b.y+b.h && (actor.y+actor.h)*screenH_>b.y) {
+                fieldDimmed_=true;
+                break;
+            }
+        }
+        alpha=hudAlpha(224);
+    };
     const bool inField = (snap.mode == native::AppMode::Gameplay);
     const bool inCutscene = (snap.mode == native::AppMode::Cutscene);
 
@@ -461,22 +476,25 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
         return std::max(1,std::min(scale,int(width/(6*std::max<size_t>(1,label.size())))));
     };
     auto drawBtn=[&](RectF b,std::string_view label,bool accent=false) {
-        buttonFace(r,b.x,b.y,b.w,b.h,hudAlpha(250),accent);
+        const uint8_t a=inField?hudAlpha(255):255;
+        buttonFace(r,b.x,b.y,b.w,b.h,a,accent);
         if(label=="SYS" || label=="MENU") {
             const float size=13*std::max(1.f,std::floor(std::min(.49f*b.h,.26f*b.w)/13.f));
             const float labelW=b.w*.75f-size;
-            glyphAt(r,label=="SYS"?art::Gear:art::Tome,b.x+.11f*b.w+size/2,b.cy()-unit_,size,hudAlpha(255));
-            fittedText(r,b.x+.17f*b.w+size,b.cy()-unit_,labelW,label,ts+1,ink(accent?gold:kText));
+            glyphAt(r,label=="SYS"?art::Gear:art::Tome,b.x+.11f*b.w+size/2,b.cy()-unit_,size,a);
+            fittedText(r,b.x+.17f*b.w+size,b.cy()-unit_,labelW,label,ts+1,fade(accent?gold:kText,a));
             return;
         }
         int scale=fit(b.w-8,label,ts+1);
-        r.drawTextCentered(b.cx(),b.cy()-4*scale,scale,label,ink(accent?gold:kText));
+        r.drawTextCentered(b.cx(),b.cy()-4*scale,scale,label,fade(accent?gold:kText,a));
     };
 
-    if (inField && modal_==AndroidModal::None) {
+    if (inField && modal_==AndroidModal::None && opacityPct_>0) {
         const int leader=std::clamp(snap.activePartyIdx,0,2);
         const RectF& card=partyRects_[0];
         const auto& hero=snap.party[leader];
+        const int chipRows=(std::min(6,int(snap.activeBuffs.size()))+1)/2;
+        dimOverActor({card.x,card.y,card.w,card.h+33*unit_+chipRows*43.f});
         iron(r,card.x,card.y,card.w,card.h,alpha,gold,true);
         float face=card.h*.68f;
         float left=card.x+unit_*5;
@@ -518,6 +536,10 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
             const float d=std::min(b.h-5*unit_,b.w*.36f);
             assets.drawMiniPortrait(r,m.portraitIdx,true,b.x+2*unit_,b.cy()-d/2,d,d,hudAlpha(255));
             const float x=b.x+d+4*unit_, w=b.w-d-7*unit_, h=b.h*.24f;
+            if (m.hp<=0) {
+                fittedText(r,x,b.cy(),w,"KO",unit_*1.4f,ink(kDanger));
+                continue;
+            }
             auto meter=[&](float y,int value,int cap,Color4 color) {
                 const float fraction=std::clamp(float(value)/std::max(1,cap),0.f,1.f);
                 r.drawRect(x,y,w,h,ink(kBg));
@@ -555,6 +577,7 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
         }
 
         const auto& mm=minimapRect_;
+        dimOverActor(mm);
         iron(r,mm.x,mm.y,mm.w,mm.h,alpha,gold,true);
         const float margin=4*unit_, footer=15*unit_;
         RectF area{mm.x+margin,mm.y+margin,mm.w-2*margin,mm.h-footer-2*margin};
@@ -570,11 +593,15 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
         fittedText(r,area.x+2*unit_,textY,area.w-17*unit_,title,unit_*.77f,ink(kText),false);
         glyphAt(r,art::Globe,area.x+area.w-6*unit_,textY,11*unit_,hudAlpha(255));
 
+        dimOverActor(btnMenu_);
         drawBtn(btnMenu_,"MENU");
+        dimOverActor(btnSys_);
         drawBtn(btnSys_,"SYS",snap.autoBattle || ffSpeed>1);
 
+        dimOverActor({joyBaseCx_-joyRadius_,joyBaseCy_-joyRadius_,2*joyRadius_,2*joyRadius_});
         assets.drawStick(r,joyBaseCx_,joyBaseCy_,joyRadius_,joyX_,joyY_,joyPointerId_>=0,hudAlpha(255));
 
+        dimOverActor(btnAtk_);
         // A pixel blade drawn at whole pixels, with mirrored hilt for the crossed variant.
         const float ax=btnAtk_.cx(),ay=btnAtk_.cy(),ar=btnAtk_.w*.5f;
         const bool pressed=atkPointerId_>=0;
@@ -609,6 +636,7 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
 
         // Page selector (matching skill orb style)
         auto medallion=[&](RectF b,const char* txt,bool active) {
+            dimOverActor(b);
             const float sz=b.w;
             r.drawCircle(b.cx(),b.cy(),sz*.46f,fade(active?Color4{46,36,22}:kBg,hudAlpha(215)));
             if(!assets.drawSocket(r,active,b.x,b.y,sz,hudAlpha(255)))
@@ -616,9 +644,11 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
             const int sc=fit(sz-8,txt,tsSm);
             r.drawTextCenteredShadowed(b.cx(),b.cy()-4*sc,sc,txt,ink(active?gold:kText));
         };
+        medallion(btnInteract_,"ACT",true);
         medallion(btnPage_,snap.shortcutPage?"PG B":"PG A",snap.shortcutPage!=0);
         for(int i=0;i<6;++i) {
             auto b=slotRects_[i];
+            dimOverActor(b);
             const auto& slot=snap.slots[i];
             float sz=b.w;
             r.drawCircle(b.cx(),b.cy(),sz*.47f,fade(kBg,alpha));
@@ -643,6 +673,7 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
             int sc=fit(bw-2,buf,tsSm);
             r.drawTextCentered(b.x+sz-bw/2,b.y+sz-bh/2-4*sc,sc,buf,ink(dim?kDanger:kText));
         }
+        fieldDimmed_=false;
     } else {
         // Non-gameplay screens: discreet non-overlapping corner triggers (tap anywhere to advance dialog)
         if (modal_==AndroidModal::None && snap.mode == native::AppMode::Title) drawBtn(btnMenuSys_, "SYS");
@@ -667,13 +698,13 @@ void AndroidHud::render(Gpu2dRenderer& r, GpuUiAssets& assets, const MapData& ma
         const char* closeTxt = gamepadActive_ ? "Close (B)" : "Close";
         r.drawTextScaled(close.cx()-3.0f*bodySc*std::string_view(closeTxt).size(),close.cy()-4.0f*bodySc,bodySc,bodySc,closeTxt,kText);
         const char* lines[] = {
-            "Tap a portrait to inspect a hero.",
+            "Sword attacks. ACT or B talks or uses objects.",
             "Status: tap + to spend one point.",
-            "Equip: select an item, then USE / EQ.",
+            "Gear: drag a fortifying book onto gear.",
             "Drop: choose a quantity, then confirm.",
-            "Skills: select a skill to learn or upgrade.",
+            "Skills: review changes before spending SP.",
             "Tap a learned leader skill to set a slot.",
-            "Party: tap a living member to lead.",
+            "Quests: tap Track to show directions.",
             "SYS: saves, settings and return to title."
         };
         const float start=close.y+close.h+unit_*5;
@@ -721,8 +752,8 @@ void AndroidHud::renderSound(Gpu2dRenderer& r) const {
     const auto& f = sound_.frame;
     const auto& back = sound_.back;
     const float u = std::min(f.w/460.f, f.h/238.f);
-    r.drawRect(0,0,screenW_,screenH_,{8,6,4,195});
-    iron(r,f.x,f.y,f.w,f.h,255,brass,true);
+    r.drawRect(0,0,screenW_,screenH_,{5,10,17,125});
+    iron(r,f.x,f.y,f.w,f.h,205,brass,true);
     glyphAt(r,art::Audio,f.x+.085f*f.w,back.cy(),26*u);
     fittedText(r,f.x+.14f*f.w,back.cy(),f.w*.48f,"Sound",1.9f*u,gold,false);
     buttonFace(r,back.x,back.y,back.w,back.h,255);
@@ -769,9 +800,9 @@ void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool fie
     auto button=[&](RectF b,art::Glyph icon,std::string_view name,bool selected=false,bool enabled=true,bool danger=false) {
         iconButton(r,b.x,b.y,b.w,b.h,icon,name,bodySc,selected,enabled,danger);
     };
-    r.drawRect(0,0,screenW_,screenH_,{8,6,4,195});
-    iron(r,f.x,f.y,f.w,f.h,255,brass,true);
-    for(const auto& pane:{s.left,s.right}) iron(r,pane.x,pane.y,pane.w,pane.h,255);
+    r.drawRect(0,0,screenW_,screenH_,{5,10,17,125});
+    iron(r,f.x,f.y,f.w,f.h,205,brass,true);
+    for(const auto& pane:{s.left,s.right}) iron(r,pane.x,pane.y,pane.w,pane.h,128);
     if(!s.compact) {
         r.drawBrassDivider(f.x+8*u,s.left.y-2*u,f.w-16*u,255);
         float gear=s.close.h*.58f;
@@ -782,9 +813,9 @@ void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool fie
         if(checkpointSlot_>=0) std::snprintf(title,sizeof(title),"Playing from S%d",checkpointSlot_+1);
         else std::snprintf(title,sizeof(title),field?"Save to enable checkpoints":"Load a saved game");
         label({x+gear+6*u,s.close.y+s.close.h*.52f,s.slots[0].w-gear-8*u,s.close.h*.44f},title,kMuted,bodySc*.92f,false);
-        float headerW=s.audio.x-s.opacity[0].x-3*u;
-        label({s.opacity[0].x,s.close.y,headerW,s.close.h*.54f},"Game controls",gold,hdrSc*.94f,false);
-        label({s.opacity[0].x,s.close.y+s.close.h*.52f,headerW,s.close.h*.44f},
+        float headerW=s.audio.x-s.opacity.x-3*u;
+        label({s.opacity.x,s.close.y,headerW,s.close.h*.54f},"Game controls",gold,hdrSc*.94f,false);
+        label({s.opacity.x,s.close.y+s.close.h*.52f,headerW,s.close.h*.44f},
               "HUD opacity",kMuted,bodySc*.86f,false);
     }
     button(s.audio,art::Audio,"Sound");
@@ -837,8 +868,19 @@ void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool fie
     button(s.actions[1],art::Tome,"Load",false,exists[active]);
     const bool armed=deleteConfirmSlot_==active && inputTimeMs_<deleteDeadlineMs_;
     button(s.actions[2],art::Trash,armed?"Confirm":"Delete",armed,exists[active],true);
-    for(int i=0;i<3;++i)
-        button(s.opacity[i],art::Eye,i==0?"60%":i==1?"80%":"100%",opacityPct_==60+i*20);
+    const auto& opacity=s.opacity;
+    const auto track=s.track();
+    const float x=std::round(track.x+track.w*opacityPct_/100.f), y=std::round(track.cy());
+    const float px=std::max(1.f,std::floor(track.h/25));
+    glyphAt(r,art::Eye,opacity.x+.061f*opacity.w,y,track.h*.68f);
+    r.drawBevelPanel(track.x-2*px,y-4*px,track.w+4*px,8*px,kBg,brass,px);
+    if (x>track.x) r.drawRect(track.x,y-2*px,x-track.x,4*px,{69,199,178});
+    r.drawRect(x-4*px,y-8*px,8*px,16*px,kBg);
+    r.drawRect(x-3*px,y-7*px,6*px,14*px,opacityPointer_>=0?kText:gold);
+    r.drawRect(x-px,y-4*px,2*px,8*px,{95,62,30});
+    char percent[8];
+    std::snprintf(percent,sizeof(percent),"%d%%",opacityPct_);
+    label({opacity.x+.83f*opacity.w,opacity.y,.17f*opacity.w,opacity.h},percent,kText,bodySc);
     button(s.autoBattle,art::Shield,autoBattle?"Auto battle ON":"Auto battle OFF",autoBattle,field);
     const char* attacks[]={"Attack: Dual","Attack: Sword","Attack: ATK"};
     if(field) button(s.attack,art::Sword,attacks[std::clamp(attackStyle_,0,2)]);
@@ -849,7 +891,8 @@ void AndroidHud::renderSystemModal(Gpu2dRenderer& r,GpuUiAssets& assets,bool fie
     button(s.reimport,art::Reload,"Reload assets");
     if(!s.compact) {
         RectF hint{s.right.x+8*u,s.actions[0].y,s.right.w-16*u,s.actions[0].h};
-        label(hint,field?"Tap Attack to change its icon":"Load a save to access gameplay options",kMuted,bodySc*.9f);
+        label(hint,opacityPct_==0?"HUD hidden. Tap the same SYS spot to restore.":
+              field?"Tap Attack to change its icon":"Load a save to access gameplay options",kMuted,bodySc*.9f);
     }
 }
 
@@ -915,20 +958,21 @@ void AndroidHud::touchMap(float x,float y,AndroidHudAction& out) {
 void AndroidHud::drawMarkers(Gpu2dRenderer& r,const native::HudSnapshot& snap,RectF b,bool mini) {
     if(mapCols_<=0 || mapRows_<=0) return;
     const float u=unit_,size=(mini?2.6f:5.5f)*u;
+    auto ink=[&](Color4 c){return mini?fade(c,hudAlpha(c.a)):c;};
     auto mark=[&](int i) {
         const auto& m=markers_[i];
         const float x=b.x+std::clamp((m.tileX+.5f)/mapCols_,0.f,1.f)*b.w;
         const float y=b.y+std::clamp((m.tileY+.5f)/mapRows_,0.f,1.f)*b.h;
         if(pin_==i) {
-            r.drawRing(x,y,size*1.7f,size*2.15f,kBg,20);
-            r.drawRing(x,y,size*1.8f,size*2.02f,gold,20);
+            r.drawRing(x,y,size*1.7f,size*2.15f,ink(kBg),20);
+            r.drawRing(x,y,size*1.8f,size*2.02f,ink(gold),20);
         }
         if(m.kind==0) {
-            r.drawRect(x-size,y-size,2*size,2*size,kBg);
-            r.drawRect(x-size*.64f,y-size*.64f,1.28f*size,1.28f*size,markerColor(0));
+            r.drawRect(x-size,y-size,2*size,2*size,ink(kBg));
+            r.drawRect(x-size*.64f,y-size*.64f,1.28f*size,1.28f*size,ink(markerColor(0)));
         } else {
-            r.drawDiamond(x,y,size*1.3f,kBg);
-            r.drawDiamond(x,y,size*.89f,markerColor(m.kind));
+            r.drawDiamond(x,y,size*1.3f,ink(kBg));
+            r.drawDiamond(x,y,size*.89f,ink(markerColor(m.kind)));
         }
     };
     for(int i=0;i<int(markers_.size());++i)
@@ -937,9 +981,9 @@ void AndroidHud::drawMarkers(Gpu2dRenderer& r,const native::HudSnapshot& snap,Re
     const auto& hero=snap.party[std::clamp(snap.activePartyIdx,0,2)];
     const float x=b.x+std::clamp(float(hero.worldX)/(16*mapCols_),0.f,1.f)*b.w;
     const float y=b.y+std::clamp(float(hero.worldY)/(16*mapRows_),0.f,1.f)*b.h;
-    r.drawCircle(x,y,size*1.45f,kBg,16);
-    r.drawCircle(x,y,size*1.12f,kText,16);
-    r.drawCircle(x,y,size*.76f,{196,42,30},16);
+    r.drawCircle(x,y,size*1.45f,ink(kBg),16);
+    r.drawCircle(x,y,size*1.12f,ink(kText),16);
+    r.drawCircle(x,y,size*.76f,ink({196,42,30}),16);
 }
 
 void AndroidHud::renderMapModal(Gpu2dRenderer& r,GpuUiAssets& assets,const MapData& map,
@@ -949,8 +993,8 @@ void AndroidHud::renderMapModal(Gpu2dRenderer& r,GpuUiAssets& assets,const MapDa
     const auto& left=sys_.left;
     const auto& right=sys_.right;
     const float u=unit_,sc=std::clamp(1.13f*u,1.5f,4.5f);
-    r.drawRect(0,0,screenW_,screenH_,{8,6,4,195});
-    iron(r,f.x,f.y,f.w,f.h,255,brass,true);
+    r.drawRect(0,0,screenW_,screenH_,{5,10,17,125});
+    iron(r,f.x,f.y,f.w,f.h,205,brass,true);
     for(auto b:{left,right}) iron(r,b.x,b.y,b.w,b.h,255);
     glyphAt(r,art::Globe,left.x+16*u,close.cy(),21*u);
     fittedText(r,left.x+32*u,close.cy(),left.w-40*u,snap.mapName,sc*1.25f,gold,false);

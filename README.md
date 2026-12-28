@@ -2,12 +2,12 @@
 
 A C++17 engine for *Inotia 3: Children of Carnia* with a landscape Android client and a dual-screen Anbernic RG DS Plus port. You supply the game data from your own copy. The engine runs without the original `libgame.so`.
 
-**[Android Beta 0.1](https://github.com/JRMIA15/Inotia-3-Remake/releases/tag/android-v0.1.0-beta)** · [Setup and controls](targets/android_phone/README.md) · [Changelog](CHANGELOG.md) · [Porting notes](PORTING_NOTES.md)
+**[Android 0.1.1](https://github.com/JRMIA15/Inotia-3-Remake/releases/tag/android-v0.1.1)** · [Setup and controls](targets/android_phone/README.md) · [Changelog](CHANGELOG.md) · [Porting notes](PORTING_NOTES.md)
 
 ## Start on Android
 
 1. Use a 64-bit ARM device running Android 7.0 or later with OpenGL ES 2.0.
-2. Download `Inotia3-Android-0.1.0-beta-arm64-v8a.apk` and its SHA-256 file from the prerelease. [Verify the download](targets/android_phone/README.md#verify-the-download) and install the APK.
+2. Download `Inotia3-Android-0.1.1-arm64-v8a.apk` and its SHA-256 file from the release. [Verify the download](targets/android_phone/README.md#verify-the-download) and install the APK.
 3. Open **Inotia 3**, tap **IMPORT APK / ZIP** and select your original game APK or a ZIP containing the complete `game_res/` directory.
 4. Start a game and make a manual save in **SYS**. Completing quests and defeating bosses can then update that slot automatically.
 
@@ -27,7 +27,7 @@ Testing focused on an Infinix X6873. See [known limits](CHANGELOG.md#known-limit
 ## Build and test
 
 - **Android** — [Build with Docker or Gradle](targets/android_phone/README.md#build-from-source).
-- **Anbernic RG DS Plus** — [BananaOS build and deployment](targets/rgds_plus/portmaster/BUILD_BANANAOS.md). The Android prerelease contains no handheld binary.
+- **Anbernic RG DS Plus** — [BananaOS build and deployment](targets/rgds_plus/portmaster/BUILD_BANANAOS.md). The Android release contains no handheld binary.
 - **Host checks** — Use a C++17 toolchain, CMake, zlib and a local game resource directory.
 
 ```sh

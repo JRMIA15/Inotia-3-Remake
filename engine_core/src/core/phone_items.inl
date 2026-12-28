@@ -1,3 +1,9 @@
+namespace {
+bool isFortifyBook(uint16_t id) {
+    return id==23 || id==24 || id==971 || id==972;
+}
+}
+
 // A revealed dice roll spends the die. Other previews commit only on Apply.
 bool GameApp::previewItemUse(int raw,int member) {
     const auto id=inventory_.bag[raw].itemId;
@@ -35,7 +41,7 @@ bool GameApp::previewItemUse(int raw,int member) {
                 !(db_.itemClassFlags(item.itemId)&(weapon?2:4)) ||
                 item.enchantLevel>=std::max<int>(1,db_.constBaseValue(7,15))) continue;
             use_.targets.push_back(i);
-            const auto location=worn ? std::string("Worn  "):
+            const auto location=worn ? std::string(GameDatabase::equipSlotLabel(i-bagSize))+"  ":
                 "Bag "+num(cell/Inventory::kBagPageSize+1)+" slot "+num(cell%Inventory::kBagPageSize+1)+"  ";
             use_.labels.push_back(location+formatItemDisplayName(item,db_));
         }
@@ -119,7 +125,7 @@ void GameApp::applyItemUse() {
     const int i=p.targets[p.choice];
     uint32_t seed=p.seed;
     std::string message=db_.itemName(p.id)+" used";
-    const bool gear=p.id==23 || p.id==24 || p.id==971 || p.id==972;
+    const bool gear=isFortifyBook(p.id);
     if (gear) {
         const int slot=i-int(next.bag.size());
         if (i<0 || slot>=Inventory::kEquipSlots) return;

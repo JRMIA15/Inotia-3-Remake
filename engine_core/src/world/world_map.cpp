@@ -474,9 +474,52 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
                 blitRgbaToCanvas(extended, tw, th, *img, padX + x * 16 - img->anchorX,
                                  padY + y * 16 - img->anchorY, false, false);
         };
-        // Search the map for a matching run of edge tiles with a visible
-        // continuation. A repeated roof gets its gable, not a mirrored wall.
-        // Fall back to the outermost tile for an unmatched edge.
+        // Use the spare center of the padded buffer as a terrain sampler.
+        // Snow, cliff faces and path edges can live in the sparse tile passes.
+        // Do not mirror props, actors, or canopy sprites into the margins.
+        auto sample=[&](int x,int y) {
+            return extended.data()+4*((padY+y)*tw+padX+x);
+        };
+        auto restoreBase=[&] {
+            for (int y=0;y<ch;++y)
+                std::copy_n(canvas.data()+4*y*cw,4*cw,sample(0,y));
+        };
+        restoreBase();
+        // Frost Wind houses mix solid wall tiles in the base with sparse
+        // roofs and doors. Continue the surrounding snow under both in the
+        // sampler only, otherwise 4x reveals a second house across the cliff.
+        auto villageHouse = [&](int id) {
+            return mapId_ == 12 && id >= 826 && id <= 854;
+        };
+        if (mapId_ == 12) {
+            if (const auto* snow = getLocalTile(978)) {
+                for (int y = 0; y < map_.height; ++y)
+                    for (int x = 0; x < map_.width; ++x)
+                        if (villageHouse(map_.baseTileId(x, y)))
+                            blitRgbaToCanvas(extended, tw, th, *snow,
+                                             padX + x * 16, padY + y * 16, false, false);
+            }
+        }
+        auto paintRim=[&](const auto& tiles,bool shadow) {
+            for (const auto& t:tiles) {
+                const int x=t.x*16,y=t.y*16;
+                if (x>=cw || y>=ch || villageHouse(t.tileId)) continue;
+                if (x>=padX && x+16<=cw-padX && y>=padY && y+16<=ch-padY) continue;
+                if (const auto* img=getLocalTile(t.tileId))
+                    blitRgbaToCanvas(extended,tw,th,*img,padX+x-img->anchorX,
+                                     padY+y-img->anchorY,false,shadow);
+            }
+        };
+        paintRim(map_.shadowTiles1,true);
+        paintRim(map_.layerTiles,false);
+        paintRim(map_.shadowTiles2,true);
+        // Reflect one continuous strip of terrain across each boundary.
+        // Keep the along-edge coordinate intact even where cliffs, paths and
+        // snow meet. Fold again for margins wider than the entire map.
+        auto fold=[](int distance,int size) {
+            const int p=distance%(2*size);
+            return p<size?p:2*size-1-p;
+        };
         for (int side=0; side<4; ++side) {
             const bool horizontal=side<2;
             if (horizontal && (mapId_==10 || mapId_==68)) continue;
@@ -487,7 +530,7 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
             const int dir=side%2?1:-1, edge=dir>0?extent-1:0;
             if (horizontal && sacredTree) {
                 // m1 ends halfway through the cliff and the fallen log. Its
-                // sparse decorations aren't present in the base-layer sampler.
+                // original border requires a hand-placed continuation.
                 for (int d=0;d<pad;d+=16)
                     for (int y=0;y<length;++y) stamp(edge+dir*(1+d/16),y,60);
                 if (dir>0) {
@@ -514,57 +557,26 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
             int dark=0;
             for (int i=0;i<length*16;++i) {
                 const int rim=dir<0?0:extent*16-1;
-                const auto* px=canvas.data()+4*(horizontal?i*cw+rim:rim*cw+i);
+                const auto* px=horizontal?sample(rim,i):sample(i,rim);
                 dark+=std::max({px[0],px[1],px[2]})<=22;
             }
             const bool voidEdge=dark>=length*12;
-            auto tile=[&](int x,int y) {
-                return horizontal?map_.baseTileId(x,y):map_.baseTileId(y,x);
-            };
-            for (int row=0;row<length;++row) {
-                int best=0, sx=edge, sy=row;
-                const auto id=tile(edge,row);
-                if (voidEdge) {
-                    for(int k=0;k<16;++k) for(int d=0;d<pad;++d) {
-                        const int dst=dir<0?-1-d:extent*16+d;
-                        const int x=horizontal?dst:row*16+k, y=horizontal?row*16+k:dst;
-                        extended[4*((y+padY)*tw+x+padX)+3]=255;
-                    }
-                    continue;
+            for(int d=0;d<pad;++d) {
+                const int dst=dir<0?-1-d:extent*16+d;
+                const int offset=fold(d,extent*16);
+                const int src=dir<0?offset:extent*16-1-offset;
+                for(int k=0;k<length*16;++k) {
+                    const int x=horizontal?dst:k, y=horizontal?k:dst;
+                    auto* to=extended.data()+4*((y+padY)*tw+x+padX);
+                    const auto* from=horizontal?sample(src,k):sample(k,src);
+                    // Preserve lit openings along otherwise dark borders.
+                    // Fade into the existing exterior instead of cutting at x=0.
+                    if (voidEdge) {
+                        const int gain=std::max(0,32-d);
+                        for (int c=0;c<3;++c) to[c]=uint8_t(from[c]*gain/32);
+                        to[3]=255;
+                    } else std::copy_n(from,4,to);
                 }
-                for (int y=0;y<length && best<20;++y) for (int x=0;x<extent;++x) {
-                    if (x==edge || tile(x,y)!=id) continue;
-                    int score=0;
-                    for (int j=-2;j<=2;++j) {
-                        if (row+j<0 || row+j>=length || y+j<0 || y+j>=length) continue;
-                        for(int k=0;k<2;++k) {
-                            const int from=x-k*dir;
-                            if (k>=extent || from<0 || from>=extent) continue;
-                            if (tile(edge-k*dir,row+j)==tile(from,y+j)) score+=k?1:3;
-                        }
-                    }
-                    if (score>best) { best=score; sx=x; sy=y; }
-                }
-                if (best<7) { sx=edge; sy=row; }
-                for(int d=0;d<pad;++d) {
-                    const int dst=dir<0?-1-d:extent*16+d;
-                    const int sample=std::clamp(sx+dir*(1+d/16),0,extent-1);
-                    const int src=sample*16+(dir<0?15-d%16:d%16);
-                    for(int k=0;k<16;++k) {
-                        const int x=horizontal?dst:row*16+k, y=horizontal?row*16+k:dst;
-                        const int u=horizontal?src:sy*16+k, v=horizontal?sy*16+k:src;
-                        auto* to=extended.data()+4*((y+padY)*tw+x+padX);
-                        const auto* from=canvas.data()+4*(v*cw+u);
-                        std::copy_n(from,4,to);
-                    }
-                }
-            }
-        }
-        if (padX && padY) {
-            for (int y=0;y<th;++y) if (y<padY || y>=padY+ch) {
-                const int source=padY+(y<padY ? (16+y-padY%16)%16 : ch-16+(y-padY-ch)%16);
-                for (int x : {0,padX+cw})
-                    std::copy_n(extended.data()+4*(source*tw+x),4*padX,extended.data()+4*(y*tw+x));
             }
         }
         // Ruined Village and its northern entrance use the same modular roofs.
@@ -614,6 +626,18 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
                 }
             }
         }
+        // Finish both axes after any custom facade work. Use the same
+        // reflection as the sides, including partial tiles at either zoom.
+        if (padX && padY) {
+            for (int d=0;d<padY;++d) {
+                const int offset=fold(d,ch);
+                for (int x : {0,padX+cw}) {
+                    auto row=[&](int y){return extended.data()+4*(y*tw+x);};
+                    std::copy_n(row(padY+offset),4*padX,row(padY-1-d));
+                    std::copy_n(row(padY+ch-1-offset),4*padX,row(padY+ch+d));
+                }
+            }
+        }
         // Continue the forest with the local tree palette. Candidate positions
         // depend on world cells, never on the size of the padded viewport.
         for (int sign : {-1,1}) {
@@ -639,34 +663,6 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
                 return v^(v>>13);
             };
 
-            // Preserve the first strip of cliff/path continuation. Beyond it,
-            // sample a repeatable patch of ground found beneath this forest.
-            if(!carnia && !sacredTree && id==0 && padX>12) {
-                int best=0,tx=0,ty=0;
-                for(const auto& f:map_.mapFeatures[0]) {
-                    if(f.featureId!=id || fromEdge(f.x)>=5 || f.y>=map_.height || f.x>=map_.width) continue;
-                    const auto tile=map_.baseTileId(f.x,f.y);
-                    if(!tile) continue;
-                    int score=0;
-                    for(int y=std::max(0,int(f.y)-1);y<=std::min(int(map_.height)-1,int(f.y)+1);++y)
-                        for(int x=std::max(0,int(f.x)-1);x<=std::min(int(map_.width)-1,int(f.x)+1);++x)
-                            score+=map_.baseTileId(x,y)==tile;
-                    if(score>best) { best=score; tx=f.x; ty=f.y; }
-                }
-                if(best>=6) for(int y=0;y<th;++y) {
-                    const int worldY=y-padY;
-                    const int sy=ty*16+((worldY%16+16)%16);
-                    // Break the straight cut where a cliff disappears into the
-                    // understory. Use world-space dither to retain palette edges.
-                    const int start=12+int(hash(1,(worldY+8192)/5)%6);
-                    for(int d=start;d<padX;++d) {
-                        if(d-start<12 && int(hash(d,worldY)%12)>=d-start) continue;
-                        const int x=edge+(sign>0?d:-1-d);
-                        const int sx=tx*16+(sign>0?d%16:15-d%16);
-                        std::copy_n(canvas.data()+4*(sy*cw+sx),4,extended.data()+4*(y*tw+x));
-                    }
-                }
-            }
             struct Trunk { int x,y; unsigned seed; };
             std::vector<Trunk> grove;
             for(int row=-padY/rise-2;row*rise<ch+padY+tree->height+rise; ++row) {
@@ -715,9 +711,9 @@ bool WorldMap::bakeStaticGround(IRender2D& r, const SpritePack& sprites, int pad
         if (sacredTree && padX && std::any_of(map_.layerTiles.begin(),map_.layerTiles.end(),
                 [](const auto& t){return t.x==19 && t.y==24 && t.tileId==127;}))
             stamp(map_.width,24,128);
-        // Remove all scatter inside the playable map.
-        for (int y=0; y<ch; ++y)
-            std::copy_n(canvas.data()+4*y*cw,4*cw,extended.data()+4*((y+padY)*tw+padX));
+        // Restore the untouched base before the normal passes. Avoid double
+        // shadows and keep all original objects in their authored layer order.
+        restoreBase();
         canvas.swap(extended);
     }
 

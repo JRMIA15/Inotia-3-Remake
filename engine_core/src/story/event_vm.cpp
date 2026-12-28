@@ -534,7 +534,9 @@ void EventVm::stepUntilPause(const GameDatabase& db, const EventCallbacks& cb, b
                 speaker.clear();
                 activePortraitIdx = -1;
             }
-            if (cb.isActorNameHidden && cb.isActorNameHidden(activeSpeakerType, activeSpeakerId)) {
+            // T47 #45 is the anonymous voice marker (e.g. T58 #712).
+            if ((activeSpeakerType == 2 && activeSpeakerId == 45) ||
+                (cb.isActorNameHidden && cb.isActorNameHidden(activeSpeakerType, activeSpeakerId))) {
                 speaker = "???";
             }
             queueDialogPages(eventText(db, cb, seq), std::clamp((cb.dialogWidth - 68) / 6, 16, 42), 4);

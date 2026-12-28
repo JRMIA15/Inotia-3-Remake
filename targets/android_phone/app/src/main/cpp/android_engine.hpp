@@ -129,6 +129,7 @@ private:
     float dpadX_ = 0.0f, dpadY_ = 0.0f;
     float analogX_ = 0.0f, analogY_ = 0.0f;
     bool atkQueued_ = false;
+    bool interactQueued_ = false;
     bool btnAHeld_ = false;
     bool backQueued_ = false;
     bool pauseActionXQueued_ = false;

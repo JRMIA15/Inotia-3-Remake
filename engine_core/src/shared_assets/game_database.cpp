@@ -504,6 +504,22 @@ ItemRecoverInfo GameDatabase::itemRecoverInfo(uint16_t itemId) const {
     return info;
 }
 
+int GameDatabase::itemBuffId(uint16_t itemId) const {
+    const auto* t=table(TableId::ITEMBUFFBASE);
+    if (t && t->rowSize>=3) {
+        for (uint32_t i=0;i<t->rowCount;++i) {
+            const auto* row=t->data.data()+size_t(i)*t->rowSize;
+            if (readU16LE(row)==itemId) return row[2];
+        }
+    }
+    return -1;
+}
+
+bool GameDatabase::itemOptionPercent(uint8_t option) const {
+    const auto* t=table(TableId::ITEMOPTINFOBASE);
+    return t && t->rowSize>=7 && option<t->rowCount && t->data[size_t(option)*t->rowSize+6]!=0;
+}
+
 const std::string& GameDatabase::itemOptionName(uint8_t optId) const {
     static const std::string kEmpty;
     const GameTable* t = table(TableId::ITEMOPTINFOBASE);
@@ -836,20 +852,8 @@ MonsterDataInfo GameDatabase::monsterStats(uint16_t monId) const {
     m.sfxHit = readU16LE(r + 33);
     m.sfxDeath = readU16LE(r + 35);
     m.costume.fill(-1);
-    const GameTable* tMc = table(TableId::MONSTERCOSTUMEBASE);
-    if (m.displayType == 3 && tMc && m.displayInfo < tMc->rowCount && tMc->rowSize >= 3) {
-        // 1:1 CHAR_CalculateCostumePartsIndex dt==3 jump table @0x0765d2..0x076614
-        const uint8_t* mc = tMc->data.data() + static_cast<size_t>(m.displayInfo) * tMc->rowSize;
-        const int8_t c0 = static_cast<int8_t>(mc[0]);
-        const int8_t c1 = static_cast<int8_t>(mc[1]);
-        const int8_t c2 = static_cast<int8_t>(mc[2]);
-        m.costume[0] = c2;
-        m.costume[1] = c1;
-        m.costume[2] = c0;
-        m.costume[3] = (c2 == -1) ? -1 : 5;
-        for (int k = 4; k <= 10; ++k) {
-            m.costume[k] = c1;
-        }
+    if (m.displayType == 3) {
+        m.costume = monsterCostume(m.displayInfo);
     } else if (m.displayType == 4) {
         m.costume = resolveCharacterCostume(m.displayInfo, 0, 0, 0, 0);
     }
@@ -944,6 +948,43 @@ int GameDatabase::evalActManaCost(uint16_t actId, int skillLevel) const {
     if (expr.empty()) return 10;
     int mp = static_cast<int>(evalRpnLocal(expr, std::max(1, skillLevel), bUnlock));
     return std::max(0, mp);
+}
+
+std::array<GameDatabase::SkillChange,3> GameDatabase::skillChanges(uint16_t actId,int currentLevel) const {
+    std::array<SkillChange,3> changes{};
+    const auto* t=table(TableId::SKILLDESCBASE);
+    if (!t || t->rowSize<16) return changes;
+    const int unlock=actSkillMeta(actId,1).unlockLevel;
+    for (uint32_t i=0;i<t->rowCount;++i) {
+        const auto* row=t->data.data()+size_t(i)*t->rowSize;
+        if (row[0]!=actId) continue;
+        // T31 stores three RPN strings in memorytext_e and three localized
+        // labels. The bit mask selects permille display independently per row.
+        for (int k=0;k<3;++k) {
+            // Some descriptions differ from the action or buff actually
+            // executed. Keep the localized label and evaluate the gameplay row.
+            uint16_t expr=readU16LE(row+4+k*2);
+            if ((actId==20 && k==1) || (actId==96 && k<2) ||
+                (actId==98 && k==1) || (actId==24 && k==1)) {
+                std::array<ActUnitEntry,8> units{};
+                const int n=actUnitsFor(actId,units);
+                if (actId==24 && n>=2) expr=units[1].f1Tid;
+                else if (n>0) expr=k ? units[0].f2Tid : units[0].f1Tid;
+            } else if ((actId==51 && k==2) || (actId==107 && k==0)) {
+                std::array<BuffUnitEntry,6> units{};
+                if (buffUnitsFor(actId==51 ? 16 : 44,units)>0) expr=units[0].exprTid;
+            }
+            const auto& formula=textEng_.get(expr);
+            if (formula.empty()) continue;
+            auto& out=changes[k];
+            out.label=foldLatin1Utf8ToAscii(textEn_.get(readU16LE(row+10+k*2)));
+            out.percent=(row[3] & (1<<k))!=0;
+            out.before=currentLevel>0 ? evalRpnLocal(formula,currentLevel,unlock) : 0;
+            out.after=evalRpnLocal(formula,currentLevel+1,unlock);
+        }
+        break;
+    }
+    return changes;
 }
 
 BuffEffectSummary GameDatabase::evalBuffEffect(uint16_t buffId, int skillLevel) const {
@@ -1087,8 +1128,9 @@ ActSkillData GameDatabase::actSkillMeta(uint16_t actId, int skillLevel) const {
         s.rangePx = (dist > 0) ? std::max<float>(44.0f, static_cast<float>(dist) * 16.0f) : 48.0f;
         s.isProjectile = (r[7] == 2);
         s.transmitId = static_cast<int8_t>(r[8]);
-        uint8_t targetType = r[2];
-        s.isAoe = (targetType == 3);
+        s.targetType = r[2];
+        s.condition = r[6];
+        s.isAoe = (s.targetType == 3);
         int16_t rawHitSfx = readI16LE(r + 28);
         s.actHitSfxId = (rawHitSfx >= 0) ? rawHitSfx : -1;
         s.effectId = 0;
@@ -1312,6 +1354,27 @@ std::string GameDatabase::npcGreetingText(uint16_t npcId) const {
     return {};
 }
 
+std::array<int16_t,20> GameDatabase::monsterCostume(uint8_t displayInfo) const {
+    std::array<int16_t,20> costume;
+    costume.fill(-1);
+    const GameTable* tMc = table(TableId::MONSTERCOSTUMEBASE);
+    if (tMc && displayInfo < tMc->rowCount && tMc->rowSize >= 3) {
+        // 1:1 CHAR_CalculateCostumePartsIndex dt==3 jump table @0x0765d2..0x076614
+        const uint8_t* mc = tMc->data.data() + static_cast<size_t>(displayInfo) * tMc->rowSize;
+        const int8_t c0 = static_cast<int8_t>(mc[0]);
+        const int8_t c1 = static_cast<int8_t>(mc[1]);
+        const int8_t c2 = static_cast<int8_t>(mc[2]);
+        costume[0] = c2;
+        costume[1] = c1;
+        costume[2] = c0;
+        costume[3] = (c2 == -1) ? -1 : 5;
+        for (int k = 4; k <= 10; ++k) {
+            costume[k] = c1;
+        }
+    }
+    return costume;
+}
+
 NpcDataInfo GameDatabase::npcInfo(uint16_t npcId) const {
     NpcDataInfo info;
     info.id = npcId;
@@ -1331,6 +1394,9 @@ NpcDataInfo GameDatabase::npcInfo(uint16_t npcId) const {
         info.usesCharPack = true;
         NpcAbilityData ab = npcAbilityData(npcId);
         info.costume = resolveCharacterCostume(r[4], ab.weaponId, ab.armorId, ab.offhandId, ab.headId);
+    } else if (r[3] == 3) {
+        info.usesCharPack = false;
+        info.costume = monsterCostume(info.displayInfo);
     } else if (r[3] == 2) {
         info.usesCharPack = false;
         info.costume.fill(-1);

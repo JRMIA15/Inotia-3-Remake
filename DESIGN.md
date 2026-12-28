@@ -1,6 +1,6 @@
 # Inotia 3 design system
 
-## Android Beta 0.1
+## Android 0.1.1
 
 The Android client draws the world and menus in native code. The original palette reference below also covers earlier web prototypes. Android uses bitmap labels, sprite atlases and touch hit regions.
 
@@ -12,6 +12,12 @@ The Android client draws the world and menus in native code. The original palett
 - Check compact screens, cutouts and both zoom levels. Verify touch actions against the drawn bounds after scaling.
 
 See [Android setup](targets/android_phone/README.md) and [porting notes](PORTING_NOTES.md) for release behavior and test coverage.
+
+### Android touch menu measurements
+
+On the 1360 × 612 reference, the old 320-unit header and footer span ran from about y=77 to y=536, beyond the y=80 to y=532 panel. Keep the centered 0.75 transform and add a 10-unit rim around the content. Shared Status, Party and Quest use 480 units of content width. Inventory and Skills use the adaptive width. Draw the frame outside those bounds so the hit targets and text do not shrink.
+
+Use slate #111722 for the translucent frame and #0D161F for read-only fields. Teal #183941 with #64D3C1 edges means actionable. A gold edge with stepped corners marks selection. Reserve red controls for destructive actions. Retain bitmap labels and bronze corners. Quest arrows use a dark outline and a light mint face for contrast against snow.
 
 ## Historical prototype reference
 

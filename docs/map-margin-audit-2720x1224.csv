@@ -1,0 +1,222 @@
+map_id,map_name,source,width_tiles,height_tiles,4x_left_right_px_each,4x_top_bottom_px_each,5x_left_right_px_each,5x_top_bottom_px_each,horizontal_margin,sparse_layers,portals,weather_placements,west_tree_extension_candidate,east_tree_extension_candidate
+0,Giant Forest,loose,48,48,0,0,0,0,none,7,10,11,1,1
+1,Sacred Tree Ground,loose,20,36,180,0,112,0,Sacred Tree,7,6,6,1,1
+2,Carnia,loose,30,30,100,0,32,0,Carnia,10,16,14,1,1
+3,West Carnian Forest,loose,24,48,148,0,80,0,West Carnian Forest,7,4,4,1,1
+4,Carnia,loose,48,48,0,0,0,0,none,7,8,5,1,1
+5,Islet,loose,25,20,140,0,72,0,continuous,6,4,0,0,0
+6,Network Domain,loose,30,30,100,0,32,0,continuous,9,6,8,0,0
+7,Carnian Inn,loose,20,20,180,0,112,0,continuous,6,3,0,0,0
+8,Carnian Grocery Shop,loose,20,20,180,0,112,0,continuous,6,2,0,0,0
+9,Carnian Chief's house,loose,21,20,172,0,104,0,continuous,6,3,0,0,0
+10,Ruined Village,loose,24,58,148,0,80,0,Ruined Village,9,3,18,0,1
+11,Frost Wind Cave,loose,56,64,0,0,0,0,none,7,7,30,0,0
+12,Frost Wind Village,loose,30,27,100,0,32,0,continuous,9,12,17,0,0
+13,Frost Wind Inn,loose,22,20,164,0,96,0,continuous,7,4,0,0,0
+14,Frost Wind Elder's House,loose,26,20,132,0,64,0,continuous,7,3,0,0,0
+15,Frost Wind Hill,loose,40,56,20,0,0,0,continuous,7,12,32,0,0
+16,Frost Wind Cave Exit,loose,30,35,100,0,32,0,continuous,7,8,20,0,0
+17,Wind Sanctum,loose,21,20,172,0,104,0,continuous,7,3,13,0,0
+18,Ancestor Catacomb Entrance,loose,25,20,140,0,72,0,continuous,7,4,11,0,0
+19,Ancestor Catacomb 1F,loose,21,30,172,0,104,0,continuous,7,4,0,0,0
+20,Ancestor Catacomb 2F,loose,60,60,0,0,0,0,none,7,3,0,0,0
+21,Ancestor Catacomb 3F,loose,20,35,180,0,112,0,continuous,7,3,0,0,0
+22,Carnian Underground Passage - East,loose,30,20,100,0,32,0,continuous,7,4,9,0,0
+23,Carnian Underground Passage,loose,30,30,100,0,32,0,continuous,7,4,8,0,0
+24,Carnian Underground Passage - West,loose,30,40,100,0,32,0,continuous,7,4,6,0,0
+25,Carnian Gorge,loose,32,32,84,0,16,0,continuous,7,9,10,0,0
+26,Network Castle,loose,20,20,180,0,112,0,continuous,6,3,0,0,0
+27,Guild House,loose,20,20,180,0,112,0,continuous,6,3,0,0,0
+28,Crene,loose,40,40,20,0,0,0,continuous,9,27,16,0,0
+29,Crene Public Cemetery,loose,40,30,20,0,0,0,continuous,8,8,9,0,0
+30,Chapel 1F,loose,40,40,20,0,0,0,continuous,6,3,0,0,0
+31,Chapel 2F,loose,20,30,180,0,112,0,continuous,6,3,0,0,0
+32,Chapel 3F,loose,20,23,180,0,112,0,continuous,6,2,0,0,0
+33,East Ruined Village,loose,60,30,0,0,0,0,none,9,3,5,0,1
+34,Colon's House,loose,22,20,164,0,96,0,continuous,6,3,0,0,0
+35,Crene Inn,loose,33,20,76,0,8,0,continuous,6,4,0,0,0
+36,Crene Armor Shop,loose,22,20,164,0,96,0,continuous,6,3,0,0,0
+37,East Crene,loose,30,30,100,0,32,0,continuous,7,8,7,0,0
+38,North Crene,loose,40,50,20,0,0,0,continuous,7,7,11,0,0
+39,West Crene,loose,60,50,0,0,0,0,none,9,15,15,0,0
+40,Den of Devils 1F,loose,70,53,0,0,0,0,none,8,5,15,0,0
+41,Den of Devils 2F,loose,50,52,0,0,0,0,none,7,9,16,0,0
+42,Den of Devils 3F,loose,20,20,180,0,112,0,continuous,7,8,6,0,0
+43,Den of Devils Exit,loose,20,20,180,0,112,0,continuous,7,8,8,0,0
+44,Dione Cliff Slope,loose,20,20,180,0,112,0,continuous,7,8,7,0,0
+45,Dione Cliff Slope 2,loose,30,34,100,0,32,0,continuous,8,8,11,0,0
+46,Dione Cliff Slope 3,loose,30,40,100,0,32,0,continuous,8,8,13,0,0
+47,Dione Cliff Slope 4,loose,42,34,4,0,0,0,continuous,7,8,13,0,0
+48,Dione Cliff Slope 5,loose,20,30,180,0,112,0,continuous,7,8,11,0,0
+49,Dione,loose,30,30,100,0,32,0,continuous,10,16,16,0,0
+50,North Dione Forest,loose,50,46,0,0,0,0,none,7,8,16,0,0
+51,Ogre Mountains,loose,40,44,20,0,0,0,continuous,7,6,13,0,1
+52,Dione Armor Shop,loose,22,20,164,0,96,0,continuous,6,3,0,0,0
+53,Dione Inn,loose,24,20,148,0,80,0,continuous,7,4,0,0,0
+54,Dione Grocery Shop,loose,20,20,180,0,112,0,continuous,7,3,0,0,0
+55,Dione Militia Barracks,loose,22,20,164,0,96,0,continuous,6,1,0,0,0
+56,Ancient Ogre Ruins 1F,loose,60,60,0,0,0,0,none,8,3,21,0,0
+57,Ancient Ogre Ruins 2F,loose,25,50,140,0,72,0,continuous,7,3,9,0,0
+58,Earth Sanctum,loose,21,20,172,0,104,0,continuous,7,3,7,0,0
+59,Bandit Forest,loose,55,42,0,0,0,0,none,9,18,20,0,0
+60,Red Blade Bandit Camp,loose,36,36,52,0,0,0,continuous,6,4,0,0,0
+61,Red Blade Bandit Camp Basement,loose,40,40,20,0,0,0,continuous,6,2,0,0,0
+62,Karan's House,loose,23,20,156,0,88,0,continuous,6,4,0,0,0
+63,Secret Passage in Karan's House,loose,50,50,0,0,0,0,none,7,4,15,0,0
+64,Karan's Shelter,loose,22,20,164,0,96,0,continuous,6,0,0,0,0
+65,Silver Lake,loose,32,32,84,0,16,0,continuous,7,5,11,0,0
+66,Ruins,loose,30,30,100,0,32,0,continuous,6,8,0,0,0
+67,Ruined Village,loose,44,44,0,0,0,0,none,8,4,0,1,0
+68,Ruined Village North,loose,20,20,180,0,112,0,Ruined Village,8,4,0,0,0
+69,Adela's House 1F,loose,44,44,0,0,0,0,none,7,4,2,0,0
+70,Adela's House 2F,loose,32,32,84,0,16,0,continuous,7,1,2,0,0
+71,Juan's Hideout,loose,20,20,180,0,112,0,continuous,6,2,0,0,0
+72,Juan's Hideout Prison,loose,20,20,180,0,112,0,continuous,6,2,0,0,0
+73,Abandoned Mine Entrance,loose,25,25,140,0,72,0,continuous,8,5,11,0,0
+74,Abandoned Mine,loose,45,55,0,0,0,0,none,8,9,13,0,0
+75,Firehammer Elder's House,loose,20,21,180,0,112,0,continuous,6,2,0,0,0
+76,Firehammer Inn,loose,20,20,180,0,112,0,continuous,6,3,0,0,0
+77,Firehammer Armor Shop,loose,20,20,180,0,112,0,continuous,6,2,0,0,0
+78,Firehammer Grocery Shop,loose,20,20,180,0,112,0,continuous,6,2,0,0,0
+79,Fire Sanctum,loose,19,40,188,0,120,0,continuous,8,3,10,0,0
+80,Land of Twilight,loose,60,60,0,0,0,0,none,9,20,17,1,0
+81,Red Wood Forest,loose,60,60,0,0,0,0,none,7,8,13,0,0
+82,Suspicious Cave,loose,40,40,20,0,0,0,continuous,7,2,4,0,0
+83,Cave of Trials ,loose,21,20,172,0,104,0,continuous,7,6,7,0,0
+84,Green Cave of Trials,loose,21,20,172,0,104,0,continuous,7,4,4,0,0
+85,Crimson Cave of Trials,loose,20,20,180,0,112,0,continuous,7,3,4,0,0
+86,Blue Cave of Trials,loose,20,20,180,0,112,0,continuous,7,3,4,0,0
+87,Poisonous Spider Forest,loose,60,30,0,0,0,0,none,7,8,9,0,0
+88,Sage's Shelter,loose,20,20,180,0,112,0,continuous,9,13,10,0,0
+89,Dark Portal,loose,20,20,180,0,112,0,continuous,7,4,7,0,0
+90,East Sage's Forest,loose,20,20,180,0,112,0,continuous,7,4,9,0,0
+91,Urgan Mountains,loose,40,50,20,0,0,0,continuous,7,8,15,0,0
+92,Bivouac,loose,20,20,180,0,112,0,continuous,7,7,7,0,0
+93,Hill of Agony,loose,20,20,180,0,112,0,continuous,7,4,7,0,0
+94,Derelict Land (Dark Elf Shelter),loose,40,50,20,0,0,0,continuous,7,13,14,1,0
+95,Dark Elf Sanctum,loose,20,20,180,0,112,0,continuous,7,4,8,0,1
+96,Sage's House,loose,20,20,180,0,112,0,continuous,7,1,0,0,0
+97,Mercenary Lobby,loose,21,20,172,0,104,0,continuous,7,3,0,0,0
+98,Land Scar,loose,60,60,0,0,0,0,none,7,5,14,1,0
+99,Dragon Lair 1F,loose,60,50,0,0,0,0,none,7,5,13,0,0
+100,Dragon Lair 2F,loose,40,60,20,0,0,0,continuous,7,4,14,0,0
+101,Einherjar's Hideout,loose,21,23,172,0,104,0,continuous,7,3,8,0,0
+102,Thunder Lizard Tribal Shelter,loose,21,26,172,0,104,0,continuous,6,0,0,0,0
+103,Giant Hill,loose,60,60,0,0,0,0,none,7,9,17,0,0
+104,Lava Cave,loose,40,40,20,0,0,0,continuous,7,2,3,0,0
+105,Juan's Hideout,loose,20,20,180,0,112,0,continuous,6,3,0,0,0
+106,Eerie Swamp,loose,55,55,0,0,0,0,none,7,8,19,0,0
+107,Deep Eerie Swamp,loose,35,30,60,0,0,0,continuous,7,4,15,0,0
+108,North Elven Forest,loose,50,50,0,0,0,0,none,8,10,19,0,0
+109,South Elven Forest,loose,40,50,20,0,0,0,continuous,8,8,19,0,0
+110,Hermit's Shelter,loose,32,32,84,0,16,0,continuous,8,12,15,0,0
+111,Food Ingredient Cave,loose,40,40,20,0,0,0,continuous,7,2,1,0,0
+112,Damp Cave,loose,40,40,20,0,0,0,continuous,7,2,1,0,0
+113,Swamp,loose,30,30,100,0,32,0,continuous,8,4,8,0,0
+114,Basilisk Den,loose,40,40,20,0,0,0,continuous,7,2,1,0,0
+115,Selendrya,loose,30,30,100,0,32,0,continuous,8,9,19,0,0
+116,Selendrya Shrine,loose,21,26,172,0,104,0,continuous,8,5,11,0,0
+117,Water Sanctum,loose,21,20,172,0,104,0,continuous,7,3,8,0,0
+118,Selendrya Inn,loose,21,20,172,0,104,0,continuous,6,4,0,0,0
+119,Selendrya Elder's House,loose,21,20,172,0,104,0,continuous,7,3,0,0,0
+120,De Lauren Plains,loose,60,60,0,0,0,0,none,8,8,18,1,1
+121,East De Lauren,loose,36,36,52,0,0,0,continuous,9,12,12,0,1
+122,De Lauren Sanctuary District,loose,34,30,68,0,0,0,continuous,8,6,10,1,1
+123,Shabby Hut,loose,21,20,172,0,104,0,continuous,7,4,0,0,0
+124,De Lauren Secret Passage,loose,21,20,172,0,104,0,continuous,6,4,0,0,0
+125,De Lauren Underground Prison 1B,loose,21,20,172,0,104,0,continuous,6,4,0,0,0
+126,De Lauren Underground Prison 2B,loose,32,50,84,0,16,0,continuous,7,4,0,0,0
+127,De Lauren Palace Backyard,loose,26,20,132,0,64,0,continuous,7,6,0,0,0
+128,De Lauren Palace,loose,32,32,84,0,16,0,continuous,6,6,0,0,0
+129,Barracks,loose,29,50,108,0,40,0,continuous,6,11,0,1,1
+130,Provision Depot,loose,29,50,108,0,40,0,continuous,6,7,0,1,1
+131,Medical Facility,loose,29,50,108,0,40,0,continuous,6,7,0,1,1
+132,Carnian Gorge 2,loose,40,40,20,0,0,0,continuous,8,8,13,0,0
+133,Forest of Whisper,loose,40,40,20,0,0,0,continuous,7,8,10,1,1
+134,Chosen Land,loose,20,20,180,0,112,0,continuous,6,0,10,0,0
+135,Cave of Trials Exit,loose,20,20,180,0,112,0,continuous,7,7,5,0,0
+136,De Lauren Sanctuary,loose,21,24,172,0,104,0,continuous,6,3,0,0,0
+137,Sanctuary Underground Area 1,loose,60,60,0,0,0,0,none,6,4,0,0,0
+138,Sanctuary Underground Area 2,loose,40,40,20,0,0,0,continuous,6,7,0,0,0
+139,Sanctuary Center Passage,loose,21,20,172,0,104,0,continuous,6,5,0,0,0
+140,Sanctuary Underground 2B,loose,21,20,172,0,104,0,continuous,7,4,0,0,0
+141,Illusion Maze 1F,loose,39,40,28,0,0,0,continuous,6,3,0,0,0
+142,Illusion Maze 2F,loose,39,44,28,0,0,0,continuous,7,7,8,0,0
+143,Illusion Maze 3F,loose,39,44,28,0,0,0,continuous,8,11,15,0,0
+144,Illusion Maze 4F,loose,39,40,28,0,0,0,continuous,7,3,8,0,0
+145,Illusion Maze 5F,loose,25,30,140,0,72,0,continuous,8,2,0,0,0
+146,Illusion Maze 6F,loose,30,30,100,0,32,0,Carnia,10,0,14,1,1
+147,Main Castle,loose,35,35,60,0,0,0,continuous,6,15,0,0,0
+148,West Gatekeeper Temple,loose,20,21,180,0,112,0,continuous,6,8,0,0,0
+149,East Gatekeeper Temple,loose,20,21,180,0,112,0,continuous,6,4,0,0,0
+150,Sanctuary Bottom Floor Penetralia,loose,19,20,188,0,120,0,continuous,7,3,0,0,0
+151,Sanctuary Bottom Floor Center Passage,loose,17,40,204,0,136,0,continuous,6,4,0,0,0
+152,Sanctuary Bottom Floor,loose,25,30,140,0,72,0,continuous,7,4,0,0,0
+153,Shabby Hut Secret Passage,loose,40,40,20,0,0,0,continuous,7,6,9,0,0
+154,Subconscious Dimension,loose,21,23,172,0,104,0,continuous,7,0,8,0,0
+155,Arena,loose,23,23,156,0,88,0,continuous,6,0,0,0,0
+156,Ancient Giant Temple,loose,40,40,20,0,0,0,continuous,6,4,0,0,0
+157,South Giant Ruins,loose,40,60,20,0,0,0,continuous,6,4,0,0,0
+158,East Giant Ruins,loose,60,40,0,0,0,0,none,6,4,0,0,0
+159,North Giant Ruins,loose,40,60,20,0,0,0,continuous,6,4,0,0,0
+160,West Giant Ruins,loose,60,40,0,0,0,0,none,6,4,0,0,0
+161,Earth Shrine,loose,45,45,0,0,0,0,none,6,0,0,0,0
+162,Mage Tower 1F,loose,40,40,20,0,0,0,continuous,6,4,0,0,0
+163,Water Shrine,loose,45,45,0,0,0,0,none,7,0,0,0,0
+164,Wind Shrine,loose,45,45,0,0,0,0,none,7,0,0,0,0
+165,Vampire Lair 1F,loose,40,40,20,0,0,0,continuous,6,4,0,0,0
+166,Vampire Lair 2F,loose,60,40,0,0,0,0,none,6,4,0,0,0
+167,Vampire Lair 3F,loose,40,60,20,0,0,0,continuous,6,2,0,0,0
+168,Vampire Lair 4F,loose,60,60,0,0,0,0,none,6,4,0,0,0
+169,Vampire Lair 5F,loose,40,40,20,0,0,0,continuous,6,3,0,0,0
+170,Fire Shrine,loose,45,45,0,0,0,0,none,6,0,0,0,0
+171,Olympus 1F,loose,45,45,0,0,0,0,none,6,1,0,0,0
+172,Olympus 2F,loose,50,50,0,0,0,0,none,6,4,0,0,0
+173,Olympus 3F,loose,50,50,0,0,0,0,none,6,5,0,0,0
+174,Olympus 4F,loose,50,50,0,0,0,0,none,6,4,0,0,0
+175,Olympus 5F,loose,50,50,0,0,0,0,none,7,4,0,0,0
+176,Olympus 6F,loose,55,55,0,0,0,0,none,6,4,0,0,0
+177,Haunted House 1F,loose,40,40,20,0,0,0,continuous,7,4,0,0,0
+178,Haunted House 2F,loose,60,60,0,0,0,0,none,7,4,0,0,0
+179,Haunted House 3F,loose,60,40,0,0,0,0,none,7,4,0,0,0
+180,Haunted House 4F,loose,40,40,20,0,0,0,continuous,7,1,0,0,0
+181,Peak of Spirit,loose,45,45,0,0,0,0,none,7,0,13,0,0
+182,Highlands of Spirit,loose,45,45,0,0,0,0,none,7,4,8,0,0
+183,Den of Rats1F,loose,40,40,20,0,0,0,continuous,7,4,0,0,0
+184,Den of Rats 2F,loose,40,40,20,0,0,0,continuous,7,4,0,0,0
+185,Den of Rats 3F,loose,40,40,20,0,0,0,continuous,7,4,0,0,0
+186,Den of Rats 5F,loose,60,60,0,0,0,0,none,7,3,0,0,0
+187,Chaos Shrine,loose,45,45,0,0,0,0,none,7,0,6,0,0
+188,Den of Rats 4F,loose,40,40,20,0,0,0,continuous,6,4,0,0,0
+189,Orken's House Site,loose,30,25,100,0,32,0,continuous,8,4,4,0,0
+190,Barracks,loose,29,50,108,0,40,0,continuous,6,11,0,1,1
+191,Medical Facility,loose,29,50,108,0,40,0,continuous,6,7,0,1,1
+192,Provision Depot,loose,29,50,108,0,40,0,continuous,6,7,0,1,1
+193,Main Castle,loose,35,35,60,0,0,0,continuous,6,15,0,0,0
+194,Mage Tower 2F,loose,45,45,0,0,0,0,none,6,4,0,0,0
+195,Mage Tower 3F,loose,45,45,0,0,0,0,none,6,4,0,0,0
+196,Mage Tower 4F,loose,45,45,0,0,0,0,none,6,4,0,0,0
+197,Mage Tower 5F,loose,45,50,0,0,0,0,none,6,4,0,0,0
+198,Mage Tower 6F,loose,21,40,172,0,104,0,continuous,6,3,0,0,0
+199,Ancient Giant's Shelter,loose,45,45,0,0,0,0,none,6,16,0,0,0
+200,Dragon Temple 1F,loose,45,45,0,0,0,0,none,6,1,0,0,0
+201,Dragon Temple 2F,loose,45,45,0,0,0,0,none,6,4,0,0,0
+202,Dragon Temple 3F,loose,50,50,0,0,0,0,none,6,4,0,0,0
+203,Dragon Temple 4F,loose,55,55,0,0,0,0,none,6,4,0,0,0
+204,Dragon Temple 5F,loose,21,23,172,0,104,0,continuous,7,3,8,0,0
+205,Siege Beta Starting Map,loose,21,20,172,0,104,0,continuous,8,1,6,0,1
+206,Network Mine,loose,55,55,0,0,0,0,none,6,6,0,0,0
+207,Red Room of Summons,loose,21,23,172,0,104,0,continuous,7,3,8,0,0
+208,Blue Room of Summons,loose,21,23,172,0,104,0,continuous,7,3,8,0,0
+209,Yellow Room of Summons,loose,20,20,180,0,112,0,continuous,7,4,4,0,0
+210,Crene Merchant Guild,loose,22,20,164,0,96,0,continuous,6,3,0,0,0
+211,Carp Deity Dungeon,loose,55,55,0,0,0,0,none,8,3,3,0,0
+212,Carp Deity Dungeon Entrance,loose,21,20,172,0,104,0,continuous,7,4,2,0,0
+213,Dungeon of Dimension,loose,25,25,140,0,72,0,continuous,7,0,6,0,0
+214,The Hunting Grounds for Power,pack,50,50,0,0,0,0,none,6,0,0,0,1
+215,Land of the Legendary Carnia,pack,30,30,100,0,32,0,continuous,6,0,0,0,1
+216,Abyss of the Frost Wind,pack,30,30,100,0,32,0,continuous,6,0,0,0,0
+217,Villain's Land,pack,30,30,100,0,32,0,continuous,6,0,0,0,0
+218,The Wailing Cliff,pack,30,30,100,0,32,0,continuous,6,0,0,0,0
+219,Land of the Ghost Nobleman,pack,30,30,100,0,32,0,continuous,6,0,0,0,0
+220,The Final Battle,pack,30,30,100,0,32,0,continuous,6,0,0,0,0

@@ -1,6 +1,8 @@
 #include "game_app.hpp"
 #include "phone_skill_text.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,6 +18,43 @@
 
 namespace inotia3::native {
 struct CheckpointTest {
+    static bool phoneArrivalAndJournal(GameApp& app) {
+        app.setMode(AppMode::Gameplay);
+        app.prologueBlockActive_=app.eventCombatActive_=app.events_.active=false;
+        app.npcs_.clear();
+        app.monsters_.clear();
+        auto& terrain=const_cast<MapData&>(app.map_.data());
+        terrain={};
+        terrain.width=terrain.height=20;
+        terrain.baseLayer.resize(400);
+        terrain.portals.push_back({5,7,12});
+        app.activePartyIdx_=0;
+        for(int i=0;i<3;++i) {
+            app.partyPresent_[i]=true;
+            auto& member=app.party_[i];
+            member.alive=true;
+            member.hp=10;
+            member.pos={104,104};
+        }
+        app.spaceArrivingParty();
+        for(int i=1;i<3;++i) {
+            const auto p=app.party_[i].pos;
+            MapPortal portal{};
+            if (app.map_.checkPortal(p,portal) || !app.map_.collision().isWalkable(p.x,p.y)) return false;
+            for(int j=0;j<i;++j)
+                if(std::hypot(p.x-app.party_[j].pos.x,p.y-app.party_[j].pos.y)<18) return false;
+        }
+        app.quests_={};
+        app.quests_.completed.insert(1);
+        app.setMode(AppMode::PauseMenu);
+        app.openPhonePage(4);
+        const auto shown=app.completedJournalIds();
+        app.openPhonePage(0);
+        app.tick(.016f,{},.016f);
+        app.openPhonePage(4);
+        return !shown.empty() && app.completedJournalIds()==shown;
+    }
+
     static bool questGuide(GameApp& app) {
         auto enter=[&](int id) {
             app.npcs_.clear();
@@ -29,6 +68,8 @@ struct CheckpointTest {
         app.quests_={};
         app.events_.reset();
         app.quests_.acceptQuest(5);
+        if (!enter(2) || app.guide_.quest!=-1 || app.trackedQuest_!=-1) return false;
+        app.trackedQuest_=5;
         if (!enter(2) || app.guide_.exit!=0 || !enter(0) || app.guide_.exit!=1) return false;
         if (!enter(1) || app.guide_.npc!=51 || app.guide_.exit!=-1 ||
             app.guide_.target.x!=168 || app.guide_.target.y!=152) return false;
@@ -40,7 +81,9 @@ struct CheckpointTest {
             return app.handleScreenTouch(320+(x-240)*app.phonePauseScale,160+(y-160)*app.phonePauseScale,0);
         };
         if (!tap(200,125) || !app.pauseDetailOpen_ || !tap(110,268) || app.trackedQuest_!=9 ||
-            !tap(110,268) || app.trackedQuest_!=-1 || !tap(110,268) || app.trackedQuest_!=9) return false;
+            !tap(110,268) || app.trackedQuest_!=-1) return false;
+        app.refreshQuestGuide();
+        if (app.guide_.quest!=-1 || !tap(110,268) || app.trackedQuest_!=9) return false;
         app.setMode(AppMode::Gameplay);
         app.refreshQuestGuide();
         if (app.guide_.exit!=0) return false;
@@ -48,6 +91,7 @@ struct CheckpointTest {
         app.quests_.acceptQuest(13);
         if (!enter(2) || app.guide_.quest!=-1) return false;
         app.quests_.acceptQuest(1);
+        app.trackedQuest_=1;
         app.refreshQuestGuide();
         if (app.guide_.exit!=3) return false;
         app.quests_.setQuestState(1,2);
@@ -57,15 +101,18 @@ struct CheckpointTest {
         app.refreshQuestGuide();
         if (app.guide_.quest!=-1) return false;
         app.quests_.acceptQuest(82);
+        app.trackedQuest_=82;
         if (!enter(46) || app.guide_.exit!=-1 || app.guide_.target.y!=616) return false;
         app.events_.completedEvents.insert(90);
         app.refreshQuestGuide();
         if (app.guide_.exit!=47) return false;
         app.quests_={};
         app.quests_.acceptQuest(3);
+        app.trackedQuest_=3;
         if (!enter(2) || app.guide_.npc!=10) return false;
         app.quests_={};
         app.quests_.acceptQuest(11);
+        app.trackedQuest_=11;
         app.events_.completedEvents.insert(16);
         if (!enter(4) || app.guide_.exit==11) return false;
         app.quests_.setQuestState(17,3);
@@ -142,6 +189,13 @@ struct CheckpointTest {
             return false;
         }
         app.monsters_.pop_back();
+        leader.atkCooldown=0;
+        app.monsters_[0].pos.x=160;
+        if (!app.triggerAttack(true) || app.pendingStrike_.targetMonsterId!=17) return false;
+        leader.atkCooldown=0;
+        app.monsters_[0].pos.x=161;
+        if (app.triggerAttack(true) || app.lockedTargetMonsterId_) return false;
+        app.monsters_[0].pos.x=136;
         Entity barrier{};
         barrier.alive=true;
         barrier.pos={120,104};
@@ -165,6 +219,27 @@ struct CheckpointTest {
         app.monsters_.clear();
         leader.state=CharState::Idle;
         leader.attackAnimTimer=leader.stateTimer=0;
+        const auto oldBar=app.inventory_.shortcuts;
+        const auto oldSkills=leader.skillLevels;
+        const int oldMp=leader.mp;
+        auto& binding=app.inventory_.shortcuts[app.shortcutPage_];
+        binding={}; binding.kind=1; binding.id=14;
+        leader.skillLevels[14]=1;
+        leader.mp=10000;
+        if (app.castShortcutSlot(0) || binding.cooldownSec>0 || leader.mp!=10000 ||
+            leader.state!=CharState::Idle) return false;
+        binding.id=15;
+        leader.skillLevels[15]=1;
+        if (!app.castShortcutSlot(0) || binding.cooldownSec<=0 || leader.mp>=10000 ||
+            leader.buffs.empty()) return false;
+        leader.buffs.clear();
+        app.inventory_.shortcuts=oldBar;
+        leader.skillLevels=oldSkills;
+        leader.mp=oldMp;
+        leader.state=CharState::Idle;
+        leader.activeSkillActId=0;
+        leader.attackAnimTimer=leader.stateTimer=0;
+        app.recomputePartyStats();
         Entity walker=leader;
         for (int j=0;j<150 && walker.pos.x<136;++j) {
             walker.pos=app.navigate(walker,{136,104},1.f);
@@ -203,6 +278,81 @@ struct CheckpointTest {
         }
         return smooth;
     }
+    static bool phoneNightDialog(GameApp& app) {
+        struct TintProbe final : IRender2D {
+            int night=0;
+            TextureHandle createTexture(int,int,const uint8_t*,bool) override { return 0; }
+            void destroyTexture(TextureHandle) override {}
+            void drawTexture(TextureHandle,const Rect&,const Rect&,bool,Color,bool) override {}
+            void drawRect(const Rect&,Color c) override {
+                if (c.r==13 && c.g==22 && c.b==67) night=c.a;
+            }
+            void drawBorder(const Rect&,float,Color) override {}
+            void drawText(float,float,int,const std::string&,Color) override {}
+            void setClip(const Rect&) override {}
+            void clearClip() override {}
+        } probe;
+        app.daySeconds_=800;
+        app.mapEffectMode_=0;
+        app.climate_=true;
+        for (int map:{12,16,18,5}) {
+            if (!app.map_.loadMap(app.resDir_,map,app.db_)) return false;
+            for (auto mode:{AppMode::Gameplay,AppMode::Cutscene,AppMode::PauseMenu}) {
+                app.setMode(mode);
+                app.events_.active=mode==AppMode::Cutscene;
+                probe.night=0;
+                app.drawClimate(probe,WorldView{});
+                if (probe.night!=(map==5?0:112)) return false;
+            }
+        }
+        return true;
+    }
+
+    static bool phonePartyCombat(GameApp& app) {
+        app.events_.reset();
+        app.setMode(AppMode::Gameplay);
+        app.partyPresent_={true,true,false};
+        app.activePartyIdx_=0;
+        auto& leader=app.party_[0];
+        leader.hp=1;
+        leader.alive=true;
+        leader.stats.maxHp=500;
+        auto& ally=app.party_[1];
+        ally=Entity{};
+        ally.kind=EntityKind::Ally;
+        ally.hp=ally.stats.maxHp=100;
+        ally.mp=500;
+        ally.classId=2;
+        ally.skillLevels[78]=1;
+        if (app.tryPartyPrayer(1)) return false;
+        ally.classId=4;
+        ally.skillLevels.clear();
+        if (app.tryPartyPrayer(1)) return false;
+        ally.skillLevels[78]=1;
+        ally.aiMode=PartyAiMode::Hold;
+        if (app.tryPartyPrayer(1)) return false;
+        ally.aiMode=PartyAiMode::Assist;
+        ally.stateTimers[4]=1.f;
+        if (app.tryPartyPrayer(1)) return false;
+        ally.stateTimers[4]=0;
+        const auto prayer=app.db_.actSkillMeta(78,1);
+        if (!app.tryPartyPrayer(1) || leader.hp<=1 || ally.mp!=500-prayer.mpCost ||
+            ally.allySkillCooldowns[0]!=prayer.cooldownSec) return false;
+        leader.hp=1;
+        ally.atkCooldown=0;
+        if (app.tryPartyPrayer(1)) return false;
+        app.pendingStrike_.active=true;
+        app.pendingStrike_.attackerPartyIdx=1;
+        auto& shot=app.projectilePool_[0];
+        shot.active=true;
+        shot.attackerPartyIdx=1;
+        ally.hp=1;
+        app.applyDamageToPartyMember(leader,ally,1,CombatOutcome::Normal);
+        ally.allySkillCooldowns[0]=0;
+        return !ally.alive && !app.tryPartyPrayer(1) && !shot.active &&
+               !app.pendingStrike_.active && !ally.activeSkillActId && leader.hp==1;
+    }
+
     static bool phoneRegression(GameApp& app) {
         auto& hero=app.party_[0];
         app.inventory_.bag.clear();
@@ -259,6 +409,21 @@ struct CheckpointTest {
             app.applyItemUse();
             fortify=fortify && bag.size()==1 && bag[0].enchantLevel==1;
         }
+        // 640x320 logical viewport. Use the same menu transform as Android.
+        auto gearTouch=[&](float x,float y,int action) {
+            return app.handleScreenTouch(80+.75f*x,40+.75f*y,action);
+        };
+        bag={{23,1},{364,10},st};
+        app.openPhonePage(1);
+        // Reject the material, cancel a drag, then preview and confirm bag slot 3.
+        fortify=fortify && gearTouch(408,100,0) && gearTouch(471,100,2) &&
+            app.use_.raw<0 && bag.size()==3 && gearTouch(408,100,0) && gearTouch(0,0,3) &&
+            !app.phoneItem_ && gearTouch(408,100,0) && gearTouch(535,100,1) &&
+            gearTouch(535,100,2) && app.use_.choice<app.use_.targets.size() &&
+            app.use_.targets[app.use_.choice]==2 && bag.size()==3 && bag[2].enchantLevel==0;
+        app.applyItemUse();
+        fortify=fortify && bag.size()==2 && bag[0].itemId==364 && bag[0].count==10 &&
+            bag[1].uid==42 && bag[1].enchantLevel==1;
         bag={{813,1}};
         app.useOrEquipBagIndexForChar(0,0);
         app.applyItemUse();
@@ -357,7 +522,9 @@ struct CheckpointTest {
         enemy.eventCombatant=true;
         dialog=dialog && app.visibleMonster(enemy);
         app.events_.dialogText.clear();
+        dialog=dialog && !app.visibleMonster(app.monsters_[1]) && app.visibleMonster(app.monsters_[0]);
         app.setMode(AppMode::Gameplay);
+        dialog=dialog && app.visibleMonster(app.monsters_[1]);
         app.openPhoneSystem(false);
         const auto pausedTime=app.daySeconds_;
         app.tick(.1f,{},.1f);
@@ -371,12 +538,15 @@ struct CheckpointTest {
                      app.bgmVolume()==oldBgm && app.sfxVolume()==oldSfx;
         app.setSoundLevels(-10, 125);
         audio = audio && !app.isAudioMuted() && app.bgmVolume()==0 && app.sfxVolume()==100;
+        app.setHudOpacity(-1);
+        audio=audio && app.hudOpacity()==0;
+        app.setHudOpacity(37);
         app.setSoundLevels(35, 0);
         app.commitSoundLevels();
         {
             std::ifstream options(app.saveDir_+"/phone-options.txt");
-            int mute, climate, bgm, sfx;
-            audio = audio && (options >> mute >> climate >> bgm >> sfx) &&
+            int mute, climate, bgm, sfx, opacity;
+            audio = audio && (options >> mute >> climate >> bgm >> sfx >> opacity) && opacity==37 &&
                     !mute && climate==app.climate_ && bgm==35 && sfx==0;
         }
         app.setSoundLevels(oldBgm,oldSfx);
@@ -1370,10 +1540,20 @@ int main(int argc, char** argv) {
         phone.enablePhoneUI();
         std::ofstream(saveDir+"/phone-options.txt") << "1 1";
         CHECK(phone.init(resDir,saveDir,{640,320,false,false,false},nullptr),"Phone init failed");
-        CHECK(phone.bgmVolume()==0 && phone.sfxVolume()==0, "Legacy phone mute silences both channels");
+        CHECK(phone.bgmVolume()==0 && phone.sfxVolume()==0 && phone.hudOpacity()==80,
+              "Legacy phone options preserve mute and default HUD visibility");
+        for (int id:{54,55}) {
+            const auto agent=phone.database().npcInfo(id);
+            CHECK(agent.displayType==3 && agent.costume[2]==-1 && agent.costume[3]==5,
+                  "Kane agents use T41 weapon parts");
+        }
+        CHECK(CheckpointTest::phoneNightDialog(phone),"Night tint survives NPC dialogue and pause");
+        CHECK(CheckpointTest::phonePartyCombat(phone),"Learned prayer and dead attackers");
         phone.setSoundLevels(100,100);
         phone.startNewGame(0);
         CHECK(CheckpointTest::phoneRegression(phone),"Phone gameplay regression");
+        phone.startNewGame(0);
+        CHECK(CheckpointTest::phoneArrivalAndJournal(phone),"Space followers and retain completed journal");
         phone.startNewGame(0);
         CHECK(CheckpointTest::phoneMovement(phone),"Nearest, obstacle, detour and follower checks");
         phone.startNewGame(0);
@@ -1413,6 +1593,14 @@ int main(int argc, char** argv) {
         CHECK(tap(205,198) && tap(432,235),"Inspect equipped weapon and remove");
         CHECK(!bag.equipped[1][6] && bag.equipped[0][6]==weapon,"Unequip must leave the leader unchanged");
         CHECK(tap(60,295) && phone.pauseTab()==2 && phone.menuCharIdx()==1,"Skills preserves inspected ally");
+        ally.level=50;
+        ally.skillPoints=2;
+        CHECK(tap(433,250) && ally.skillPoints==2 && ally.skillLevel(act)==1,
+              "Upgrade preview must not spend SP");
+        CHECK(tap(204,220) && ally.skillPoints==2 && ally.skillLevel(act)==1,
+              "Cancel preserves rank and SP");
+        CHECK(tap(433,250) && tap(430,220) && ally.skillPoints==1 && ally.skillLevel(act)==2,
+              "Confirm spends exactly one SP on the selected companion");
         CHECK(tap(565,250) && phone.pauseSkillAction()==0,"Ally skill opens bind view");
         CHECK(tap(565,250) && tap(420,132),"Switch to shortcut B1");
         CHECK(ally.storedShortcuts[6].kind==1 && ally.storedShortcuts[6].id==act,"Ally owns B1");
@@ -1542,12 +1730,20 @@ int main(int argc, char** argv) {
         const auto& db = app.database();
         for (uint8_t cls = 0; cls < 6; ++cls) {
             for (const auto* list : {&db.activeSkillsForClass(cls), &db.passiveSkillsForClass(cls)}) {
-                for (const auto& skill : *list)
+                for (const auto& skill : *list) {
                     CHECK(phoneSkillSummary(skill.iconId,skill.name), "Missing phone summary for " + skill.name);
+                    CHECK(!db.skillChanges(skill.actId,1)[0].label.empty(),"Missing T31 change for "+skill.name);
+                }
             }
             CHECK(db.activeSkillsForClass(cls).size() == 8u, "Every class must have exactly 8 active skills");
             CHECK(db.passiveSkillsForClass(cls).size() == 8u, "Every class must have exactly 8 passive skills");
         }
+        const auto charge=db.skillChanges(14,1);
+        CHECK(charge[0].percent && charge[0].before==1000 && charge[0].after==1050,
+              "Raging Charge preview 100% to 105%");
+        CHECK(db.itemBuffId(18)==34 && db.itemBuffId(19)==35 && db.itemBuffId(20)==36 &&
+              db.itemBuffId(21)==37 && db.itemBuffId(969)==64 && db.itemBuffId(364)<0,
+              "Inventory and Use share all five T19 buffs");
         bool hasSummonActive = false, hasGolemMasterPassive = false;
         for (const auto& s : db.activeSkillsForClass(5)) if (s.actId == 95) hasSummonActive = true;
         for (const auto& s : db.passiveSkillsForClass(5)) if (s.actId == 109) hasGolemMasterPassive = true;
@@ -1606,6 +1802,79 @@ int main(int argc, char** argv) {
                   std::abs(view.pixelsY*view.scale-factor)<.0001f,"Exact physical pixel scale on both axes");
             CHECK(std::abs(2*view.camX+view.viewW-384.f)<.01f,"Integer scale keeps small maps centered");
         }
+        // Bake every map independently at both Android zoom levels. Exercise
+        // the renderer itself without needing a GL context or loading a save.
+        struct GroundProbe final : IRender2D {
+            int width=0,height=0,uploads=0,draws=0;
+            bool valid=true,checkVillage=false;
+            TextureHandle createTexture(int w,int h,const uint8_t* rgba,bool linear) override {
+                width=w; height=h; ++uploads;
+                valid=valid && rgba && w>0 && h>0 && !linear;
+                if (valid && checkVillage) {
+                    // m12 row 16 has bare snow at x=3 underneath a sparse
+                    // wall and a solid wall at x=4. Both should be snow on
+                    // the far side of the boundary, with no duplicate house.
+                    const int pad=(w-30*16)/2;
+                    if (pad<80 || h<17*16) valid=false;
+                    for (int y=16*16; valid && y<17*16; ++y) {
+                        const auto* row=rgba+4*(y*w+pad);
+                        // Compare after compensating for distance shading
+                        // and allow the one-byte rounding of each sample.
+                        for (int d=49; d<=64 && valid; ++d) {
+                            const int nearShade=256-d*112/144;
+                            const int farShade=256-(d+16)*112/144;
+                            for (int c=0;c<3;++c)
+                                if (std::abs(row[c-4*d]*farShade-row[c-4*(d+16)]*nearShade)>255)
+                                    valid=false;
+                        }
+                    }
+                }
+                return 1;
+            }
+            void destroyTexture(TextureHandle) override {}
+            void drawTexture(TextureHandle,const Rect& src,const Rect& dst,bool,Color,bool) override {
+                ++draws;
+                valid=valid && src.x>=-.001f && src.y>=-.001f &&
+                    src.x+src.w<=width+.001f && src.y+src.h<=height+.001f &&
+                    std::abs(dst.w*1224/320-2720)<.01f && std::abs(dst.h*1224/320-1224)<.01f;
+            }
+            void drawRect(const Rect&,Color) override {}
+            void drawBorder(const Rect&,float,Color) override {}
+            void drawText(float,float,int,const std::string&,Color) override {}
+            void setClip(const Rect&) override {}
+            void clearClip() override {}
+        } probe;
+        for (int id=0;id<221;++id) {
+            CHECK(wm.loadMap(resDir,id,app.database()),"Map audit load");
+            for (int factor:{4,5}) {
+                wm.setPixelScale(factor);
+                wm.clearGpuCache(&probe);
+                probe.checkVillage=id==12 && factor==4;
+                const int uploads=probe.uploads,draws=probe.draws;
+                const auto view=wm.computeWorldView(phoneView);
+                wm.snapCamera({0,0},phoneView);
+                const auto start=wm.renderCamera();
+                for (int step=0;step<=32;++step) {
+                    wm.updateCamera({view.viewW/2+step/float(factor),view.viewH/2+step/float(factor)},phoneView,.016f);
+                    const auto pos=wm.renderCamera();
+                    const auto delta=[&](float span,float extent) {
+                        return std::clamp((extent-span)*factor,0.f,float(step));
+                    };
+                    CHECK(std::abs((pos.x-start.x)*factor-delta(view.viewW,wm.data().width*16))<.01f &&
+                          std::abs((pos.y-start.y)*factor-delta(view.viewH,wm.data().height*16))<.01f,
+                          "Android one-pixel camera pan");
+                    wm.renderGroundLayers(probe,app.sprites(),phoneView);
+                }
+                wm.snapCamera({float(wm.data().width*16),float(wm.data().height*16)},phoneView);
+                wm.renderGroundLayers(probe,app.sprites(),phoneView);
+                if (!probe.valid || probe.uploads!=uploads+1 || probe.draws!=draws+34) {
+                    std::cerr<<"Android ground bounds or cache failure on m"<<id<<" at "<<factor<<"x\n";
+                    return 1;
+                }
+            }
+        }
+        wm.clearGpuCache(&probe);
+        std::cout<<"Android ground audit: "<<probe.uploads<<" bakes, "<<probe.draws<<" draws\n";
         wm.setPixelScale(0);
         const auto wvTown = app.worldMap().computeWorldView({711, 320, false, false, false});
         CHECK(wvTown.viewW <= app.worldMap().data().width * 16.0f + 0.5f, "Opsi A: viewW must not exceed mapW (zero black bars)");

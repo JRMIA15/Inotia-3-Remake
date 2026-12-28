@@ -69,6 +69,7 @@ bool AndroidEngine::init(const std::string&, const std::string& resDir, const st
         return false;
     }
 
+    hud_.setOpacityPercent(app_.hudOpacity());
     render2d_ = std::make_unique<AndroidRender2D>(uiRenderer_);
     uiAssets_.init(resDir_,app_.sprites());
     refreshSaveSlots();
@@ -135,6 +136,7 @@ int AndroidEngine::onDrawFrame(int targetFps,int savedScale) {
         in.moveY = dpadY_;
     }
     in.attack = atkQueued_ || hud_.isAttackHeld() || btnAHeld_; atkQueued_ = false;
+    in.interact = interactQueued_; interactQueued_ = false;
     in.back = backQueued_; backQueued_ = false;
     in.pauseActionX = pauseActionXQueued_; pauseActionXQueued_ = false;
     in.menu = menuQueued_; menuQueued_ = false;
@@ -205,6 +207,8 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     std::lock_guard<std::mutex> lock(mtx_);
     if (!initialized_ || paused_) return;
     if (action == 3) {
+        hud_.setOpacityPercent(app_.hudOpacity());
+        app_.handleScreenTouch(0,0,3);
         app_.commitSoundLevels();
         pendingQuickSlot_ = -1;
         hud_.cancelDelete();
@@ -237,6 +241,7 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
         if (app_.consumeSoundRequest()) hud_.openSound();
     }
     if (action == 0 && hud_.modal() == AndroidModal::None) pendingQuickSlot_ = -1;
+    if (act.interactPressed) interactQueued_=true;
     if (act.attackPressed) atkQueued_ = true;
     if (act.menuPressed) {
         if (app_.mode() == native::AppMode::PauseMenu) app_.setMode(native::AppMode::Gameplay);
@@ -244,6 +249,7 @@ void AndroidEngine::onTouch(int pointerId, int action, float x, float y) {
     }
     if (act.openSettings || act.returnTitle) app_.openPhoneSystem(act.returnTitle);
     if (act.cycleAttack) app_.cyclePhoneAttack();
+    if (act.setOpacityPct>=0) app_.setHudOpacity(act.setOpacityPct);
     if (act.soundChannel >= 0) {
         app_.setSoundLevels(act.soundChannel == 0 ? act.soundLevel : app_.bgmVolume(),
                             act.soundChannel == 1 ? act.soundLevel : app_.sfxVolume());
@@ -340,6 +346,12 @@ void AndroidEngine::onKey(int keyCode, bool down) {
         return;
     }
 
+    if (down && hud_.modal()==AndroidModal::System && (keyCode==21 || keyCode==22)) {
+        hud_.setOpacityPercent(hud_.opacityPercent()+(keyCode==21?-5:5));
+        app_.setHudOpacity(hud_.opacityPercent());
+        return;
+    }
+
     // Held D-Pad directions
     if (keyCode == 19) { dpadY_ = down ? -1.0f : (dpadY_ < 0.0f ? 0.0f : dpadY_); return; }
     if (keyCode == 20) { dpadY_ = down ? 1.0f : (dpadY_ > 0.0f ? 0.0f : dpadY_); return; }
@@ -354,6 +366,7 @@ void AndroidEngine::onKey(int keyCode, bool down) {
         case 96: btnAHeld_ = true; atkQueued_ = true; break; // A
         case 97:                                    // B: Back
             if (hud_.modal() != AndroidModal::None) hud_.closeModal();
+            else if (app_.mode()==native::AppMode::Gameplay) interactQueued_=true;
             else backQueued_ = true;
             break;
         case 4:                                     // Android BACK
@@ -398,6 +411,8 @@ void AndroidEngine::onAnalog(float lx, float ly) {
 
 void AndroidEngine::onPause() {
     std::lock_guard<std::mutex> lock(mtx_);
+    app_.handleScreenTouch(0,0,3);
+    hud_.setOpacityPercent(app_.hudOpacity());
     app_.commitSoundLevels();
     paused_ = true;
     pendingQuickSlot_ = -1;
@@ -407,7 +422,7 @@ void AndroidEngine::onPause() {
     btnAHeld_ = false;
     pauseActionXQueued_ = autoBattleQueued_ = cyclePartyQueued_ = false;
     slotQueued_.fill(false);
-    atkQueued_ = backQueued_ = menuQueued_ = pageQueued_ = prevTabQueued_ = false;
+    interactQueued_ = atkQueued_ = backQueued_ = menuQueued_ = pageQueued_ = prevTabQueued_ = false;
 }
 
 void AndroidEngine::onResume() {

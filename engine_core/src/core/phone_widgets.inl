@@ -21,6 +21,22 @@ void phoneTrim(IRender2D& r,Rect b) {
     }
 }
 
+// Teal is reserved for controls. Flat slate surfaces carry read-only content.
+constexpr Color phoneWell{13,22,31,248};
+constexpr Color phoneEdge{66,93,104,255};
+void phoneInset(IRender2D& r,Rect b,bool selected=false) {
+    r.drawRect(b,selected?Color{26,46,55,255}:phoneWell);
+    r.drawBorder(b,1,selected?brightGold:phoneEdge);
+}
+
+void phonePanel(IRender2D& r,Rect b,bool modal=false) {
+    r.drawRect(b,{17,23,34,uint8_t(modal?252:208)});
+    r.drawBorder(b,1,{10,13,21,255});
+    r.drawBorder(insetRect(b,2),1,{193,139,73,255});
+    r.drawRect({b.x+4,b.y+4,b.w-8,2},{255,218,139,88});
+    phoneTrim(r,b);
+}
+
 void phoneScenery(IRender2D& r,Rect b) {
     // Dusk, pine silhouettes and a little illuminated keep behind the actor.
     constexpr Color sky[]={{44,36,53,255},{60,42,56,255},{85,51,52,255},{117,66,52,255},
@@ -58,22 +74,27 @@ void phoneButton(IRender2D& r, Rect b, const std::string& title, bool selected=f
     const float inset=std::min(6.f,b.w*.08f);
     const Rect labelBox{b.x+inset,b.y,b.w-2*inset,b.h-(b.h>=24 ? 3.f : 1.f)};
     if (!enabled) {
-        ironInset(r,b);
-        centerLabel(r,labelBox,title,{158,135,114,255},textScale);
+        phoneInset(r,b);
+        centerLabel(r,labelBox,title,{166,178,181,255},textScale);
         return;
     }
     // Raised upper lip, recessed bottom edge and cast shadow, contained in the hit box.
     r.drawRect({b.x+1,b.y+b.h-3,b.w-2,3},{12,7,5,255});
     if (b.h>=24) b.h-=2;
-    const Color edge=danger?Color{255,147,95,255}:selected?brightGold:Color{186,126,68,255};
-    const Color light=danger?Color{151,55,33,255}:selected?Color{139,72,24,255}:Color{103,64,41,255};
-    const Color body=danger?Color{100,28,23,255}:selected?Color{124,64,26,255}:Color{70,44,32,255};
-    r.drawRect(b,{22,12,10,255});
+    const Color edge=danger?Color{255,147,95,255}:selected?brightGold:Color{100,211,193,255};
+    const Color light=danger?Color{151,55,33,255}:selected?Color{139,72,24,255}:Color{38,88,91,255};
+    const Color body=danger?Color{100,28,23,255}:selected?Color{124,64,26,255}:Color{24,57,65,255};
+    r.drawRect(b,{9,15,23,255});
     r.drawBorder(insetRect(b,1),1,edge);
     r.drawRect(insetRect(b,2),body);
     r.drawRect({b.x+2,b.y+2,b.w-4,std::floor(b.h*.42f)},light);
-    r.drawRect({b.x+3,b.y+2,b.w-6,1},selected?Color{255,212,116,255}:Color{217,152,84,255});
-    r.drawRect({b.x+2,b.y+b.h-4,b.w-4,2},{43,22,15,200});
+    r.drawRect({b.x+3,b.y+2,b.w-6,1},selected || danger?Color{255,212,116,255}:Color{155,239,215,255});
+    r.drawRect({b.x+2,b.y+b.h-4,b.w-4,2},{9,15,23,200});
+    // Step the corners inward so active controls have a distinct silhouette.
+    for (float x:{b.x+1,b.x+b.w-3}) {
+        r.drawRect({x,b.y+1,2,2},{9,15,23,255});
+        r.drawRect({x,b.y+b.h-3,2,2},{9,15,23,255});
+    }
     if (selected) {
         for (int d : {-1,1}) {
             const float x=d>0?b.x+1:b.x+b.w-3;

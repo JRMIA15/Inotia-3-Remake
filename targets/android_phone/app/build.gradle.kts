@@ -13,8 +13,8 @@ android {
         minSdk = 24
         targetSdk = 34
         manifestPlaceholders["launcherIcon"] = "@android:drawable/sym_def_app_icon"
-        versionCode = 2
-        versionName = "0.1.0-beta"
+        versionCode = 3
+        versionName = "0.1.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

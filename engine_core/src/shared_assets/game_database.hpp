@@ -311,6 +311,8 @@ struct BuffUnitEntry {
 };
 
 struct ActSkillData {
+    uint8_t targetType=0;
+    uint8_t condition=0;
     uint16_t actId = 0;
     std::string name;
     int mpCost = 12;
@@ -496,6 +498,14 @@ public:
     static const char* equipSlotLabel(int slot0to7);
     const std::string& actName(uint16_t actId) const;
     int skillAtlasIndexForAct(uint16_t actId) const;
+    struct SkillChange {
+        std::string label;
+        int before=0, after=0;
+        bool percent=false,penalty=false;
+    };
+    std::array<SkillChange,3> skillChanges(uint16_t actId,int currentLevel) const;
+    int itemBuffId(uint16_t itemId) const;
+    bool itemOptionPercent(uint8_t option) const;
     const std::string& monsterName(uint16_t monId) const;
     const std::string& npcName(uint16_t npcId) const;
     std::string npcGreetingText(uint16_t npcId) const;
@@ -532,6 +542,7 @@ public:
     int faceOffsetForChar(uint8_t charType, uint16_t refId, int classId) const;
     std::string ambientSfxFilename(int16_t ambientSfxId) const;
     QuestRewardInfo questRewards(uint16_t questId, int heroClass = 0) const;
+    std::array<int16_t,20> monsterCostume(uint8_t displayInfo) const;
     NpcDataInfo npcInfo(uint16_t npcId) const;
     AnimTypeInfo animTypeInfo(uint16_t animTypeId) const;
     AnimTypeInfo resolveAnimDef(uint16_t animTypeId, uint8_t actionKind = 0, uint32_t weaponMask = 0) const;

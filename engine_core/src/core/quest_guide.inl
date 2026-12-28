@@ -54,20 +54,17 @@ void GameApp::refreshQuestGuide() {
     guide_.map=here;
     guide_.refresh=.25f;
     if (trackedQuest_>=0 && !quests_.isActive(trackedQuest_)) trackedQuest_=-1;
-    if (here<0 || here>=int(db_.mapCount()) || quests_.active.empty()) return;
+    if (trackedQuest_<0 || here<0 || here>=int(db_.mapCount()) || quests_.active.empty()) return;
     const Vec2 hero=party_[activePartyIdx_].pos;
     const auto center=[](int x,int y){return Vec2{x*16.f+8,y*16.f+8};};
     auto candidates=visibleActiveQuestIndices();
-    std::stable_partition(candidates.begin(),candidates.end(),[&](size_t i){
-        return db_.questMeta(quests_.active[i].questId).isMainQuest;
-    });
     // Only load a few new map headers per update. Keep links and spawn IDs,
     // never a second world or any of its textures.
     guideMaps_.resize(db_.mapCount());
     int budget=6;
     for (auto index:candidates) {
         const auto& q=quests_.active[index];
-        if (trackedQuest_>=0 && q.questId!=trackedQuest_) continue;
+        if (q.questId!=trackedQuest_) continue;
         const auto meta=db_.questMeta(q.questId);
         const bool talk=q.complete || meta.completeType==0 || meta.completeType==2;
         int dest=talk || meta.completeType>=6 ? meta.targetMapId : -1;
@@ -182,25 +179,32 @@ void GameApp::refreshQuestGuide() {
 }
 
 void GameApp::drawQuestGuide(IRender2D& r,const WorldView& v) const {
-    if (guide_.quest<0 || guide_.map!=map_.mapId() || !quests_.isActive(guide_.quest)) return;
+    if (!hudOpacity_ || trackedQuest_!=guide_.quest || guide_.quest<0 || guide_.map!=map_.mapId() || !quests_.isActive(guide_.quest)) return;
     const auto hero=party_[activePartyIdx_].pos;
     const float dx=guide_.waypoint.x-hero.x, dy=guide_.waypoint.y-hero.y;
     const float dist=std::hypot(dx,dy);
     const float end=std::hypot(guide_.target.x-hero.x,guide_.target.y-hero.y);
     if (dist<2 || end<8) return;
     const float s=v.scale;
-    const auto dot=[&](float x,float y,Color c){
-        r.drawRect({v.snapX((x-v.camX)*s),v.snapY((y-v.camY)*s),s,s},c);
-    };
-    // One small mint chevron with a warm tip, below badges and clear of faces.
-    const bool near=end<43;
+    // Keep the tip clear of tall hats. Close to the destination, mark its
+    // feet so the arrow cannot swing around the leader on the final step.
+    const bool near=end<52;
     const float ux=near?0.f:dx/dist, uy=near?-1.f:dy/dist;
-    const float x=near?guide_.target.x:hero.x+ux*27;
-    const float y=near?guide_.target.y+8:hero.y-10+uy*27;
-    for (int j=-4;j<=4;++j) {
-        const float px=x-ux*std::abs(j)-uy*j,py=y-uy*std::abs(j)+ux*j;
-        dot(px,py+1,{27,32,24,150});
-        dot(px,py,j==0?Color{255,222,143,218}:Color{143,237,210,195});
-        dot(px-ux,py-uy,{113,204,174,145});
+    const float x=near?guide_.target.x:hero.x+ux*36;
+    const float y=near?guide_.target.y+13:hero.y-15+uy*36;
+    const float cx=v.snapX((x-v.camX)*s),cy=v.snapY((y-v.camY)*s);
+    // Rasterize on a single pixel grid. Drawing the outline first prevents
+    // diagonal holes and keeps the mint face readable on snow and grass.
+    for (int pass=0;pass<2;++pass) {
+        for (int j=-6;j<=6;++j) {
+            const float along=3.f-std::abs(j);
+            const float px=cx+std::round(ux*along-uy*j)*s;
+            const float py=cy+std::round(uy*along+ux*j)*s;
+            const float pad=pass?0.f:1.f;
+            Color ink=!pass?Color{10,20,30,255}:std::abs(j)<=1?
+                Color{255,218,124,255}:Color{112,255,218,255};
+            ink.a=uint8_t(ink.a*hudOpacity_/100);
+            r.drawRect({px-(1+pad)*s,py-(1+pad)*s,(2+2*pad)*s,(2+2*pad)*s},ink);
+        }
     }
 }

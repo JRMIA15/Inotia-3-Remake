@@ -29,6 +29,7 @@ struct AndroidViewport {
 
 struct AndroidHudAction {
     bool attackPressed = false;
+    bool interactPressed = false;
     bool menuPressed = false;
     int soundChannel = -1;
     int soundLevel = 0;
@@ -48,7 +49,7 @@ struct AndroidHudAction {
     int saveSlot = -1;
     int loadSlot = -1;
     int deleteSlot = -1;
-    int setOpacityPct = -1;   // 60, 80, 100
+    int setOpacityPct = -1;   // 0..100 on release
 
     bool passTouchToGame = false;
     int gameTouchAction = 0; // 0=down, 1=move, 2=up
@@ -139,7 +140,7 @@ private:
     int logicalH_ = 320;
     AndroidViewport vp_{};
 
-    int opacityPct_ = 80;
+    int opacityPct_ = 80, opacityPointer_ = -1;
     bool gamepadActive_ = false;
     AndroidModal modal_ = AndroidModal::None;
 
@@ -154,7 +155,8 @@ private:
     int gameTouchPointerId_ = -1;
 
     float joyBaseCx_ = 0, joyBaseCy_ = 0, joyRadius_ = 84;
-    RectF btnAtk_{}, btnPage_{};
+    RectF btnAtk_{}, btnPage_{}, btnInteract_{};
+    bool fieldDimmed_=false;
     std::array<int,2> soundLevels_{100,100};
     int soundPointer_ = -1, soundChannel_ = 0;
     struct SoundLayout {
@@ -169,7 +171,11 @@ private:
     struct SystemLayout {
         RectF frame,close,left,right,audio,autoBattle,attack,settings,title,help,reimport;
         std::array<RectF,4> slots;
-        std::array<RectF,3> actions,opacity;
+        std::array<RectF,3> actions;
+        RectF opacity;
+        RectF track() const {
+            return {opacity.x+.15f*opacity.w,opacity.y,.64f*opacity.w,opacity.h};
+        }
         bool compact=false;
     } sys_;
     std::array<std::string,4> tomeClass_,tomeMap_;
